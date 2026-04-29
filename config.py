@@ -1,0 +1,36 @@
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+API_SPORTS_KEY = os.getenv("API_SPORTS_KEY", "")
+STARTING_BANKROLL = float(os.getenv("STARTING_BANKROLL", "500.00"))
+SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "")
+
+# Bankroll management constants
+MAX_UNIT_PCT = 0.03
+MIN_UNIT_PCT = 0.01
+MAX_DAILY_EXPOSURE_PCT = 0.10
+STOP_LOSS_PCT = 0.20
+MIN_EV_THRESHOLD = 0.04
+MAX_PARLAY_LEGS = 3
+MAX_PARLAY_EXPOSURE_PCT = 0.05
+
+# The Odds API sport keys
+SPORT_KEYS = {
+    "nba":    "basketball_nba",
+    "mlb":    "baseball_mlb",
+    "nfl":    "americanfootball_nfl",
+    "ufc":    "mma_mixed_martial_arts",
+    "soccer": "soccer_usa_mls",
+    "tennis": "tennis_atp_french_open",
+}
+
+ODDS_REGIONS = "us"
+ODDS_BOOKMAKERS = "draftkings,fanduel,betmgm,caesars,pointsbet"
+
+# Claude models
+ORCHESTRATOR_MODEL = "claude-opus-4-7"
+SUBAGENT_MODEL = "claude-haiku-4-5-20251001"
