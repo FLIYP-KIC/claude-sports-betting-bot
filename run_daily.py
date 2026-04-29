@@ -21,6 +21,7 @@ from agents.sport_agents import run_all_sport_agents
 from agents.orchestrator import orchestrate_daily_picks
 from tracker.database import init_db, insert_pick, insert_bet, get_performance_summary
 from tracker.excel_export import export_to_excel
+from tracker.clv_export import export_clv_tracker
 from tracker.models import Pick, Bet
 
 DRY_RUN = "--dry-run" in sys.argv
@@ -272,9 +273,14 @@ def main():
         print(f"  ✓ {len(final_picks)} picks saved to tracker database.")
         try:
             excel_path = export_to_excel()
-            print(f"  ✓ Excel tracker updated: {excel_path}\n")
+            print(f"  ✓ Excel tracker updated: {excel_path}")
         except Exception as e:
-            print(f"  [WARN] Excel export failed: {e}\n")
+            print(f"  [WARN] Excel export failed: {e}")
+        try:
+            clv_path = export_clv_tracker()
+            print(f"  ✓ CLV tracker updated: {clv_path}\n")
+        except Exception as e:
+            print(f"  [WARN] CLV export failed: {e}\n")
     else:
         print("  [DRY RUN] Picks not saved.\n")
 

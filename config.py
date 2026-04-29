@@ -3,11 +3,15 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "")
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-OPTIC_ODDS_API_KEY = os.getenv("OPTIC_ODDS_API_KEY", "")
-STARTING_BANKROLL = float(os.getenv("STARTING_BANKROLL", "500.00"))
-SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "")
+ODDS_API_KEY        = os.getenv("ODDS_API_KEY", "")
+ANTHROPIC_API_KEY   = os.getenv("ANTHROPIC_API_KEY", "")
+OPTIC_ODDS_API_KEY  = os.getenv("OPTIC_ODDS_API_KEY", "")
+STARTING_BANKROLL   = float(os.getenv("STARTING_BANKROLL", "500.00"))
+SLACK_WEBHOOK_URL   = os.getenv("SLACK_WEBHOOK_URL", "")
+TELEGRAM_BOT_TOKEN  = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID    = os.getenv("TELEGRAM_CHAT_ID", "")
+GOOGLE_SHEET_ID     = os.getenv("GOOGLE_SHEET_ID", "")
+GOOGLE_CREDENTIALS_PATH = os.getenv("GOOGLE_CREDENTIALS_PATH", "credentials/google_service_account.json")
 
 # Bankroll management constants
 MAX_UNIT_PCT = 0.03
