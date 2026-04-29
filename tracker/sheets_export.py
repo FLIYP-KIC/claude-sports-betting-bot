@@ -148,6 +148,55 @@ def sync_to_sheets() -> bool:
         return False
 
 
+def sync_picks_to_sheets(picks: list[dict], bankroll: float) -> bool:
+    """Write today's fresh picks to Google Sheets (cloud mode — no SQLite needed)."""
+    if not GOOGLE_SHEET_ID:
+        return False
+    try:
+        gc = _get_gspread_client()
+        sh = gc.open_by_key(GOOGLE_SHEET_ID)
+
+        import gspread
+        header = [
+            "Date", "Sport", "Event", "Pick", "Odds", "Win Prob %",
+            "EV %", "Wager ($)", "Book", "Reasoning",
+            "Result",         # ← fill manually after game
+            "Closing Odds",   # ← fill manually (real line at bet time)
+            "CLV %",          # ← auto-calculates once closing odds filled
+        ]
+        rows = [header]
+        for p in picks:
+            win_prob = p.get("model_win_prob", 0)
+            ev = p.get("ev", 0)
+            rows.append([
+                str(date.today()),
+                (p.get("sport") or "").upper(),
+                p.get("event", ""),
+                p.get("selection", ""),
+                p.get("american_odds", ""),
+                f"{float(win_prob)*100:.1f}%",
+                f"{float(ev)*100:.1f}%",
+                f"${float(p.get('recommended_dollars', 0)):.2f}",
+                p.get("sportsbook", ""),
+                p.get("reasoning", p.get("notes", "")),
+                "Pending", "", "",
+            ])
+
+        try:
+            ws = sh.worksheet("Today's Picks")
+            ws.clear()
+        except gspread.WorksheetNotFound:
+            ws = sh.add_worksheet("Today's Picks", rows=50, cols=13)
+
+        ws.update(rows, value_input_option="USER_ENTERED")
+        ws.freeze(rows=1)
+        print(f"[Sheets] ✓ {len(picks)} picks written to 'Today's Picks' tab")
+        return True
+    except Exception as e:
+        print(f"[Sheets] sync_picks_to_sheets failed: {e}")
+        return False
+
+
 if __name__ == "__main__":
     success = sync_to_sheets()
     print("✓ Done" if success else "✗ Failed — check output above")

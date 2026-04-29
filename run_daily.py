@@ -24,7 +24,8 @@ from tracker.excel_export import export_to_excel
 from tracker.clv_export import export_clv_tracker
 from tracker.models import Pick, Bet
 
-DRY_RUN = "--dry-run" in sys.argv
+DRY_RUN    = "--dry-run" in sys.argv
+CLOUD_MODE = "--cloud"   in sys.argv   # trigger.dev: skips SQLite, writes to Sheets
 odds_client = OddsClient()
 optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
 
@@ -269,18 +270,27 @@ def main():
     print(f"{'='*55}\n")
 
     if not DRY_RUN:
-        save_picks(final_picks, current_bankroll)
-        print(f"  ✓ {len(final_picks)} picks saved to tracker database.")
-        try:
-            excel_path = export_to_excel()
-            print(f"  ✓ Excel tracker updated: {excel_path}")
-        except Exception as e:
-            print(f"  [WARN] Excel export failed: {e}")
-        try:
-            clv_path = export_clv_tracker()
-            print(f"  ✓ CLV tracker updated: {clv_path}\n")
-        except Exception as e:
-            print(f"  [WARN] CLV export failed: {e}\n")
+        if not CLOUD_MODE:
+            save_picks(final_picks, current_bankroll)
+            print(f"  ✓ {len(final_picks)} picks saved to tracker database.")
+            try:
+                excel_path = export_to_excel()
+                print(f"  ✓ Excel tracker updated: {excel_path}")
+            except Exception as e:
+                print(f"  [WARN] Excel export failed: {e}")
+            try:
+                clv_path = export_clv_tracker()
+                print(f"  ✓ CLV tracker updated: {clv_path}\n")
+            except Exception as e:
+                print(f"  [WARN] CLV export failed: {e}\n")
+        else:
+            print("  [CLOUD] Writing picks to Google Sheets...")
+            try:
+                from tracker.sheets_export import sync_picks_to_sheets
+                sync_picks_to_sheets(final_picks, current_bankroll)
+                print(f"  ✓ {len(final_picks)} picks synced to Google Sheets.\n")
+            except Exception as e:
+                print(f"  [WARN] Google Sheets sync failed: {e}\n")
     else:
         print("  [DRY RUN] Picks not saved.\n")
 
