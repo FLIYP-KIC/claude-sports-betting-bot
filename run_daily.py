@@ -10,8 +10,9 @@ import sys
 import json
 from datetime import date
 
-from config import STARTING_BANKROLL
+from config import STARTING_BANKROLL, OPTIC_ODDS_API_KEY
 from data_pipeline.odds import OddsClient
+from data_pipeline.optic_odds import OpticOddsClient
 from data_pipeline.espn import get_schedule, get_news_headlines
 from data_pipeline.nba import get_todays_games as nba_games
 from data_pipeline.mlb import get_todays_games as mlb_games, get_pitcher_stats
@@ -19,10 +20,12 @@ from data_pipeline.weather import get_game_weather
 from agents.sport_agents import run_all_sport_agents
 from agents.orchestrator import orchestrate_daily_picks
 from tracker.database import init_db, insert_pick, insert_bet, get_performance_summary
+from tracker.excel_export import export_to_excel
 from tracker.models import Pick, Bet
 
 DRY_RUN = "--dry-run" in sys.argv
 odds_client = OddsClient()
+optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
 
 
 # ── Data payload builders ────────────────────────────────────────────────────
@@ -109,14 +112,27 @@ def build_nfl_payload() -> dict:
 
 
 def build_soccer_payload() -> dict:
-    print("  [SOCCER] Fetching MLS fixtures...")
-    from data_pipeline.soccer import get_todays_fixtures
-    fixtures = get_todays_fixtures(league_id=253)  # MLS
+    print("  [SOCCER] Fetching fixtures...")
+    if optic_client:
+        return optic_client.build_sport_payload("soccer")
+    # fallback: ESPN schedule + The Odds API
+    schedule = get_schedule("soccer", limit=8)
     odds = odds_client.get_odds("soccer_usa_mls")
-    return {
-        "games": [vars(f) for f in fixtures],
-        "odds": [vars(o) for o in odds],
-    }
+    return {"games": schedule, "odds": [vars(o) for o in odds]}
+
+
+def build_ufc_payload() -> dict:
+    print("  [UFC] Fetching fight card...")
+    if optic_client:
+        return optic_client.build_sport_payload("ufc")
+    return {}
+
+
+def build_tennis_payload() -> dict:
+    print("  [TENNIS] Fetching matches...")
+    if optic_client:
+        return optic_client.build_sport_payload("tennis")
+    return {}
 
 
 # ── Bankroll helpers ─────────────────────────────────────────────────────────
@@ -203,6 +219,21 @@ def main():
     except Exception as e:
         print(f"  [SOCCER] skipped: {e}")
 
+    if optic_client:
+        try:
+            ufc = build_ufc_payload()
+            if ufc.get("games"):
+                data_by_sport["ufc"] = ufc
+        except Exception as e:
+            print(f"  [UFC] skipped: {e}")
+
+        try:
+            tennis = build_tennis_payload()
+            if tennis.get("games"):
+                data_by_sport["tennis"] = tennis
+        except Exception as e:
+            print(f"  [TENNIS] skipped: {e}")
+
     if not data_by_sport:
         print("\n[INFO] No sport data available today. Exiting.")
         return
@@ -238,7 +269,12 @@ def main():
 
     if not DRY_RUN:
         save_picks(final_picks, current_bankroll)
-        print(f"  ✓ {len(final_picks)} picks saved to tracker database.\n")
+        print(f"  ✓ {len(final_picks)} picks saved to tracker database.")
+        try:
+            excel_path = export_to_excel()
+            print(f"  ✓ Excel tracker updated: {excel_path}\n")
+        except Exception as e:
+            print(f"  [WARN] Excel export failed: {e}\n")
     else:
         print("  [DRY RUN] Picks not saved.\n")
 

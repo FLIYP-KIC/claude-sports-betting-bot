@@ -5,7 +5,7 @@ load_dotenv()
 
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-API_SPORTS_KEY = os.getenv("API_SPORTS_KEY", "")
+OPTIC_ODDS_API_KEY = os.getenv("OPTIC_ODDS_API_KEY", "")
 STARTING_BANKROLL = float(os.getenv("STARTING_BANKROLL", "500.00"))
 SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "")
 

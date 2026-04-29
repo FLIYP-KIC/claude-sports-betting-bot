@@ -18,6 +18,7 @@ from tracker.database import (
     init_db, get_all_bets, get_pending_bets,
     get_performance_summary, update_bet_result,
 )
+from tracker.excel_export import export_to_excel
 from analysis.edge import american_to_decimal
 from config import STARTING_BANKROLL
 
@@ -44,6 +45,20 @@ with st.sidebar:
     st.divider()
     st.caption("Run picks: `python run_daily.py`")
     st.caption("Dry run: `python run_daily.py --dry-run`")
+    st.divider()
+    if st.button("📥 Export to Excel", use_container_width=True):
+        try:
+            path = export_to_excel()
+            with open(path, "rb") as f:
+                st.download_button(
+                    label="⬇️ Download Excel File",
+                    data=f,
+                    file_name=f"betting_tracker_{date.today()}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                )
+        except Exception as e:
+            st.error(f"Export failed: {e}")
 
 # ── Tabs ─────────────────────────────────────────────────────────────────────
 tab1, tab2, tab3 = st.tabs(["📈 Performance", "📋 All Bets", "✅ Grade Bets"])
