@@ -12,9 +12,6 @@ MLB-StatsAPI>=1.7.2
 nflreadpy>=0.0.10
 oddsapi>=0.1.0
 
-# Betting math
-wagerbrain>=0.2.0
-
 # Analysis
 pandas>=2.2.0
 numpy>=1.26.0
