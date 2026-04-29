@@ -1,0 +1,247 @@
+"""
+Daily picks pipeline entry point.
+
+Usage:
+  python run_daily.py           — run picks for today
+  python run_daily.py --dry-run — show picks without saving to tracker
+"""
+from __future__ import annotations
+import sys
+import json
+from datetime import date
+
+from config import STARTING_BANKROLL
+from data_pipeline.odds import OddsClient
+from data_pipeline.espn import get_schedule, get_news_headlines
+from data_pipeline.nba import get_todays_games as nba_games
+from data_pipeline.mlb import get_todays_games as mlb_games, get_pitcher_stats
+from data_pipeline.weather import get_game_weather
+from agents.sport_agents import run_all_sport_agents
+from agents.orchestrator import orchestrate_daily_picks
+from tracker.database import init_db, insert_pick, insert_bet, get_performance_summary
+from tracker.models import Pick, Bet
+
+DRY_RUN = "--dry-run" in sys.argv
+odds_client = OddsClient()
+
+
+# ── Data payload builders ────────────────────────────────────────────────────
+
+def build_nba_payload() -> dict:
+    print("  [NBA] Fetching games and odds...")
+    games = nba_games()
+    odds = odds_client.get_odds("basketball_nba")
+    odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
+    enriched = []
+    for g in games:
+        key = f"{g.home_team} vs {g.away_team}"
+        o = odds_by_event.get(key)
+        enriched.append({
+            "event": key,
+            "home_b2b": g.is_home_b2b,
+            "away_b2b": g.is_away_b2b,
+            "home_ml": o.best_home_odds if o else None,
+            "away_ml": o.best_away_odds if o else None,
+            "spread": o.best_spread if o else None,
+            "total": o.best_total if o else None,
+            "sportsbook": o.sportsbook if o else "unknown",
+        })
+    return {
+        "games": enriched,
+        "news": get_news_headlines("nba", limit=5),
+    }
+
+
+def build_mlb_payload() -> dict:
+    print("  [MLB] Fetching games, pitchers, and weather...")
+    games = mlb_games()
+    odds = odds_client.get_odds("baseball_mlb")
+    odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
+    enriched = []
+    for g in games:
+        key = f"{g.home_team} vs {g.away_team}"
+        o = odds_by_event.get(key)
+        home_stats = get_pitcher_stats(g.home_pitcher)
+        away_stats = get_pitcher_stats(g.away_pitcher)
+        weather = get_game_weather(g.venue)
+        enriched.append({
+            "event": key,
+            "home_pitcher": g.home_pitcher,
+            "away_pitcher": g.away_pitcher,
+            "home_pitcher_stats": home_stats,
+            "away_pitcher_stats": away_stats,
+            "venue": g.venue,
+            "weather": {
+                "wind_mph": weather.wind_speed_mph,
+                "precip_mm": weather.precipitation_mm,
+                "temp_f": weather.temperature_f,
+                "description": weather.description,
+            } if weather else None,
+            "home_ml": o.best_home_odds if o else None,
+            "away_ml": o.best_away_odds if o else None,
+            "total": o.best_total if o else None,
+            "sportsbook": o.sportsbook if o else "unknown",
+        })
+    return {"games": enriched}
+
+
+def build_nfl_payload() -> dict:
+    print("  [NFL] Fetching schedule and odds...")
+    schedule = get_schedule("nfl", limit=10)
+    odds = odds_client.get_odds("americanfootball_nfl")
+    weather_data = {}
+    for g in schedule:
+        venue = g.get("venue", "")
+        if venue:
+            w = get_game_weather(venue)
+            if w:
+                weather_data[venue] = {
+                    "wind_mph": w.wind_speed_mph,
+                    "precip_mm": w.precipitation_mm,
+                    "temp_f": w.temperature_f,
+                    "description": w.description,
+                }
+    return {
+        "games": schedule,
+        "odds": [vars(o) for o in odds],
+        "weather": weather_data,
+    }
+
+
+def build_soccer_payload() -> dict:
+    print("  [SOCCER] Fetching MLS fixtures...")
+    from data_pipeline.soccer import get_todays_fixtures
+    fixtures = get_todays_fixtures(league_id=253)  # MLS
+    odds = odds_client.get_odds("soccer_usa_mls")
+    return {
+        "games": [vars(f) for f in fixtures],
+        "odds": [vars(o) for o in odds],
+    }
+
+
+# ── Bankroll helpers ─────────────────────────────────────────────────────────
+
+def get_current_bankroll() -> float:
+    perf = get_performance_summary()
+    total_pl = perf.get("total_pl") or 0.0
+    return round(STARTING_BANKROLL + total_pl, 2)
+
+
+def save_picks(picks: list[dict], bankroll: float) -> None:
+    from analysis.bankroll import BankrollState
+    state_for_ref = BankrollState(current=bankroll, starting=STARTING_BANKROLL)
+    for p in picks:
+        try:
+            pick = Pick(
+                sport=p["sport"],
+                event=p["event"],
+                bet_type=p.get("bet_type", "moneyline"),
+                selection=p["selection"],
+                american_odds=int(p["american_odds"]),
+                model_win_prob=float(p["model_win_prob"]),
+                ev=float(p["ev"]),
+                recommended_unit_pct=float(p.get("recommended_unit_pct", 0.02)),
+                recommended_dollars=float(p.get("recommended_dollars", 10.0)),
+                sportsbook=p.get("sportsbook", "unknown"),
+                game_date=date.today(),
+                notes=p.get("reasoning", ""),
+            )
+            pick_id = insert_pick(pick)
+            bet = Bet(
+                pick_id=pick_id,
+                amount_wagered=pick.recommended_dollars,
+                american_odds=pick.american_odds,
+            )
+            insert_bet(bet)
+        except (KeyError, ValueError) as e:
+            print(f"  [WARN] Skipped malformed pick: {e}")
+
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+
+def main():
+    print(f"\n{'='*55}")
+    print(f"  CLAUDE SPORTS BETTING BOT — {date.today()}")
+    print(f"{'='*55}")
+
+    init_db()
+    current_bankroll = get_current_bankroll()
+    credits = odds_client.get_remaining_credits()
+    credits_str = f"{credits} credits remaining" if credits is not None else "unknown"
+    print(f"\n  Bankroll : ${current_bankroll:.2f}")
+    print(f"  Odds API : {credits_str}")
+    print(f"  Mode     : {'DRY RUN' if DRY_RUN else 'LIVE'}\n")
+
+    print("[1/3] Fetching sport data...")
+    data_by_sport = {}
+
+    try:
+        nba = build_nba_payload()
+        if nba.get("games"):
+            data_by_sport["nba"] = nba
+    except Exception as e:
+        print(f"  [NBA] skipped: {e}")
+
+    try:
+        mlb = build_mlb_payload()
+        if mlb.get("games"):
+            data_by_sport["mlb"] = mlb
+    except Exception as e:
+        print(f"  [MLB] skipped: {e}")
+
+    try:
+        nfl = build_nfl_payload()
+        if nfl.get("games"):
+            data_by_sport["nfl"] = nfl
+    except Exception as e:
+        print(f"  [NFL] skipped: {e}")
+
+    try:
+        soccer = build_soccer_payload()
+        if soccer.get("games"):
+            data_by_sport["soccer"] = soccer
+    except Exception as e:
+        print(f"  [SOCCER] skipped: {e}")
+
+    if not data_by_sport:
+        print("\n[INFO] No sport data available today. Exiting.")
+        return
+
+    print(f"\n[2/3] Running Claude sub-agents ({len(data_by_sport)} sports)...")
+    candidates = run_all_sport_agents(data_by_sport)
+    total = sum(len(v) for v in candidates.values())
+    print(f"  Total candidates: {total}")
+
+    print("\n[3/3] Orchestrating final picks...")
+    final_picks = orchestrate_daily_picks(candidates, current_bankroll)
+
+    print(f"\n{'='*55}")
+    if not final_picks:
+        print("  NO QUALIFYING PICKS TODAY")
+        print(f"{'='*55}\n")
+        return
+
+    print(f"  TODAY'S PICKS ({len(final_picks)} bet{'s' if len(final_picks) > 1 else ''})")
+    print(f"{'='*55}")
+    total_exposure = 0.0
+    for i, pick in enumerate(final_picks, 1):
+        dollars = float(pick.get("recommended_dollars", 0))
+        total_exposure += dollars
+        print(f"\n  {i}. [{pick.get('sport','?').upper()}] {pick.get('event','?')}")
+        print(f"     Pick   : {pick.get('selection','?')} @ {pick.get('american_odds','?')}")
+        print(f"     EV     : {float(pick.get('ev',0)):.1%}  |  Win Prob: {float(pick.get('model_win_prob',0)):.1%}")
+        print(f"     Wager  : ${dollars:.2f}  |  Book: {pick.get('sportsbook','?')}")
+        print(f"     Reason : {pick.get('reasoning', pick.get('notes',''))}")
+
+    print(f"\n  Total exposure today: ${total_exposure:.2f} / ${current_bankroll * 0.10:.2f} max")
+    print(f"{'='*55}\n")
+
+    if not DRY_RUN:
+        save_picks(final_picks, current_bankroll)
+        print(f"  ✓ {len(final_picks)} picks saved to tracker database.\n")
+    else:
+        print("  [DRY RUN] Picks not saved.\n")
+
+
+if __name__ == "__main__":
+    main()
