@@ -1,0 +1,53 @@
+name: Line Check — Every 2 Hours
+
+on:
+  # Runs at 12am, 2am, 4am, 6am, 8am ET (4,6,8,10,12 UTC)
+  schedule:
+    - cron: "0 4,6,8,10,12 * * *"
+  # Manual trigger from GitHub
+  workflow_dispatch:
+
+jobs:
+  check-lines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run line movement check
+        env:
+          ANTHROPIC_API_KEY:  ${{ secrets.ANTHROPIC_API_KEY }}
+          ODDS_API_KEY:       ${{ secrets.ODDS_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+          OPTIC_ODDS_API_KEY: ${{ secrets.OPTIC_ODDS_API_KEY }}
+          STARTING_BANKROLL:  ${{ secrets.STARTING_BANKROLL }}
+        run: |
+          python -c "
+          from dotenv import load_dotenv
+          load_dotenv()
+          from tracker.database import init_db
+          from api.line_monitor import run_line_check
+          from notifications.sender import send_message
+          import os
+
+          init_db()
+          result = run_line_check()
+          msg = result.get('message')
+          if msg:
+              send_message(msg)
+              print('Alert sent to Telegram.')
+          else:
+              print('No significant changes found — staying silent.')
+          "
