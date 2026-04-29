@@ -24,11 +24,6 @@ def orchestrate_daily_picks(
     Final pick selection. Applies bankroll rules, then asks Claude opus
     to choose the best 1-4 bets from all sport candidates.
     """
-    if not ANTHROPIC_API_KEY:
-        print("[WARN] ANTHROPIC_API_KEY not set — returning raw candidates")
-        flat = [p for picks in all_candidate_picks.values() for p in picks]
-        return flat[:2]
-
     state = BankrollState(current=current_bankroll, starting=STARTING_BANKROLL)
 
     if is_drawdown_halted(state):
@@ -65,6 +60,10 @@ def orchestrate_daily_picks(
     if not flat_picks:
         print("[INFO] No candidate picks from any sport agent today.")
         return []
+
+    if not ANTHROPIC_API_KEY:
+        print("[WARN] ANTHROPIC_API_KEY not set — returning top candidates by EV")
+        return sorted(flat_picks, key=lambda x: x.get("ev", 0), reverse=True)[:2]
 
     user_message = f"""Bankroll state:
 {json.dumps(bankroll_context, indent=2)}
