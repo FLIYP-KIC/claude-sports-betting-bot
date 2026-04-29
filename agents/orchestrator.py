@@ -1,0 +1,93 @@
+from __future__ import annotations
+import json
+import anthropic
+from config import ANTHROPIC_API_KEY, ORCHESTRATOR_MODEL, STARTING_BANKROLL
+from agents.prompts import ORCHESTRATOR_SYSTEM
+from analysis.bankroll import BankrollState, is_drawdown_halted, size_bet
+from tracker.database import get_performance_summary
+
+_client: anthropic.Anthropic | None = None
+
+
+def _get_client() -> anthropic.Anthropic:
+    global _client
+    if _client is None:
+        _client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    return _client
+
+
+def orchestrate_daily_picks(
+    all_candidate_picks: dict[str, list[dict]],
+    current_bankroll: float,
+) -> list[dict]:
+    """
+    Final pick selection. Applies bankroll rules, then asks Claude opus
+    to choose the best 1-4 bets from all sport candidates.
+    """
+    if not ANTHROPIC_API_KEY:
+        print("[WARN] ANTHROPIC_API_KEY not set — returning raw candidates")
+        flat = [p for picks in all_candidate_picks.values() for p in picks]
+        return flat[:2]
+
+    state = BankrollState(current=current_bankroll, starting=STARTING_BANKROLL)
+
+    if is_drawdown_halted(state):
+        print(f"[HALT] Drawdown {state.drawdown:.1%} exceeds stop-loss threshold. No picks today.")
+        return []
+
+    perf = get_performance_summary()
+    bankroll_context = {
+        "current_bankroll": round(current_bankroll, 2),
+        "starting_bankroll": STARTING_BANKROLL,
+        "drawdown_pct": round(state.drawdown * 100, 1),
+        "total_bets_graded": perf.get("total_bets", 0),
+        "roi_pct": round(perf.get("roi_pct", 0), 1),
+        "win_rate_pct": round(perf.get("win_rate", 0), 1),
+        "max_daily_exposure_dollars": round(current_bankroll * 0.10, 2),
+    }
+
+    flat_picks = []
+    for sport, picks in all_candidate_picks.items():
+        for pick in picks:
+            try:
+                dollars = size_bet(
+                    win_prob=float(pick.get("model_win_prob", 0.5)),
+                    american_odds=int(pick.get("american_odds", -110)),
+                    state=state,
+                )
+                enriched = dict(pick)
+                enriched["recommended_dollars"] = dollars
+                enriched["sport"] = sport
+                flat_picks.append(enriched)
+            except (KeyError, TypeError, ValueError):
+                continue
+
+    if not flat_picks:
+        print("[INFO] No candidate picks from any sport agent today.")
+        return []
+
+    user_message = f"""Bankroll state:
+{json.dumps(bankroll_context, indent=2)}
+
+Candidate picks from all sport agents:
+{json.dumps(flat_picks, indent=2, default=str)}
+
+Select the best 1-4 picks. Return JSON array only."""
+
+    try:
+        client = _get_client()
+        response = client.messages.create(
+            model=ORCHESTRATOR_MODEL,
+            max_tokens=2048,
+            system=ORCHESTRATOR_SYSTEM,
+            messages=[{"role": "user", "content": user_message}],
+        )
+        text = response.content[0].text.strip()
+        start = text.find("[")
+        end = text.rfind("]") + 1
+        if start == -1 or end == 0:
+            return flat_picks[:2]
+        return json.loads(text[start:end])
+    except (anthropic.APIError, json.JSONDecodeError, Exception) as e:
+        print(f"[WARN] Orchestrator error: {e} — returning top candidates directly")
+        return sorted(flat_picks, key=lambda x: x.get("ev", 0), reverse=True)[:2]

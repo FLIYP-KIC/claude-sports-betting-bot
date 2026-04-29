@@ -1,0 +1,59 @@
+from __future__ import annotations
+import json
+import anthropic
+from config import ANTHROPIC_API_KEY, SUBAGENT_MODEL
+from agents.prompts import SPORT_AGENT_SYSTEM, SPORT_CONTEXTS
+
+_client: anthropic.Anthropic | None = None
+
+
+def _get_client() -> anthropic.Anthropic:
+    global _client
+    if _client is None:
+        _client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    return _client
+
+
+def run_sport_agent(sport: str, data_payload: dict) -> list[dict]:
+    """Run a sport-specific Claude sub-agent. Returns list of candidate picks."""
+    if not ANTHROPIC_API_KEY:
+        return []
+
+    system = SPORT_AGENT_SYSTEM.format(sport=sport.upper())
+    context = SPORT_CONTEXTS.get(sport, "")
+    user_message = f"""{context}
+
+Today's data for {sport.upper()}:
+{json.dumps(data_payload, indent=2, default=str)}
+
+Identify the strongest betting opportunities. Return JSON array only."""
+
+    try:
+        client = _get_client()
+        response = client.messages.create(
+            model=SUBAGENT_MODEL,
+            max_tokens=1024,
+            system=system,
+            messages=[{"role": "user", "content": user_message}],
+        )
+        text = response.content[0].text.strip()
+        start = text.find("[")
+        end = text.rfind("]") + 1
+        if start == -1 or end == 0:
+            return []
+        return json.loads(text[start:end])
+    except (anthropic.APIError, json.JSONDecodeError, IndexError, Exception) as e:
+        print(f"[WARN] {sport} agent error: {e}")
+        return []
+
+
+def run_all_sport_agents(data_by_sport: dict[str, dict]) -> dict[str, list[dict]]:
+    """Run sub-agents for each sport that has data today. Returns picks keyed by sport."""
+    results = {}
+    for sport, payload in data_by_sport.items():
+        if payload:
+            print(f"  [{sport.upper()}] Running sub-agent...")
+            picks = run_sport_agent(sport, payload)
+            results[sport] = picks
+            print(f"  [{sport.upper()}] {len(picks)} candidates found")
+    return results
