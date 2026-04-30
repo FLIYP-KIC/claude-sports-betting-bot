@@ -11,7 +11,8 @@ SLACK_WEBHOOK_URL   = os.getenv("SLACK_WEBHOOK_URL", "")
 TELEGRAM_BOT_TOKEN  = os.getenv("AMILLI_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID    = os.getenv("AMILLI_CHAT_ID", "")
 GOOGLE_SHEET_ID     = os.getenv("GOOGLE_SHEET_ID", "")
-GOOGLE_CREDENTIALS_PATH = os.getenv("GOOGLE_CREDENTIALS_PATH", "credentials/google_service_account.json")
+GOOGLE_CREDENTIALS_PATH     = os.getenv("GOOGLE_CREDENTIALS_PATH", "credentials/google_service_account.json")
+GOOGLE_SERVICE_ACCOUNT_B64  = os.getenv("GOOGLE_SERVICE_ACCOUNT_B64", "")
 
 # Bankroll management constants
 MAX_UNIT_PCT = 0.03

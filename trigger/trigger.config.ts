@@ -32,6 +32,7 @@ export default defineConfig({
       "../tracker/*.py",
       "../api/line_monitor.py",
       "../notifications/sender.py",
+      "../notifications/bet_logger.py",
     ],
   },
 });
