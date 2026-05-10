@@ -42,7 +42,7 @@ function formatDryRunMessage(
     const winPct = (p.modelWinProb * 100).toFixed(1);
     const sign   = p.americanOdds > 0 ? `+${p.americanOdds}` : String(p.americanOdds);
     lines.push(
-      `*${i + 1}. [${p.sport.toUpperCase()}]* ${p.event}\n` +
+      `*${i + 1}. [${(p.sport ?? "BET").toUpperCase()}]* ${p.event}\n` +
       `  Pick: \`${p.selection}\` @ \`${sign}\`\n` +
       `  EV: ${evPct}%  |  Win: ${winPct}%\n` +
       `  Wager: $${p.stake.toFixed(2)} on ${p.sportsbook}\n` +

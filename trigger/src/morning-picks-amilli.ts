@@ -16,11 +16,13 @@ import { fetchHeadlines }                             from "./lib/espn.js";
 import { analyzeSport, orchestratePicks, type CandidatePick } from "./lib/claude.js";
 import { sizeBet }                                    from "./lib/math.js";
 import { appendPicks }                                from "./lib/sheets.js";
+import { filterActiveSports }                         from "./lib/season.js";
 
 const STARTING_BANKROLL = () => parseFloat(process.env.STARTING_BANKROLL ?? "500");
 
-// NBA and MLB only — same-day sports where morning injury reports matter
-const MORNING_SPORTS = ["nba", "mlb"] as const;
+// Same-day sports where morning injury reports and settled lines matter most
+// Season filter removes off-season sports at runtime (e.g. no NFL in May)
+const ALL_MORNING_SPORTS = ["nba", "mlb", "tennis", "soccer"] as const;
 
 function formatMorningMessage(
   picks: (CandidatePick & { stake: number })[],
@@ -43,7 +45,7 @@ function formatMorningMessage(
     const winPct = (p.modelWinProb * 100).toFixed(1);
     const sign   = p.americanOdds > 0 ? `+${p.americanOdds}` : String(p.americanOdds);
     lines.push(
-      `*${i + 1}. [${p.sport.toUpperCase()}]* ${p.event}\n` +
+      `*${i + 1}. [${(p.sport ?? "BET").toUpperCase()}]* ${p.event}\n` +
       `  Pick: \`${p.selection}\` @ \`${sign}\`\n` +
       `  EV: ${evPct}%  |  Win: ${winPct}%\n` +
       `  Wager: $${p.stake.toFixed(2)} on ${p.sportsbook}\n` +
@@ -66,9 +68,10 @@ export const morningPicksAmilli = schedules.task({
     const bankroll = STARTING_BANKROLL();
     console.log(`[amilli] Morning picks — bankroll $${bankroll}`);
 
-    // 1. Gather data for NBA and MLB in parallel
+    // 1. Gather data for active same-day sports in parallel
+    const activeSports = filterActiveSports(ALL_MORNING_SPORTS);
     const sportData = await Promise.all(
-      MORNING_SPORTS.map(async (sport) => {
+      activeSports.map(async (sport) => {
         const [odds, headlines] = await Promise.all([
           fetchOdds(SPORT_KEYS[sport]),
           fetchHeadlines(sport),

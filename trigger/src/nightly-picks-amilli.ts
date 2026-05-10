@@ -13,9 +13,11 @@ import { analyzeSport, orchestratePicks, type CandidatePick } from "./lib/claude
 import { sizeBet }                        from "./lib/math.js";
 import { appendPicks }                    from "./lib/sheets.js";
 import { getRaceCalendar, getDriverStandings, getLastRaceResults } from "./lib/f1.js";
+import { filterActiveSports }             from "./lib/season.js";
 
 const STARTING_BANKROLL = () => parseFloat(process.env.STARTING_BANKROLL ?? "500");
-const SPORTS_TO_RUN     = ["nba", "mlb", "nfl"] as const;
+// Full candidate list — season filter removes off-season sports at runtime
+const ALL_SPORTS = ["nba", "mlb", "nfl", "ufc", "soccer"] as const;
 
 /** Check if there's an F1 race within the next 3 days */
 async function buildF1WeekendContext(): Promise<{ context: string; isActive: boolean }> {
@@ -73,7 +75,7 @@ function formatPicksMessage(
     const winPct = (p.modelWinProb * 100).toFixed(1);
     const sign   = p.americanOdds > 0 ? `+${p.americanOdds}` : String(p.americanOdds);
     lines.push(
-      `*${i + 1}. [${p.sport.toUpperCase()}]* ${p.event}\n` +
+      `*${i + 1}. [${(p.sport ?? "BET").toUpperCase()}]* ${p.event}\n` +
       `  Pick: \`${p.selection}\` @ \`${sign}\`\n` +
       `  EV: ${evPct}%  |  Win: ${winPct}%\n` +
       `  Wager: $${p.stake.toFixed(2)} on ${p.sportsbook}\n` +
@@ -99,9 +101,10 @@ export const nightlyPicksAmilli = schedules.task({
     console.log(`[amilli] Nightly picks — bankroll $${bankroll}`);
 
     // 1. Gather data for each sport in parallel (+ F1 race weekend check)
+    const activeSports = filterActiveSports(ALL_SPORTS);
     const [sportData, f1Weekend] = await Promise.all([
       Promise.all(
-        SPORTS_TO_RUN.map(async (sport) => {
+        activeSports.map(async (sport) => {
           const [odds, headlines] = await Promise.all([
             fetchOdds(SPORT_KEYS[sport]),
             fetchHeadlines(sport),

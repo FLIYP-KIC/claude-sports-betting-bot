@@ -45,7 +45,9 @@ Select the BEST 1–4 picks for today:
 - Prefer picks where model win prob > 54%
 - Reject all picks if bankroll drawdown > 20%
 
-Output ONLY a valid JSON array. No prose outside the JSON.`;
+Output ONLY a valid JSON array. Each pick MUST include ALL of these fields exactly as received:
+sport, event, betType, selection, americanOdds, modelWinProb, ev, sportsbook, reasoning
+No prose outside the JSON.`;
 
 // ── Chat Q&A ───────────────────────────────────────────────────────────────
 
