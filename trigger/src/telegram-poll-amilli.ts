@@ -17,6 +17,7 @@ import { fetchOdds, oddsToContext, SPORT_KEYS }                    from "./lib/o
 import { fetchScoreboard, findMatchResult, fetchHeadlines }        from "./lib/espn.js";
 import { answerQuestion }                                           from "./lib/claude.js";
 import { readTodaysPicks, updateBetResult }                        from "./lib/sheets.js";
+import { buildF1Context, formatStandings, getDriverStandings }     from "./lib/f1.js";
 
 const CHAT_ID = () => process.env.AMILLI_CHAT_ID ?? "";
 
@@ -29,6 +30,7 @@ const SPORT_HINTS: Record<string, string[]> = {
   ufc:    ["ufc","mma","fight","fighter","knockout","submission","jones","poirier","oliveira","adesanya","volkanovski","ngannou"],
   soccer: ["soccer","mls","premier","champions league","la liga","bundesliga","serie a","ligue 1","galaxy","fire","united","city","chelsea","arsenal","liverpool","barcelona","madrid","psg","juventus","inter","milan"],
   tennis: ["tennis","atp","wta","wimbledon","open","djokovic","federer","nadal","alcaraz","swiatek","sabalenka"],
+  f1:     ["f1","formula 1","formula1","formula one","grand prix","gp","monaco","verstappen","hamilton","leclerc","norris","sainz","alonso","russell","perez","ferrari","mercedes","red bull","mclaren","aston martin","qualifying","pole position","pit stop","fastest lap","race winner","podium","constructors","drivers championship"],
 };
 
 function detectSport(text: string): string | null {
@@ -127,6 +129,11 @@ async function handleBetPlacement(text: string): Promise<string | null> {
 async function handleQuestion(text: string): Promise<string> {
   const sport  = detectSport(text);
   const parts: string[] = [];
+
+  // F1 — handled entirely by Jolpica API, no ESPN needed
+  if (sport === "f1") {
+    return await buildF1Context(text);
+  }
 
   if (sport) {
     // Try ESPN scoreboard for direct result queries

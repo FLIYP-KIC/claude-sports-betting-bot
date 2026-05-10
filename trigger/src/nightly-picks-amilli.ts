@@ -12,9 +12,43 @@ import { fetchHeadlines }                 from "./lib/espn.js";
 import { analyzeSport, orchestratePicks, type CandidatePick } from "./lib/claude.js";
 import { sizeBet }                        from "./lib/math.js";
 import { appendPicks }                    from "./lib/sheets.js";
+import { getRaceCalendar, getDriverStandings, getLastRaceResults } from "./lib/f1.js";
 
 const STARTING_BANKROLL = () => parseFloat(process.env.STARTING_BANKROLL ?? "500");
 const SPORTS_TO_RUN     = ["nba", "mlb", "nfl"] as const;
+
+/** Check if there's an F1 race within the next 3 days */
+async function buildF1WeekendContext(): Promise<{ context: string; isActive: boolean }> {
+  const calendar = await getRaceCalendar();
+  if (!calendar.length) return { context: "", isActive: false };
+
+  const today   = new Date();
+  const nearest = calendar[0];
+  const raceDate = new Date(nearest.date);
+  const daysUntil = Math.ceil((raceDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+
+  if (daysUntil > 3) return { context: "", isActive: false };
+
+  const [standings, lastRace] = await Promise.all([
+    getDriverStandings(),
+    getLastRaceResults(),
+  ]);
+
+  const parts: string[] = [
+    `F1 Race Weekend: ${nearest.name} (${nearest.country}) — ${nearest.date}`,
+    `Days until race: ${daysUntil}`,
+  ];
+  if (standings.length) {
+    parts.push(`Championship Top 5: ${standings.slice(0, 5).map((s) => `${s.position}.${s.code}(${s.points}pts)`).join(", ")}`);
+  }
+  if (lastRace.results.length) {
+    const top3 = lastRace.results.slice(0, 3).map((r) => `${r.position}.${r.code}`).join(", ");
+    parts.push(`Last race (${lastRace.raceName}): ${top3}`);
+  }
+  parts.push("Note: F1 race winner and podium props may be available on sportsbooks this weekend.");
+
+  return { context: parts.join("\n"), isActive: true };
+}
 
 // ── Picks message formatter ─────────────────────────────────────────────────
 
@@ -64,20 +98,23 @@ export const nightlyPicksAmilli = schedules.task({
     const bankroll = STARTING_BANKROLL();
     console.log(`[amilli] Nightly picks — bankroll $${bankroll}`);
 
-    // 1. Gather data for each sport in parallel
-    const sportData = await Promise.all(
-      SPORTS_TO_RUN.map(async (sport) => {
-        const [odds, headlines] = await Promise.all([
-          fetchOdds(SPORT_KEYS[sport]),
-          fetchHeadlines(sport),
-        ]);
-        const context = [
-          oddsToContext(odds, sport),
-          headlines.length ? `News: ${headlines.slice(0, 4).join(" | ")}` : "",
-        ].filter(Boolean).join("\n\n");
-        return { sport, context, hasGames: odds.length > 0 };
-      })
-    );
+    // 1. Gather data for each sport in parallel (+ F1 race weekend check)
+    const [sportData, f1Weekend] = await Promise.all([
+      Promise.all(
+        SPORTS_TO_RUN.map(async (sport) => {
+          const [odds, headlines] = await Promise.all([
+            fetchOdds(SPORT_KEYS[sport]),
+            fetchHeadlines(sport),
+          ]);
+          const context = [
+            oddsToContext(odds, sport),
+            headlines.length ? `News: ${headlines.slice(0, 4).join(" | ")}` : "",
+          ].filter(Boolean).join("\n\n");
+          return { sport, context, hasGames: odds.length > 0 };
+        })
+      ),
+      buildF1WeekendContext(),
+    ]);
 
     // 2. Run Claude sub-agents for sports with games today
     const allCandidates: CandidatePick[] = [];
@@ -87,6 +124,14 @@ export const nightlyPicksAmilli = schedules.task({
       const candidates = await analyzeSport(sport, context);
       console.log(`[amilli] ${sport.toUpperCase()}: ${candidates.length} candidates`);
       allCandidates.push(...candidates);
+    }
+
+    // F1 race weekend — run analysis if active
+    if (f1Weekend.isActive) {
+      console.log("[amilli] F1: race weekend active, analyzing...");
+      const f1Candidates = await analyzeSport("f1", f1Weekend.context);
+      console.log(`[amilli] F1: ${f1Candidates.length} candidates`);
+      allCandidates.push(...f1Candidates);
     }
 
     if (!allCandidates.length) {

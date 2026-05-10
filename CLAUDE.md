@@ -73,6 +73,7 @@ Pure functions — no I/O, no API calls.
 - `edge.py` — Core math: `calculate_ev()`, `vig_adjusted_prob()`, `has_edge()`
 - `bankroll.py` — `BankrollState` + `kelly_fraction()` + `size_bet()` (25% fractional Kelly, capped 1–3%) + `is_drawdown_halted()` (20% stop-loss)
 - `nba_model.py`, `mlb_model.py`, etc. — Sport-specific edge detection with domain logic
+- `f1_model.py` — F1 race winner + podium finish edge model. Grid position → historical win/podium rates, championship form multipliers. Activates only on race weekends.
 
 ### 3. Agent Layer (`agents/`)
 
@@ -156,8 +157,8 @@ Tests use `monkeypatch` to redirect `tracker.database.DB_PATH` to `tmp_path` —
 ## Folder Reference
 
 ```
-pipeline/       data fetchers (odds, ESPN, NBA, MLB, NFL, weather)
-analysis/       pure math (EV, Kelly, 6 sport models)
+pipeline/       data fetchers (odds, ESPN, NBA, MLB, NFL, F1, weather)
+analysis/       pure math (EV, Kelly, 7 sport models incl. F1)
 agents/         Claude AI (orchestrator, sport agents, chat agent)
 tracker/        SQLite DB, Excel/Sheets export
 monitor/        line movement + injury checking

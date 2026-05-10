@@ -137,6 +137,21 @@ def build_tennis_payload() -> dict:
     return {}
 
 
+def build_f1_payload() -> dict:
+    print("  [F1] Checking race weekend...")
+    try:
+        from pipeline.f1 import build_f1_payload as _f1_payload
+        payload = _f1_payload()
+        if payload:
+            print(f"  [F1] Active weekend: {payload.get('event', '?')} — race {payload.get('race_date', '?')}")
+        else:
+            print("  [F1] No active race weekend")
+        return payload
+    except Exception as e:
+        print(f"  [F1] skipped: {e}")
+        return {}
+
+
 # ── Bankroll helpers ─────────────────────────────────────────────────────────
 
 def get_current_bankroll() -> float:
@@ -235,6 +250,14 @@ def main():
                 data_by_sport["tennis"] = tennis
         except Exception as e:
             print(f"  [TENNIS] skipped: {e}")
+
+    # F1 — active on race weekends only (FastF1 detects this automatically)
+    try:
+        f1 = build_f1_payload()
+        if f1.get("event"):          # F1 payload keyed by event, not games
+            data_by_sport["f1"] = f1
+    except Exception as e:
+        print(f"  [F1] skipped: {e}")
 
     if not data_by_sport:
         print("\n[INFO] No sport data available today. Exiting.")

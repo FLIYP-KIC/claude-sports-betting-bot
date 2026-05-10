@@ -86,4 +86,14 @@ SPORT_CONTEXTS = {
 - BTTS (Both Teams to Score): strong when both teams have xG >1.3 in recent matches.
 - Under 2.5 goals: high value in tactical/defensive matchups (xGA <1.0 for each team).
 - Home advantage in top leagues is worth ~0.3 goals in xG models.""",
+
+    "f1": """F1 ANALYSIS RULES:
+- Qualifying position is the strongest predictor: P1 wins ~35% of races, top-2 win ~55%.
+- Championship leader carries ~10% form edge over mid-field drivers.
+- DNF probability ~15% per car — penalises heavy short-priced favourites.
+- Safety car probability ~75% of races — increases podium prop value for consistent finishers.
+- Podium finish (top-3) props offer the best risk/reward: more predictable than outright winner.
+- Look for dominant constructor's 2nd driver underpriced vs implied odds.
+- Wet weather specialists (historically Verstappen, Hamilton) have 8-12% edge on rain-forecast races.
+- Focus on race winner and podium finish markets — highest liquidity, most reliable data.""",
 }
