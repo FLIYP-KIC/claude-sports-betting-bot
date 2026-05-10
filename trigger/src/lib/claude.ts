@@ -27,13 +27,19 @@ Strategy rules to apply:
 Minimum 4% EV before recommending a bet. Be direct. No fluff. Telegram format.`;
 
 const SPORT_CONTEXTS: Record<string, string> = {
-  nba:    "Focus: B2B fades, player props with last-5-game edge, pace-adjusted matchups.",
+  nba:    "Focus: B2B fades (ONLY if 'B2B' appears in the verified facts below), player props, pace-adjusted matchups.",
   mlb:    "Focus: F5 lines, pitcher xFIP vs opponent quality, park factors, weather impact.",
   nfl:    "Focus: Divisional road dogs, sharp line movement, weather adjustments for totals.",
   ufc:    "Focus: Grappler vs striker edges, method-of-victory props, cardio in late rounds.",
   tennis: "Focus: Surface win rates, serve%, recent head-to-head on same surface.",
   soccer: "Focus: BTTS probability from xG, Asian handicap value, first-half totals.",
 };
+
+const GROUNDING_RULE = `\n\n⚠️ CRITICAL: Only cite facts that appear explicitly in the "Verified facts" section above.
+- Do NOT claim a team is on a B2B unless the facts say "B2B".
+- Do NOT claim a player is injured unless the facts list them as injured.
+- Do NOT invent rest days, recent results, or roster details not in the provided data.
+- If you lack data to support a claim, omit that reasoning entirely.`;
 
 const ORCHESTRATOR_SYSTEM = `You are a professional sports betting portfolio manager.
 
@@ -89,7 +95,7 @@ export async function analyzeSport(
 
 Given today's data, identify 1–3 strong betting opportunities.
 Output ONLY a valid JSON array with fields: event, betType, selection, americanOdds, modelWinProb, ev, sportsbook, reasoning.
-If no credible edge exists, return [].`;
+If no credible edge exists, return [].${GROUNDING_RULE}`;
 
   try {
     const msg = await client().messages.create({

@@ -8,7 +8,7 @@
 import { schedules } from "@trigger.dev/sdk";
 import { sendMessage }                    from "./lib/telegram.js";
 import { fetchOdds, oddsToContext, SPORT_KEYS } from "./lib/odds.js";
-import { fetchHeadlines }                 from "./lib/espn.js";
+import { fetchHeadlines, fetchScoreboard, buildGameContext } from "./lib/espn.js";
 import { analyzeSport, orchestratePicks, type CandidatePick } from "./lib/claude.js";
 import { sizeBet }                        from "./lib/math.js";
 import { appendPicks }                    from "./lib/sheets.js";
@@ -109,11 +109,18 @@ export const nightlyPicksAmilli = schedules.task({
             fetchOdds(SPORT_KEYS[sport]),
             fetchHeadlines(sport),
           ]);
+          if (!odds.length) return { sport, context: "", hasGames: false };
+
+          // Fetch verified game facts (B2B status, injuries) for today's games
+          const todayGames = await fetchScoreboard(sport);
+          const gameContext = await buildGameContext(sport, todayGames);
+
           const context = [
             oddsToContext(odds, sport),
+            gameContext,
             headlines.length ? `News: ${headlines.slice(0, 4).join(" | ")}` : "",
           ].filter(Boolean).join("\n\n");
-          return { sport, context, hasGames: odds.length > 0 };
+          return { sport, context, hasGames: true };
         })
       ),
       buildF1WeekendContext(),
