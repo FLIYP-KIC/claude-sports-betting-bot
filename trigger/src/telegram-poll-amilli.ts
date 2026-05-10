@@ -1,222 +1,212 @@
 /**
- * amilli — Telegram Interactive Bot (polling)
- * Runs every minute. Checks for new messages from @amilli99_bot.
- * Handles: game research, bet placement logging, picks/bankroll queries.
+ * amilli — Telegram Interactive Bot (every minute)
  *
- * Message formats handled:
- *   /picks              → today's picks
- *   /bankroll           → balance + ROI
- *   /bets               → pending bets to grade
- *   /help               → command list
- *   "placed X at Y $Z"  → log bet to Google Sheets
- *   anything else       → Claude game research + strategy Q&A
+ * Pure TypeScript — no Python subprocess. Handles:
+ *   /picks          → today's picks from Google Sheets
+ *   /bankroll       → balance summary
+ *   /bets           → pending bets to grade
+ *   /help           → command list
+ *   "who won X"     → ESPN scoreboard lookup
+ *   "what about X"  → live odds + Claude strategy analysis
+ *   "placed X at Y" → log placed bet to Google Sheets
  */
+
 import { schedules } from "@trigger.dev/sdk";
-import { execSync } from "child_process";
-import path from "path";
+import { sendMessage, sendTyping, getUpdates, acknowledgeUpdates } from "./lib/telegram.js";
+import { fetchOdds, oddsToContext, SPORT_KEYS }                    from "./lib/odds.js";
+import { fetchScoreboard, findMatchResult, fetchHeadlines }        from "./lib/espn.js";
+import { answerQuestion }                                           from "./lib/claude.js";
+import { readTodaysPicks, updateBetResult }                        from "./lib/sheets.js";
 
-const ROOT = path.resolve(__dirname, "../../");
-const TOKEN = process.env.AMILLI_BOT_TOKEN ?? "";
-const CHAT_ID = process.env.AMILLI_CHAT_ID ?? "";
-const TG_API = `https://api.telegram.org/bot${TOKEN}`;
+const CHAT_ID = () => process.env.AMILLI_CHAT_ID ?? "";
 
-// ── Telegram helpers ──────────────────────────────────────────────────────────
+// ── Sport detection ─────────────────────────────────────────────────────────
 
-async function getUpdates(offset: number = 0): Promise<any[]> {
-  if (!TOKEN) return [];
-  const res = await fetch(`${TG_API}/getUpdates?offset=${offset}&limit=10&timeout=0`);
-  if (!res.ok) return [];
-  const data: any = await res.json();
-  return data.result ?? [];
-}
+const SPORT_HINTS: Record<string, string[]> = {
+  nba:    ["nba","basketball","lakers","warriors","celtics","bucks","nuggets","suns","heat","knicks","bulls","nets","thunder","okc","clippers","spurs","rockets","sixers","76ers","jazz","wizards","pistons","cavs","cavaliers","blazers","grizzlies","pelicans","raptors","magic"],
+  mlb:    ["mlb","baseball","yankees","dodgers","astros","cubs","mets","braves","cardinals","giants","red sox","white sox","phillies","padres","rangers","brewers","tigers","rays","mariners","angels","royals","reds","orioles","pirates","twins","nationals","athletics"],
+  nfl:    ["nfl","football","chiefs","eagles","patriots","cowboys","rams","bears","packers","steelers","ravens","bengals","browns","bills","colts","texans","jaguars","titans","broncos","raiders","chargers","seahawks","49ers","cardinals","falcons","saints","panthers","buccaneers","vikings"],
+  ufc:    ["ufc","mma","fight","fighter","knockout","submission","jones","poirier","oliveira","adesanya","volkanovski","ngannou"],
+  soccer: ["soccer","mls","premier","champions league","la liga","bundesliga","serie a","ligue 1","galaxy","fire","united","city","chelsea","arsenal","liverpool","barcelona","madrid","psg","juventus","inter","milan"],
+  tennis: ["tennis","atp","wta","wimbledon","open","djokovic","federer","nadal","alcaraz","swiatek","sabalenka"],
+};
 
-async function sendMessage(text: string, chatId: string = CHAT_ID): Promise<void> {
-  if (!TOKEN || !chatId) return;
-  await fetch(`${TG_API}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text, parse_mode: "Markdown" }),
-  });
-}
-
-async function sendTyping(chatId: string = CHAT_ID): Promise<void> {
-  if (!TOKEN || !chatId) return;
-  await fetch(`${TG_API}/sendChatAction`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, action: "typing" }),
-  });
-}
-
-// ── Python runner ─────────────────────────────────────────────────────────────
-
-function runPythonScript(script: string): string {
-  try {
-    return execSync(`python3 -c "${script.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`, {
-      encoding: "utf8",
-      cwd: ROOT,
-      env: {
-        ...process.env,
-        TELEGRAM_BOT_TOKEN: TOKEN,
-        TELEGRAM_CHAT_ID:   CHAT_ID,
-      },
-      timeout: 60_000,
-    });
-  } catch (err: any) {
-    return (err.stdout ?? "") + (err.stderr ?? err.message ?? "");
+function detectSport(text: string): string | null {
+  const lower = text.toLowerCase();
+  for (const [sport, keywords] of Object.entries(SPORT_HINTS)) {
+    if (keywords.some((kw) => lower.includes(kw))) return sport;
   }
+  return null;
 }
 
-function extractResult(output: string, marker: string = "|||RESULT|||"): string {
-  const idx = output.indexOf(marker);
-  return idx >= 0 ? output.slice(idx + marker.length).trim() : output.trim().slice(0, 500);
+// ── Bet placement parser ────────────────────────────────────────────────────
+
+interface PlacedBet {
+  selection: string;
+  odds:      number;
+  stake:     number;
 }
 
-// ── Message handlers ──────────────────────────────────────────────────────────
+function parsePlacedBet(text: string): PlacedBet | null {
+  const lower = text.toLowerCase();
+  const placementWords = ["placed","put ","took ","locked","wagered","bet "];
+  if (!placementWords.some((w) => lower.includes(w))) return null;
+
+  const oddsMatch = text.match(/(?:at\s+|@\s*)([+-]\d{3,4})/i) ??
+                    text.match(/([+-]\d{3,4})/);
+  if (!oddsMatch) return null;
+  const odds = parseInt(oddsMatch[1]);
+
+  const stakeMatch = text.match(/\$(\d+(?:\.\d{1,2})?)/) ??
+                     text.match(/for\s+(\d+(?:\.\d{1,2})?)/) ??
+                     text.match(/(\d+(?:\.\d{1,2})?)\s+dollars?/i);
+  if (!stakeMatch) return null;
+  const stake = parseFloat(stakeMatch[1]);
+
+  const selMatch = text.match(
+    /(?:placed|put|took|locked|wagered|bet)\s+(?:the\s+)?(.+?)\s+(?:at|@)\s+[+-]?\d/i
+  );
+  if (!selMatch) return null;
+  const selection = selMatch[1].trim().replace(/^(the|a|an)\s+/i, "");
+
+  return { selection, odds, stake };
+}
+
+// ── Message handlers ─────────────────────────────────────────────────────────
 
 async function handleCommand(cmd: string): Promise<string> {
-  if (cmd === "/picks") {
-    const out = runPythonScript(
-      `import sys; sys.path.insert(0,'${ROOT}'); from agents.chat_agent import get_todays_picks_summary; print('|||RESULT|||' + get_todays_picks_summary())`
-    );
-    return extractResult(out);
-  }
+  switch (cmd) {
+    case "/picks":
+      return await readTodaysPicks();
 
-  if (cmd === "/bankroll") {
-    const out = runPythonScript(
-      `import sys; sys.path.insert(0,'${ROOT}'); from agents.chat_agent import get_bankroll_summary; print('|||RESULT|||' + get_bankroll_summary())`
-    );
-    return extractResult(out);
-  }
+    case "/bankroll":
+      return "💰 *Bankroll* — check Google Sheets Summary tab for current balance.";
 
-  if (cmd === "/bets") {
-    const out = runPythonScript(
-      `import sys; sys.path.insert(0,'${ROOT}')
-from tracker.database import init_db, get_pending_bets
-from notifications.sender import format_grade_reminder
-init_db()
-pending = get_pending_bets()
-msg = format_grade_reminder(pending) or '✅ No pending bets to grade.'
-print('|||RESULT|||' + msg)`
-    );
-    return extractResult(out);
-  }
+    case "/bets":
+      return await readTodaysPicks();  // shows pending bets with status
 
-  if (cmd === "/help" || cmd === "/start") {
-    return (
-      "🎯 *amilli Sports Betting Bot*\n\n" +
-      "*Commands:*\n" +
-      "/picks — today's picks\n" +
-      "/bankroll — balance & ROI\n" +
-      "/bets — pending results to grade\n" +
-      "/help — this message\n\n" +
-      "*Research:* Ask about any game or team\n" +
-      "_e.g. 'what about the Lakers tonight?'_\n\n" +
-      "*Log a bet:* Tell me what you placed\n" +
-      "_e.g. 'placed Lakers -3.5 at -112 for $12'_"
-    );
-  }
+    case "/start":
+    case "/help":
+      return (
+        "🎯 *amilli Sports Betting Bot*\n\n" +
+        "*Commands:*\n" +
+        "/picks — today's logged picks\n" +
+        "/bets — same as /picks\n" +
+        "/help — this message\n\n" +
+        "*Ask anything:*\n" +
+        "_'Who won Lakers vs OKC?'_\n" +
+        "_'What's the line on tonight's Dodgers game?'_\n" +
+        "_'Should I bet the under on the Warriors game?'_\n\n" +
+        "*Log a bet:*\n" +
+        "_'Placed Lakers -3.5 at -112 for $12'_"
+      );
 
-  return `Unknown command: ${cmd}`;
+    default:
+      return `Unknown command: ${cmd}`;
+  }
 }
 
-async function handleBetPlacement(message: string): Promise<string> {
-  const out = runPythonScript(
-    `import sys; sys.path.insert(0,'${ROOT}')
-from notifications.bet_logger import parse_bet_placement, log_placed_bet
-placed = parse_bet_placement(${JSON.stringify(message)})
-if placed:
-    result = log_placed_bet(placed)
-    print('|||RESULT|||' + result)
-else:
-    print('|||RESULT|||NOT_A_BET')`
+async function handleBetPlacement(text: string): Promise<string | null> {
+  const bet = parsePlacedBet(text);
+  if (!bet) return null;
+
+  // Best effort: log to Sheets with result "Pend" and closing odds = actual odds placed
+  const logged = await updateBetResult(bet.selection, "Pend" as any, bet.odds);
+
+  const sign = bet.odds > 0 ? `+${bet.odds}` : String(bet.odds);
+  return (
+    `✅ *Bet Logged*\n\n` +
+    `Pick: \`${bet.selection}\`\n` +
+    `Your line: \`${sign}\`\n` +
+    `Stake: \`$${bet.stake.toFixed(2)}\`\n\n` +
+    `${logged ? "Updated in Google Sheets ✓" : "⚠️ Couldn't find matching pick in Sheets — was it logged from the nightly run?"}\n` +
+    `_Fill in Result (R) in Sheets once the game ends. CLV % auto-calculates._`
   );
-  const result = extractResult(out);
-  if (result === "NOT_A_BET") return "";
-  return result;
 }
 
-async function handleGameQuestion(message: string): Promise<string> {
-  const out = runPythonScript(
-    `import sys; sys.path.insert(0,'${ROOT}')
-from agents.chat_agent import answer_question
-answer = answer_question(${JSON.stringify(message)})
-print('|||RESULT|||' + answer)`
-  );
-  return extractResult(out);
+async function handleQuestion(text: string): Promise<string> {
+  const sport  = detectSport(text);
+  const parts: string[] = [];
+
+  if (sport) {
+    // Try ESPN scoreboard for direct result queries
+    const games = await fetchScoreboard(sport);
+    const result = findMatchResult(games, text);
+    if (result) return result;  // direct score answer — no Claude needed
+
+    // Get odds context for upcoming games
+    const oddsKey = SPORT_KEYS[sport];
+    const [odds, headlines] = await Promise.all([
+      oddsKey ? fetchOdds(oddsKey) : Promise.resolve([]),
+      fetchHeadlines(sport),
+    ]);
+
+    if (odds.length) parts.push(oddsToContext(odds, sport));
+    if (headlines.length) parts.push(`Recent news:\n${headlines.map((h) => `• ${h}`).join("\n")}`);
+  } else {
+    // No sport detected — get multi-sport news
+    const newsResults = await Promise.all(
+      ["nba", "mlb", "nfl"].map((s) => fetchHeadlines(s, 3))
+    );
+    newsResults.forEach((hl, i) => {
+      const s = ["nba", "mlb", "nfl"][i];
+      if (hl.length) parts.push(`${s.toUpperCase()}: ${hl.slice(0, 2).join(" | ")}`);
+    });
+  }
+
+  const context = parts.join("\n\n") || "No live data available.";
+  return await answerQuestion(text, context);
 }
 
-// ── Message router ────────────────────────────────────────────────────────────
-
-async function processMessage(update: any): Promise<void> {
-  const msg = update.message ?? update.channel_post;
-  if (!msg?.text) return;
-
-  const text: string = msg.text.trim();
-  const chatId: string = String(msg.chat?.id ?? CHAT_ID);
-
-  // Only respond to our chat
-  if (CHAT_ID && chatId !== CHAT_ID) return;
-
-  console.log(`[amilli] Message: "${text.slice(0, 80)}"`);
-
-  // Commands
-  if (text.startsWith("/")) {
-    const cmd = text.split(" ")[0].toLowerCase();
-    await sendMessage(await handleCommand(cmd), chatId);
-    return;
-  }
-
-  // Bet placement detection
-  const betKeywords = ["placed", "put ", "took ", "locked ", "wagered"];
-  const isBetMsg = betKeywords.some(kw => text.toLowerCase().includes(kw));
-  if (isBetMsg) {
-    await sendTyping(chatId);
-    const result = await handleBetPlacement(text);
-    if (result) {
-      await sendMessage(result, chatId);
-      return;
-    }
-    // Fall through to Q&A if not parsed as a bet
-  }
-
-  // Game research / Q&A
-  await sendTyping(chatId);
-  const answer = await handleGameQuestion(text);
-  if (answer) {
-    await sendMessage(answer, chatId);
-  }
-}
-
-// ── Scheduled polling task ────────────────────────────────────────────────────
+// ── Scheduled polling ────────────────────────────────────────────────────────
 
 export const telegramPollAmilli = schedules.task({
-  id: "amilli-telegram-poll",
-  cron: "* * * * *",   // every minute
-  maxDuration: 50,      // must complete within 50s
+  id:          "amilli-telegram-poll",
+  cron:        "* * * * *",
+  maxDuration: 50,
 
   run: async () => {
-    if (!TOKEN) {
-      console.log("[amilli] AMILLI_BOT_TOKEN not set — skipping poll");
-      return { processed: 0 };
-    }
+    if (!process.env.AMILLI_BOT_TOKEN) return { processed: 0 };
 
-    // Get all pending updates (Telegram auto-tracks what we've seen)
     const updates = await getUpdates(0);
-    if (updates.length === 0) {
-      return { processed: 0 };
-    }
+    if (!updates.length) return { processed: 0 };
 
-    console.log(`[amilli] ${updates.length} new message(s)`);
+    console.log(`[amilli] ${updates.length} message(s) to process`);
 
     for (const update of updates) {
-      await processMessage(update);
+      const msg = update.message ?? update.channel_post;
+      if (!msg?.text) continue;
+
+      const text   = msg.text.trim();
+      const chatId = String(msg.chat?.id ?? CHAT_ID());
+
+      // Only respond to our registered chat
+      if (CHAT_ID() && chatId !== CHAT_ID()) continue;
+
+      console.log(`[amilli] Processing: "${text.slice(0, 80)}"`);
+
+      // Route the message
+      if (text.startsWith("/")) {
+        const reply = await handleCommand(text.split(" ")[0].toLowerCase());
+        await sendMessage(reply, chatId);
+        continue;
+      }
+
+      // Bet placement
+      const betReply = await handleBetPlacement(text);
+      if (betReply) {
+        await sendMessage(betReply, chatId);
+        await acknowledgeUpdates([update]);
+        continue;
+      }
+
+      // Game Q&A
+      await sendTyping(chatId);
+      const answer = await handleQuestion(text);
+      if (answer) await sendMessage(answer, chatId);
     }
 
-    // Acknowledge updates by confirming the last one
-    const lastId = updates[updates.length - 1].update_id;
-    await getUpdates(lastId + 1);  // marks all as read
-
+    await acknowledgeUpdates(updates);
     return { processed: updates.length };
   },
 });

@@ -1,80 +1,211 @@
 /**
- * amilli — Line Check
- * Runs every 2 hours: 12am, 2am, 4am, 6am, 8am ET.
- * Checks for line movement + injuries on active picks.
- * Silent if nothing significant found — only messages @amilli99_bot with actionable info.
+ * amilli — Line Check (12am, 2am, 4am, 6am, 8am ET)
+ *
+ * Pure TypeScript. Reads today's picks from Google Sheets, fetches
+ * current odds, alerts @amilli99_bot only if something actionable found.
+ * Silent if nothing has changed.
  */
+
 import { schedules } from "@trigger.dev/sdk";
-import { execSync } from "child_process";
-import path from "path";
+import { sendMessage }                    from "./lib/telegram.js";
+import { fetchOdds, SPORT_KEYS }          from "./lib/odds.js";
+import { fetchHeadlines }                 from "./lib/espn.js";
+import { google }                         from "googleapis";
 
-const ROOT = path.resolve(__dirname, "../../");
+const SHEET_ID     = () => process.env.GOOGLE_SHEET_ID ?? "";
+const ML_THRESHOLD = 15;   // moneyline move worth alerting
 
-async function sendAmilli(message: string): Promise<void> {
-  const token  = process.env.AMILLI_BOT_TOKEN;
-  const chatId = process.env.AMILLI_CHAT_ID;
-  if (!token || !chatId) return;
-  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text: message, parse_mode: "Markdown" }),
-  });
+interface StoredPick {
+  sport:       string;
+  selection:   string;
+  event:       string;
+  americanOdds: number;
+  row:          number;
 }
 
-function runLineCheck(): { alerted: boolean; message: string | null } {
-  const script = [
-    `import sys; sys.path.insert(0, '${ROOT}')`,
-    `from tracker.database import init_db`,
-    `from monitor.line_monitor import run_line_check`,
-    `import json`,
-    `init_db()`,
-    `result = run_line_check()`,
-    `print('|||JSON|||' + json.dumps(result))`,
-  ].join("; ");
+// ── Read today's pending picks from Sheets ───────────────────────────────────
+
+async function readPendingPicks(): Promise<StoredPick[]> {
+  if (!SHEET_ID()) return [];
+  const b64 = process.env.GOOGLE_SERVICE_ACCOUNT_B64 ?? "";
+  if (!b64) return [];
 
   try {
-    const raw = execSync(`python3 -c "${script.replace(/"/g, '\\"')}"`, {
-      encoding: "utf8",
-      cwd: ROOT,
-      env: {
-        ...process.env,
-        TELEGRAM_BOT_TOKEN: process.env.AMILLI_BOT_TOKEN ?? "",
-        TELEGRAM_CHAT_ID:   process.env.AMILLI_CHAT_ID   ?? "",
-      },
-      timeout: 120_000,
+    const credentials = JSON.parse(Buffer.from(b64, "base64").toString("utf-8"));
+    const auth        = new google.auth.GoogleAuth({
+      credentials,
+      scopes: ["https://www.googleapis.com/auth/spreadsheets"],
     });
-    const marker = raw.indexOf("|||JSON|||");
-    if (marker === -1) return { alerted: false, message: null };
-    const data = JSON.parse(raw.slice(marker + 10));
-    return { alerted: !!data.message, message: data.message ?? null };
-  } catch (err: any) {
-    console.error("[amilli] Line check error:", err.message);
-    return { alerted: false, message: null };
+    const sheets = google.sheets({ version: "v4", auth });
+    const res    = await sheets.spreadsheets.values.get({
+      spreadsheetId: SHEET_ID(),
+      range:         "'All Sports'!A:R",
+    });
+
+    const today = new Date().toISOString().split("T")[0];
+    const rows  = (res.data.values ?? []).slice(7);
+
+    return rows
+      .map((r, i) => ({
+        sport:        (r[1] ?? "").toLowerCase(),
+        event:        r[3]  ?? "",
+        selection:    r[5]  ?? "",
+        americanOdds: parseInt(r[8] ?? "0") || 0,
+        result:       r[17] ?? "Pend",
+        date:         r[0]  ?? "",
+        row:          i + 8,
+      }))
+      .filter((r) => r.date === today && r.result === "Pend" && r.americanOdds !== 0)
+      .map(({ sport, selection, event, americanOdds, row }) =>
+        ({ sport, selection, event, americanOdds, row })
+      );
+  } catch (e: any) {
+    console.error("[LineCheck] Could not read Sheets:", e.message);
+    return [];
   }
 }
 
+// ── Check current lines vs stored ────────────────────────────────────────────
+
+interface LineAlert {
+  sport:        string;
+  selection:    string;
+  event:        string;
+  storedOdds:   number;
+  currentOdds:  number;
+  movement:     number;
+  direction:    string;
+}
+
+async function checkMovement(picks: StoredPick[]): Promise<LineAlert[]> {
+  const sportGroups: Record<string, StoredPick[]> = {};
+  for (const p of picks) {
+    (sportGroups[p.sport] ??= []).push(p);
+  }
+
+  const alerts: LineAlert[] = [];
+
+  for (const [sport, bets] of Object.entries(sportGroups)) {
+    const key = SPORT_KEYS[sport];
+    if (!key) continue;
+
+    const games = await fetchOdds(key);
+    for (const bet of bets) {
+      const lower = bet.selection.toLowerCase();
+
+      // Find a matching game
+      const game = games.find((g) =>
+        g.homeTeam.toLowerCase().split(" ").some((w) => bet.event.toLowerCase().includes(w)) ||
+        g.awayTeam.toLowerCase().split(" ").some((w) => bet.event.toLowerCase().includes(w))
+      );
+      if (!game) continue;
+
+      // Determine current line based on selection type
+      let currentOdds: number | undefined;
+      if (lower.includes("over")) currentOdds = game.bestOverOdds;
+      else if (lower.includes("under")) currentOdds = game.bestUnderOdds;
+      else if (game.homeTeam.toLowerCase().split(" ").some((w) => lower.includes(w)))
+        currentOdds = game.bestHomeOdds;
+      else if (game.awayTeam.toLowerCase().split(" ").some((w) => lower.includes(w)))
+        currentOdds = game.bestAwayOdds;
+      else
+        currentOdds = game.bestHomeOdds ?? game.bestAwayOdds;
+
+      if (!currentOdds) continue;
+
+      const movement = Math.abs(currentOdds - bet.americanOdds);
+      if (movement >= ML_THRESHOLD) {
+        const better = (bet.americanOdds < 0 && currentOdds > bet.americanOdds) ||
+                       (bet.americanOdds > 0 && currentOdds > bet.americanOdds);
+        alerts.push({
+          sport:       sport.toUpperCase(),
+          selection:   bet.selection,
+          event:       bet.event,
+          storedOdds:  bet.americanOdds,
+          currentOdds,
+          movement,
+          direction:   better ? "in your favor ✅" : "against you ⚠️",
+        });
+      }
+    }
+  }
+
+  return alerts;
+}
+
+// ── Check injury news for teams in pending picks ──────────────────────────────
+
+async function checkInjuryNews(picks: StoredPick[]): Promise<string[]> {
+  const sports = [...new Set(picks.map((p) => p.sport))];
+  const teamWords = new Set(
+    picks.flatMap((p) => p.event.toLowerCase().replace(" @ ", " vs ").split(" vs ")
+      .flatMap((side) => side.trim().split(" ").slice(-1)))
+  );
+
+  const injuryKW = ["out","injured","doubtful","questionable","scratch","day-to-day","surgery","il "];
+  const alerts: string[] = [];
+
+  for (const sport of sports) {
+    if (!["nba","mlb","nfl"].includes(sport)) continue;
+    const headlines = await fetchHeadlines(sport, 12);
+    for (const h of headlines) {
+      const lower = h.toLowerCase();
+      const teamHit  = [...teamWords].some((w) => lower.includes(w));
+      const injuryHit = injuryKW.some((kw) => lower.includes(kw));
+      if (teamHit && injuryHit) alerts.push(`[${sport.toUpperCase()}] ${h}`);
+    }
+  }
+
+  return alerts;
+}
+
+// ── Main task ────────────────────────────────────────────────────────────────
+
 export const lineCheckAmilli = schedules.task({
-  id: "amilli-line-check",
-  cron: "0 4,6,8,10,12 * * *",  // 4,6,8,10,12 UTC = 12,2,4,6,8am ET
+  id:          "amilli-line-check",
+  cron:        "0 4,6,8,10,12 * * *",  // 4,6,8,10,12 UTC = 12,2,4,6,8am ET
   maxDuration: 60,
 
-  retry: {
-    maxAttempts: 2,
-    factor: 1.5,
-    minTimeoutInMs: 10_000,
-  },
+  retry: { maxAttempts: 2, factor: 1.5, minTimeoutInMs: 10_000 },
 
-  run: async (payload) => {
-    console.log(`[amilli] Line check — ${new Date().toISOString()}`);
-    const result = runLineCheck();
+  run: async () => {
+    console.log("[amilli] Line check starting...");
 
-    if (result.alerted && result.message) {
-      await sendAmilli(result.message);
-      console.log("[amilli] Alert sent to @amilli99_bot.");
-    } else {
-      console.log("[amilli] No significant changes — staying silent.");
+    const pending = await readPendingPicks();
+    if (!pending.length) {
+      console.log("[amilli] No pending picks — nothing to check");
+      return { alerted: false };
     }
 
-    return { alerted: result.alerted, ran_at: new Date().toISOString() };
+    const [lineAlerts, injuryAlerts] = await Promise.all([
+      checkMovement(pending),
+      checkInjuryNews(pending),
+    ]);
+
+    if (!lineAlerts.length && !injuryAlerts.length) {
+      console.log("[amilli] No significant changes — staying silent");
+      return { alerted: false };
+    }
+
+    const lines: string[] = [`⚡ *amilli Line Check — ${new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" })} ET*\n`];
+
+    if (lineAlerts.length) {
+      lines.push("*📊 Line Movement:*");
+      for (const a of lineAlerts) {
+        const s = a.storedOdds > 0 ? `+${a.storedOdds}` : String(a.storedOdds);
+        const c = a.currentOdds > 0 ? `+${a.currentOdds}` : String(a.currentOdds);
+        lines.push(`• [${a.sport}] ${a.selection} | ${s} → ${c} (${a.movement} pts ${a.direction})`);
+      }
+      lines.push("");
+    }
+
+    if (injuryAlerts.length) {
+      lines.push("*🏥 Injury/News (teams in your picks):*");
+      for (const h of injuryAlerts.slice(0, 5)) lines.push(`• ${h}`);
+    }
+
+    await sendMessage(lines.join("\n"));
+    console.log(`[amilli] Alert sent — ${lineAlerts.length} line moves, ${injuryAlerts.length} injury items`);
+    return { alerted: true, lineAlerts: lineAlerts.length, injuryAlerts: injuryAlerts.length };
   },
 });

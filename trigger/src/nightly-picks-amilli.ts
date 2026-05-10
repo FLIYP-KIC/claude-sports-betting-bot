@@ -1,70 +1,121 @@
 /**
- * amilli — Nightly Picks
- * Runs at 11pm ET (3am UTC) every night.
- * Generates tomorrow's picks via Python pipeline → sends to @amilli99_bot
+ * amilli — Nightly Picks (11pm ET / 3am UTC)
+ *
+ * Pure TypeScript. No Python. Pipeline:
+ *   Odds API → Claude sport sub-agents → Claude orchestrator → Telegram + Google Sheets
  */
+
 import { schedules } from "@trigger.dev/sdk";
-import { execSync } from "child_process";
-import path from "path";
+import { sendMessage }                    from "./lib/telegram.js";
+import { fetchOdds, oddsToContext, SPORT_KEYS } from "./lib/odds.js";
+import { fetchHeadlines }                 from "./lib/espn.js";
+import { analyzeSport, orchestratePicks, type CandidatePick } from "./lib/claude.js";
+import { sizeBet }                        from "./lib/math.js";
+import { appendPicks }                    from "./lib/sheets.js";
 
-const ROOT = path.resolve(__dirname, "../../");
+const STARTING_BANKROLL = () => parseFloat(process.env.STARTING_BANKROLL ?? "500");
+const SPORTS_TO_RUN     = ["nba", "mlb", "nfl"] as const;
 
-function runPython(script: string, args: string[] = []): string {
-  try {
-    return execSync(`python3 ${path.join(ROOT, script)} ${args.join(" ")}`, {
-      encoding: "utf8",
-      cwd: ROOT,
-      env: {
-        ...process.env,
-        // Map amilli vars so Python config.py finds them
-        TELEGRAM_BOT_TOKEN: process.env.AMILLI_BOT_TOKEN ?? "",
-        TELEGRAM_CHAT_ID:   process.env.AMILLI_CHAT_ID   ?? "",
-      },
-      timeout: 600_000,
-    });
-  } catch (err: any) {
-    return (err.stdout ?? "") + "\n" + (err.message ?? "Unknown error");
-  }
-}
+// ── Picks message formatter ─────────────────────────────────────────────────
 
-async function sendAmilli(message: string): Promise<void> {
-  const token  = process.env.AMILLI_BOT_TOKEN;
-  const chatId = process.env.AMILLI_CHAT_ID;
-  if (!token || !chatId) return;
-  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text: message, parse_mode: "Markdown" }),
+function formatPicksMessage(
+  picks: (CandidatePick & { stake: number })[],
+  bankroll: number,
+): string {
+  const today = new Date().toLocaleDateString("en-US", {
+    weekday: "short", month: "short", day: "numeric",
+    timeZone: "America/New_York",
   });
+
+  if (!picks.length) {
+    return `🎯 *amilli — ${today}*\n\nNo qualifying picks today. Minimum 4% EV threshold not met.`;
+  }
+
+  const total = picks.reduce((s, p) => s + p.stake, 0);
+  const lines: string[] = [`🎯 *Today's Picks — ${today}*`, `Bankroll: $${bankroll.toFixed(2)}\n`];
+
+  picks.forEach((p, i) => {
+    const evPct  = (p.ev * 100).toFixed(1);
+    const winPct = (p.modelWinProb * 100).toFixed(1);
+    const sign   = p.americanOdds > 0 ? `+${p.americanOdds}` : String(p.americanOdds);
+    lines.push(
+      `*${i + 1}. [${p.sport.toUpperCase()}]* ${p.event}\n` +
+      `  Pick: \`${p.selection}\` @ \`${sign}\`\n` +
+      `  EV: ${evPct}%  |  Win: ${winPct}%\n` +
+      `  Wager: $${p.stake.toFixed(2)} on ${p.sportsbook}\n` +
+      `  _${p.reasoning}_`
+    );
+  });
+
+  lines.push(`\nTotal exposure: $${total.toFixed(2)}`);
+  return lines.join("\n");
 }
+
+// ── Main task ────────────────────────────────────────────────────────────────
 
 export const nightlyPicksAmilli = schedules.task({
-  id: "amilli-nightly-picks",
-  cron: "0 3 * * *",    // 3:00 AM UTC = 11:00 PM ET
-  maxDuration: 600,
+  id:          "amilli-nightly-picks",
+  cron:        "0 3 * * *",   // 3:00 AM UTC = 11:00 PM ET
+  maxDuration: 300,
 
-  retry: {
-    maxAttempts: 2,
-    factor: 2,
-    minTimeoutInMs: 30_000,
-  },
+  retry: { maxAttempts: 2, factor: 2, minTimeoutInMs: 30_000 },
 
-  run: async (payload) => {
-    console.log(`[amilli] Nightly picks starting — ${new Date().toISOString()}`);
+  run: async () => {
+    const bankroll = STARTING_BANKROLL();
+    console.log(`[amilli] Nightly picks — bankroll $${bankroll}`);
 
-    const output = runPython("run_daily.py", ["--cloud"]);
-    console.log("Pipeline output:\n", output);
+    // 1. Gather data for each sport in parallel
+    const sportData = await Promise.all(
+      SPORTS_TO_RUN.map(async (sport) => {
+        const [odds, headlines] = await Promise.all([
+          fetchOdds(SPORT_KEYS[sport]),
+          fetchHeadlines(sport),
+        ]);
+        const context = [
+          oddsToContext(odds, sport),
+          headlines.length ? `News: ${headlines.slice(0, 4).join(" | ")}` : "",
+        ].filter(Boolean).join("\n\n");
+        return { sport, context, hasGames: odds.length > 0 };
+      })
+    );
 
-    const picksMatch = output.match(/TODAY'S PICKS \((\d+) bet/);
-    const pickCount  = picksMatch ? parseInt(picksMatch[1]) : 0;
-
-    if (pickCount === 0 && !output.includes("NO QUALIFYING PICKS")) {
-      await sendAmilli(
-        `⚠️ *amilli — Picks Run Issue*\n\nThe nightly run completed but no picks were found.\n\nThis may be normal (no qualifying games) or an error. Check trigger.dev logs.`
-      );
+    // 2. Run Claude sub-agents for sports with games today
+    const allCandidates: CandidatePick[] = [];
+    for (const { sport, context, hasGames } of sportData) {
+      if (!hasGames) { console.log(`[amilli] ${sport.toUpperCase()}: no games today`); continue; }
+      console.log(`[amilli] ${sport.toUpperCase()}: analyzing...`);
+      const candidates = await analyzeSport(sport, context);
+      console.log(`[amilli] ${sport.toUpperCase()}: ${candidates.length} candidates`);
+      allCandidates.push(...candidates);
     }
 
-    console.log(`[amilli] Done. Picks found: ${pickCount}`);
-    return { picks_found: pickCount, ran_at: new Date().toISOString() };
+    if (!allCandidates.length) {
+      await sendMessage(
+        "🎯 *amilli — Nightly Run*\n\nNo qualifying picks found today.\nMinimum 4% EV threshold not met across all active sports."
+      );
+      return { picks: 0 };
+    }
+
+    // 3. Orchestrator selects best 1–4 picks
+    const bankrollCtx = `Bankroll: $${bankroll}\nStarting: $${STARTING_BANKROLL()}\nMax daily exposure: $${(bankroll * 0.1).toFixed(2)}`;
+    const finalPicks  = await orchestratePicks(allCandidates, bankrollCtx);
+
+    // 4. Apply Kelly sizing
+    const sized = finalPicks.map((p) => ({
+      ...p,
+      stake: sizeBet(p.modelWinProb, p.americanOdds, bankroll),
+    }));
+
+    // 5. Send to Telegram
+    await sendMessage(formatPicksMessage(sized, bankroll));
+
+    // 6. Write to Google Sheets
+    if (sized.length) {
+      await appendPicks(sized);
+      console.log(`[amilli] Wrote ${sized.length} picks to Sheets`);
+    }
+
+    console.log(`[amilli] Done — ${sized.length} pick(s) sent`);
+    return { picks: sized.length, selections: sized.map((p) => p.selection) };
   },
 });

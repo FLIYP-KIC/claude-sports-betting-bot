@@ -7,8 +7,10 @@
     "deploy": "npx trigger.dev@latest deploy"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.95.1",
     "@trigger.dev/build": "^4.4.5",
     "@trigger.dev/sdk": "4.4.5",
+    "googleapis": "^171.4.0",
     "zod": "^3.23.0"
   },
   "devDependencies": {
