@@ -98,7 +98,7 @@ export const manualTestAmilli = schemaTask({
       const script = [
         `import sys; sys.path.insert(0, '${ROOT}')`,
         `from tracker.database import init_db`,
-        `from api.line_monitor import run_line_check`,
+        `from monitor.line_monitor import run_line_check`,
         `import json`,
         `init_db()`,
         `print('|||JSON|||' + json.dumps(run_line_check()))`,

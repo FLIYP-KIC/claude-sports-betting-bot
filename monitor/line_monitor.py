@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from config import STARTING_BANKROLL
-from data_pipeline.odds import OddsClient
-from data_pipeline.espn import get_news_headlines, get_schedule
+from pipeline.odds import OddsClient
+from pipeline.espn import get_news_headlines, get_schedule
 from tracker.database import get_pending_bets, get_performance_summary
 
 odds_client = OddsClient()

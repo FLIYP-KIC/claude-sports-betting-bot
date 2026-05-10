@@ -11,12 +11,12 @@ import json
 from datetime import date
 
 from config import STARTING_BANKROLL, OPTIC_ODDS_API_KEY
-from data_pipeline.odds import OddsClient
-from data_pipeline.optic_odds import OpticOddsClient
-from data_pipeline.espn import get_schedule, get_news_headlines
-from data_pipeline.nba import get_todays_games as nba_games
-from data_pipeline.mlb import get_todays_games as mlb_games, get_pitcher_stats
-from data_pipeline.weather import get_game_weather
+from pipeline.odds import OddsClient
+from pipeline.optic_odds import OpticOddsClient
+from pipeline.espn import get_schedule, get_news_headlines
+from pipeline.nba import get_todays_games as nba_games
+from pipeline.mlb import get_todays_games as mlb_games, get_pitcher_stats
+from pipeline.weather import get_game_weather
 from agents.sport_agents import run_all_sport_agents
 from agents.orchestrator import orchestrate_daily_picks
 from tracker.database import init_db, insert_pick, insert_bet, get_performance_summary

@@ -1,0 +1,113 @@
+"""
+Telegram notification sender for the amilli sports betting bot (@amilli99_bot).
+
+All outbound messages go through here. Each function is fire-and-forget —
+failures are logged but never raise so the pipeline never crashes on a
+failed notification.
+"""
+from __future__ import annotations
+import asyncio
+from datetime import date
+from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+
+
+# ── Formatters (pure functions — no I/O) ─────────────────────────────────────
+
+def format_picks_message(picks: list[dict], bankroll: float) -> str:
+    today = date.today().strftime("%a %b %d")
+    if not picks:
+        return (
+            f"🎯 *amilli — {today}*\n\n"
+            "No qualifying picks today. Minimum 4% EV threshold not met."
+        )
+    lines = [f"🎯 *Today's Picks — {today}*", f"Bankroll: ${bankroll:.2f}\n"]
+    for i, p in enumerate(picks, 1):
+        sport   = (p.get("sport") or "?").upper()
+        ev_pct  = float(p.get("ev") or 0) * 100
+        win_pct = float(p.get("model_win_prob") or 0) * 100
+        dollars = float(p.get("recommended_dollars") or 0)
+        reason  = p.get("reasoning") or p.get("notes") or ""
+        lines.append(
+            f"*{i}. [{sport}]* {p.get('event', '?')}\n"
+            f"  Pick: `{p.get('selection', '?')}` @ `{p.get('american_odds', '?')}`\n"
+            f"  EV: {ev_pct:.1f}%  |  Win: {win_pct:.1f}%\n"
+            f"  Wager: ${dollars:.2f} on {p.get('sportsbook', '?')}\n"
+            f"  _{reason}_"
+        )
+    total = sum(float(p.get("recommended_dollars") or 0) for p in picks)
+    lines.append(f"\nTotal exposure: ${total:.2f}")
+    return "\n".join(lines)
+
+
+def format_bankroll_message(
+    current: float,
+    starting: float,
+    win_rate: float,
+    roi: float,
+) -> str:
+    pl    = current - starting
+    sign  = "+" if pl >= 0 else ""
+    emoji = "📈" if pl >= 0 else "📉"
+    return (
+        f"{emoji} *amilli Bankroll*\n\n"
+        f"Balance: *${current:.2f}*\n"
+        f"P&L: {sign}${pl:.2f}\n"
+        f"ROI: {roi:.1f}%\n"
+        f"Win Rate: {win_rate:.1f}%"
+    )
+
+
+def format_grade_reminder(pending: list[dict]) -> str:
+    if not pending:
+        return ""
+    lines = ["⏰ *Grade Reminder* — Results to enter:\n"]
+    for b in pending:
+        sport = (b.get("sport") or "?").upper()
+        lines.append(f"• [{sport}] {b.get('selection', '?')} @ {b.get('american_odds', '?')}")
+    lines.append("\nOpen dashboard → Grade Bets tab, or reply W/L to @amilli99\\_bot")
+    return "\n".join(lines)
+
+
+# ── Async send ────────────────────────────────────────────────────────────────
+
+async def _send_async(text: str) -> None:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("[Telegram] Token or Chat ID not configured — skipping notification")
+        return
+    try:
+        from telegram import Bot
+        bot = Bot(token=TELEGRAM_BOT_TOKEN)
+        async with bot:
+            await bot.send_message(
+                chat_id=int(TELEGRAM_CHAT_ID),
+                text=text,
+                parse_mode="Markdown",
+            )
+    except Exception as e:
+        print(f"[Telegram] Send failed: {e}")
+
+
+def send_message(text: str) -> None:
+    """Send any text message to the configured Telegram chat."""
+    asyncio.run(_send_async(text))
+
+
+# ── Convenience senders ───────────────────────────────────────────────────────
+
+def send_daily_picks(picks: list[dict], bankroll: float) -> None:
+    send_message(format_picks_message(picks, bankroll))
+
+
+def send_grade_reminder(pending: list[dict]) -> None:
+    msg = format_grade_reminder(pending)
+    if msg:
+        send_message(msg)
+
+
+def send_bankroll_update(
+    current: float,
+    starting: float,
+    win_rate: float,
+    roi: float,
+) -> None:
+    send_message(format_bankroll_message(current, starting, win_rate, roi))

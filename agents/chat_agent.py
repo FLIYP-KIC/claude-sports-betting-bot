@@ -11,8 +11,8 @@ from __future__ import annotations
 import json
 import anthropic
 from config import ANTHROPIC_API_KEY, SUBAGENT_MODEL
-from data_pipeline.odds import OddsClient
-from data_pipeline.espn import get_news_headlines, get_schedule
+from pipeline.odds import OddsClient
+from pipeline.espn import get_news_headlines, get_schedule
 
 _client: anthropic.Anthropic | None = None
 odds_client = OddsClient()
