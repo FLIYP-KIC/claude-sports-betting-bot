@@ -113,8 +113,8 @@ def _build_tab(ws, bets: list[dict]) -> None:
         "Max Daily Exp %", 0.15,
     ]])
 
-    # Row 4 — derived + totals
-    ws.update("A4:N4", [[
+    # Row 4 — derived + totals (16 values: A–P)
+    ws.update("A4:P4", [[
         "Unit Size ($)", f"=B3*D3",
         "Max Bet ($)", f"=B4*F3",
         "Max Daily ($)", f"=B3*H3",
@@ -123,17 +123,17 @@ def _build_tab(ws, bets: list[dict]) -> None:
         "", "",
         "Total P&L ($)", f'=SUMPRODUCT((R8:R1000="W")*(H8:H1000)*(J8:J1000-1))-SUMPRODUCT((R8:R1000="L")*(H8:H1000))',
         "ROI", f"=IFERROR(L4/J4,0)",
-    ]])
+    ]], value_input_option="USER_ENTERED")
 
     # Row 5 — averages
     ws.update("I5:N5", [[
         "Avg CLV %", f'=IFERROR(AVERAGEIF(U8:U1000,"<>",U8:U1000),0)',
         "Avg Edge %", f'=IFERROR(AVERAGEIF(M8:M1000,"<>",M8:M1000),0)',
         "Hit Rate", f'=IFERROR(COUNTIF(R8:R1000,"W")/(COUNTIF(R8:R1000,"W")+COUNTIF(R8:R1000,"L")),0)',
-    ]])
+    ]], value_input_option="USER_ENTERED")
 
     # Row 7 — column headers
-    ws.update("A7:V7", [HEADERS])
+    ws.update("A7:V7", [HEADERS], value_input_option="USER_ENTERED")
 
     # Freeze header rows
     ws.freeze(rows=7, cols=0)
