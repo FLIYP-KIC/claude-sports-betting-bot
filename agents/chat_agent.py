@@ -13,6 +13,7 @@ import anthropic
 from config import ANTHROPIC_API_KEY, SUBAGENT_MODEL
 from pipeline.odds import OddsClient
 from pipeline.espn import get_news_headlines, get_schedule
+from agents.tracing import traced_generation
 
 _client: anthropic.Anthropic | None = None
 odds_client = OddsClient()
@@ -106,14 +107,21 @@ def answer_question(query: str) -> str:
     try:
         context = _fetch_context(query)
         client = _get_client()
-        response = client.messages.create(
-            model=SUBAGENT_MODEL,
-            max_tokens=800,
-            system=CHAT_SYSTEM,
-            messages=[{
+        messages = [{
                 "role": "user",
                 "content": f"Context:\n{context}\n\nQuestion: {query}"
-            }],
+            }]
+        response = traced_generation(
+            name="telegram-chat-agent",
+            model=SUBAGENT_MODEL,
+            input_payload={"system": CHAT_SYSTEM, "messages": messages},
+            metadata={"agent": "chat_agent"},
+            call=lambda: client.messages.create(
+                model=SUBAGENT_MODEL,
+                max_tokens=800,
+                system=CHAT_SYSTEM,
+                messages=messages,
+            ),
         )
         return response.content[0].text.strip()
     except Exception as e:

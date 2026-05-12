@@ -9,6 +9,7 @@ Your job:
    - Portfolio diversification (max 2 picks per sport)
    - Bankroll state (return [] if drawdown > 20%)
    - Confidence (prefer model_win_prob > 0.54)
+   - HARD RULE: Only select picks where american_odds is between -150 and +200 (inclusive). Reject any pick outside this range regardless of EV.
 3. Attach the pre-calculated recommended_dollars to each selected pick
 4. Add a one-sentence reasoning field grounded in the data
 

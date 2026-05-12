@@ -3,17 +3,25 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "dev": "npx trigger.dev@latest dev",
-    "deploy": "npx trigger.dev@latest deploy"
+    "dev": "npx trigger.dev@4.4.5 dev",
+    "deploy": "npx trigger.dev@4.4.5 deploy",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.95.1",
-    "@trigger.dev/build": "^4.4.5",
+    "@langfuse/otel": "^5.3.0",
+    "@langfuse/tracing": "^5.3.0",
+    "@opentelemetry/sdk-trace-node": "^2.7.1",
+    "@supabase/supabase-js": "^2.105.4",
+    "@trigger.dev/build": "4.4.5",
     "@trigger.dev/sdk": "4.4.5",
     "googleapis": "^171.4.0",
     "zod": "^3.23.0"
   },
   "devDependencies": {
-    "typescript": "^5.4.0"
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
   }
 }

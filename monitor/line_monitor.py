@@ -21,7 +21,11 @@ from typing import Optional
 from config import STARTING_BANKROLL
 from pipeline.odds import OddsClient
 from pipeline.espn import get_news_headlines, get_schedule
-from tracker.database import get_pending_bets, get_performance_summary
+import os as _os
+if _os.getenv("SUPABASE_URL"):
+    from tracker.supabase_db import get_pending_bets, get_performance_summary
+else:
+    from tracker.database import get_pending_bets, get_performance_summary
 
 odds_client = OddsClient()
 

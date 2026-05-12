@@ -1,6 +1,8 @@
 /** Anthropic Claude API calls for analysis and chat */
 
 import Anthropic from "@anthropic-ai/sdk";
+import { isInOddsRange } from "./odds.js";
+import { traceGeneration } from "./langfuse.js";
 
 const client = () => new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY ?? "" });
 
@@ -50,6 +52,7 @@ Select the BEST 1–4 picks for today:
 - Max 2 picks from any single sport
 - Prefer picks where model win prob > 54%
 - Reject all picks if bankroll drawdown > 20%
+- HARD RULE: Only select picks where americanOdds is between -150 and +200 (inclusive). Any pick with americanOdds below -150 or above +200 MUST be rejected regardless of EV or win probability. This is a non-negotiable strategy rule.
 
 Output ONLY a valid JSON array. Each pick MUST include ALL of these fields exactly as received:
 sport, event, betType, selection, americanOdds, modelWinProb, ev, sportsbook, reasoning
@@ -60,12 +63,19 @@ No prose outside the JSON.`;
 export async function answerQuestion(query: string, context: string): Promise<string> {
   if (!process.env.ANTHROPIC_API_KEY) return "❌ ANTHROPIC_API_KEY not configured.";
   try {
-    const msg = await client().messages.create({
-      model:      HAIKU,
-      max_tokens: 600,
-      system:     CHAT_SYSTEM,
-      messages:   [{ role: "user", content: `Context:\n${context}\n\nQuestion: ${query}` }],
-    });
+    const messages = [{ role: "user" as const, content: `Context:\n${context}\n\nQuestion: ${query}` }];
+    const msg = await traceGeneration(
+      "telegram-answer-question",
+      HAIKU,
+      { system: CHAT_SYSTEM, messages },
+      { agent: "chat", sport: "unknown" },
+      () => client().messages.create({
+        model:      HAIKU,
+        max_tokens: 600,
+        system:     CHAT_SYSTEM,
+        messages,
+      }),
+    );
     return (msg.content[0] as any).text?.trim() ?? "No response.";
   } catch (e: any) {
     return `❌ Analysis failed: ${e.message}`;
@@ -98,12 +108,19 @@ Output ONLY a valid JSON array with fields: event, betType, selection, americanO
 If no credible edge exists, return [].${GROUNDING_RULE}`;
 
   try {
-    const msg = await client().messages.create({
-      model:      HAIKU,
-      max_tokens: 800,
-      system,
-      messages:   [{ role: "user", content: dataContext }],
-    });
+    const messages = [{ role: "user" as const, content: dataContext }];
+    const msg = await traceGeneration(
+      `${sport}-sport-agent`,
+      HAIKU,
+      { system, messages },
+      { agent: "sport_agent", sport },
+      () => client().messages.create({
+        model:      HAIKU,
+        max_tokens: 800,
+        system,
+        messages,
+      }),
+    );
     const text  = (msg.content[0] as any).text?.trim() ?? "";
     const start = text.indexOf("[");
     const end   = text.lastIndexOf("]") + 1;
@@ -121,23 +138,31 @@ export async function orchestratePicks(
   candidates: CandidatePick[],
   bankrollContext: string,
 ): Promise<CandidatePick[]> {
-  if (!process.env.ANTHROPIC_API_KEY || !candidates.length) return [];
+  const filtered = candidates.filter((c) => isInOddsRange(c.americanOdds));
+  if (!process.env.ANTHROPIC_API_KEY || !filtered.length) return [];
   try {
-    const msg = await client().messages.create({
-      model:      OPUS,
-      max_tokens: 1500,
-      system:     ORCHESTRATOR_SYSTEM,
-      messages:   [{
+    const messages = [{
         role:    "user",
-        content: `${bankrollContext}\n\nCandidates:\n${JSON.stringify(candidates, null, 2)}`,
-      }],
-    });
+        content: `${bankrollContext}\n\nCandidates:\n${JSON.stringify(filtered, null, 2)}`,
+      } as const];
+    const msg = await traceGeneration(
+      "trigger-orchestrator",
+      OPUS,
+      { system: ORCHESTRATOR_SYSTEM, messages },
+      { agent: "orchestrator", candidate_count: filtered.length },
+      () => client().messages.create({
+        model:      OPUS,
+        max_tokens: 1500,
+        system:     ORCHESTRATOR_SYSTEM,
+        messages,
+      }),
+    );
     const text  = (msg.content[0] as any).text?.trim() ?? "";
     const start = text.indexOf("[");
     const end   = text.lastIndexOf("]") + 1;
-    if (start === -1) return candidates.slice(0, 2); // fallback: top 2
+    if (start === -1) return filtered.slice(0, 2); // fallback: top 2
     return JSON.parse(text.slice(start, end));
   } catch {
-    return candidates.sort((a, b) => b.ev - a.ev).slice(0, 2);
+    return filtered.sort((a, b) => b.ev - a.ev).slice(0, 2);
   }
 }

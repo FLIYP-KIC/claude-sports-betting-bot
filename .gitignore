@@ -8,6 +8,7 @@ __pycache__/
 data/*.db
 data/*.xlsx
 data/*.log
+data/kaggle/
 .pytest_cache/
 credentials/
 *.json.bak

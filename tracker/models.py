@@ -31,6 +31,9 @@ class Bet(BaseModel):
     profit_loss: float = 0.0
     graded_at: Optional[datetime] = None
     actual_result: str = ""
+    closing_odds: Optional[int] = None
+    clv_points: Optional[float] = None
+    closing_fetched: bool = False
 
 
 class BankrollSnapshot(BaseModel):
@@ -42,3 +45,4 @@ class BankrollSnapshot(BaseModel):
     win_count: int
     loss_count: int
     roi_pct: float
+    avg_clv_20: Optional[float] = None

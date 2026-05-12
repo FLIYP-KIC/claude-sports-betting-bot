@@ -45,7 +45,10 @@ python -m pytest tests/test_edge.py -v
 python -m pytest tests/test_edge.py::test_ev_positive -v
 
 # Deploy trigger.dev tasks
-cd trigger && npx trigger.dev@latest deploy
+cd trigger && npm run deploy
+
+# Generate calibration multipliers after enough graded bets exist
+python scripts/calibrate_models.py
 ```
 
 ## Architecture
@@ -72,6 +75,7 @@ Pure functions — no I/O, no API calls.
 
 - `edge.py` — Core math: `calculate_ev()`, `vig_adjusted_prob()`, `has_edge()`
 - `bankroll.py` — `BankrollState` + `kelly_fraction()` + `size_bet()` (25% fractional Kelly, capped 1–3%) + `is_drawdown_halted()` (20% stop-loss)
+- `calibration.py` — Optional generated NBA/MLB probability calibration multipliers. Empty by default until enough graded bets exist.
 - `nba_model.py`, `mlb_model.py`, etc. — Sport-specific edge detection with domain logic
 - `f1_model.py` — F1 race winner + podium finish edge model. Grid position → historical win/podium rates, championship form multipliers. Activates only on race weekends.
 
@@ -83,6 +87,7 @@ Two-tier Claude architecture:
 - `orchestrator.py` — `claude-opus-4-7`. Enforces 4% EV minimum, max 2 picks/sport, max 4 total, Kelly sizing. Returns final picks.
 - `chat_agent.py` — Interactive Q&A for Telegram. Fetches live odds + ESPN news, applies strategy rules, answers game questions.
 - `prompts.py` — `SPORT_CONTEXTS` dict with analysis rules per sport.
+- `tracing.py` — Optional Langfuse tracing wrapper. Must remain best-effort so tracing failures never break picks.
 
 ### 4. Tracker (`tracker/`)
 
@@ -91,6 +96,7 @@ Two-tier Claude architecture:
 - `excel_export.py` — Local Excel: `data/betting_tracker_YYYY-MM-DD.xlsx`
 - `clv_export.py` — CLV-format Excel matching `docs/reference/OnePage_EV_Kelly_CLV.xlsx` template
 - `sheets_export.py` — Google Sheets sync. Auth: `GOOGLE_SERVICE_ACCOUNT_B64` (cloud) or `credentials/google_token.json` (local). Creates 7 tabs: All Sports, NBA, MLB, NFL, MMA, Tennis, Soccer.
+- `supabase_db.py` — Cloud persistence used by Trigger.dev and `--cloud` mode.
 
 ### 5. Monitor (`monitor/`)
 
@@ -107,12 +113,18 @@ Streamlit app. Three tabs: Performance (bankroll chart + sport P&L), All Bets (s
 
 ### 8. Trigger.dev Tasks (`trigger/src/`)
 
-Four scheduled tasks deployed to `proj_buyuhinpznerrlsdetxs`:
+Ten tasks deployed to `proj_buyuhinpznerrlsdetxs`; package scripts pin Trigger CLI `4.4.5` for deploy compatibility:
 
 | Task | Schedule | Action |
 |------|----------|--------|
-| `amilli-nightly-picks` | 11pm ET | Full picks pipeline → Telegram |
+| `amilli-nba-picks` | 11pm ET | NBA-only picks |
+| `amilli-mlb-picks` | 8am ET | MLB-only picks |
+| `amilli-ufc-picks` | Sat 6pm ET | UFC-only picks |
+| `amilli-f1-picks` | Fri/Sat 6pm ET | F1 race-weekend picks |
+| `amilli-tennis-picks` | 8am ET | Tennis picks |
+| `amilli-soccer-picks` | 10am ET | Soccer/MLS picks |
 | `amilli-line-check` | 12/2/4/6/8am ET | Line movement + injuries → alert if found |
+| `amilli-auto-grade` | 1am + 3am ET | ESPN W/L grading + best-effort CLV capture |
 | `amilli-telegram-poll` | Every minute | Interactive bot: Q&A, bet logging |
 | `amilli-manual-test` | Manual | Test telegram/dry-run/line-check |
 
@@ -141,6 +153,11 @@ All constants in `config.py` (loaded from `.env`):
 | `AMILLI_CHAT_ID` | 1948991814 | `notifications/sender.py` |
 | `GOOGLE_SHEET_ID` | Google Sheets URL | `tracker/sheets_export.py` |
 | `GOOGLE_SERVICE_ACCOUNT_B64` | Google Cloud service account | `tracker/sheets_export.py` (cloud) |
+| `SUPABASE_URL` | Supabase project URL | `tracker/supabase_db.py`, `trigger/src/lib/db.ts` |
+| `SUPABASE_KEY` | Supabase anon/service role key | `tracker/supabase_db.py`, `trigger/src/lib/db.ts` |
+| `LANGFUSE_PUBLIC_KEY` | Langfuse project API key | Python + Trigger tracing |
+| `LANGFUSE_SECRET_KEY` | Langfuse project API key | Python + Trigger tracing |
+| `LANGFUSE_BASE_URL` | Langfuse region URL | `https://us.cloud.langfuse.com` for US region |
 
 ## Adding a New Sport
 
@@ -165,7 +182,8 @@ monitor/        line movement + injury checking
 notifications/  Telegram sender + bet logger
 dashboard/      Streamlit UI
 trigger/        trigger.dev TypeScript tasks (cloud scheduling)
-scripts/        one-off utilities (Google Sheets setup, dashboard launcher)
+scripts/        one-off utilities (Google Sheets setup, dashboard launcher, calibration)
+supabase/       migrations for cloud schema changes
 tests/          pytest suite
 docs/
   plans/        implementation plans

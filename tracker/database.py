@@ -14,6 +14,12 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 def init_db() -> None:
     with get_connection() as conn:
         conn.executescript("""
@@ -44,6 +50,9 @@ def init_db() -> None:
                 profit_loss REAL NOT NULL DEFAULT 0.0,
                 graded_at TEXT,
                 actual_result TEXT DEFAULT '',
+                closing_odds INTEGER,
+                clv_points REAL,
+                closing_fetched INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (pick_id) REFERENCES picks(id)
             );
 
@@ -55,9 +64,14 @@ def init_db() -> None:
                 total_profit_loss REAL NOT NULL,
                 win_count INTEGER NOT NULL,
                 loss_count INTEGER NOT NULL,
-                roi_pct REAL NOT NULL
+                roi_pct REAL NOT NULL,
+                avg_clv_20 REAL
             );
         """)
+        _ensure_column(conn, "bets", "closing_odds", "INTEGER")
+        _ensure_column(conn, "bets", "clv_points", "REAL")
+        _ensure_column(conn, "bets", "closing_fetched", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "bankroll_snapshots", "avg_clv_20", "REAL")
 
 
 def insert_pick(pick: Pick) -> int:
@@ -80,13 +94,15 @@ def insert_bet(bet: Bet) -> int:
     with get_connection() as conn:
         cur = conn.execute("""
             INSERT INTO bets (pick_id, placed_at, amount_wagered, american_odds,
-                status, profit_loss, graded_at, actual_result)
-            VALUES (?,?,?,?,?,?,?,?)
+                status, profit_loss, graded_at, actual_result, closing_odds,
+                clv_points, closing_fetched)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
         """, (
             bet.pick_id, bet.placed_at.isoformat(), bet.amount_wagered,
             bet.american_odds, bet.status, bet.profit_loss,
             bet.graded_at.isoformat() if bet.graded_at else None,
-            bet.actual_result,
+            bet.actual_result, bet.closing_odds, bet.clv_points,
+            int(bet.closing_fetched),
         ))
         return cur.lastrowid
 
@@ -97,6 +113,31 @@ def update_bet_result(bet_id: int, status: str, profit_loss: float, actual_resul
             UPDATE bets SET status=?, profit_loss=?, graded_at=?, actual_result=?
             WHERE id=?
         """, (status, profit_loss, datetime.now().isoformat(), actual_result, bet_id))
+
+
+def _american_to_decimal(american: int | float) -> float:
+    return american / 100 + 1 if american > 0 else 100 / abs(american) + 1
+
+
+def calculate_clv_points(our_odds: int | float, closing_odds: int | float) -> float:
+    """Positive means our placed/recommended line beat the closing line."""
+    return round(_american_to_decimal(our_odds) - _american_to_decimal(closing_odds), 4)
+
+
+def update_bet_clv(bet_id: int, closing_odds: int, our_odds: int | None = None) -> float:
+    with get_connection() as conn:
+        if our_odds is None:
+            row = conn.execute("SELECT american_odds FROM bets WHERE id=?", (bet_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"Bet not found: {bet_id}")
+            our_odds = int(row["american_odds"])
+        clv = calculate_clv_points(our_odds, closing_odds)
+        conn.execute("""
+            UPDATE bets
+            SET closing_odds=?, clv_points=?, closing_fetched=1
+            WHERE id=?
+        """, (closing_odds, clv, bet_id))
+        return clv
 
 
 def get_pending_bets() -> list[dict]:
@@ -144,16 +185,18 @@ def upsert_snapshot(snap: BankrollSnapshot) -> None:
     with get_connection() as conn:
         conn.execute("""
             INSERT INTO bankroll_snapshots
-                (snapshot_date, balance, total_wagered, total_profit_loss, win_count, loss_count, roi_pct)
-            VALUES (?,?,?,?,?,?,?)
+                (snapshot_date, balance, total_wagered, total_profit_loss, win_count, loss_count, roi_pct, avg_clv_20)
+            VALUES (?,?,?,?,?,?,?,?)
             ON CONFLICT(snapshot_date) DO UPDATE SET
                 balance=excluded.balance,
                 total_wagered=excluded.total_wagered,
                 total_profit_loss=excluded.total_profit_loss,
                 win_count=excluded.win_count,
                 loss_count=excluded.loss_count,
-                roi_pct=excluded.roi_pct
+                roi_pct=excluded.roi_pct,
+                avg_clv_20=excluded.avg_clv_20
         """, (
             snap.snapshot_date.isoformat(), snap.balance, snap.total_wagered,
             snap.total_profit_loss, snap.win_count, snap.loss_count, snap.roi_pct,
+            snap.avg_clv_20,
         ))

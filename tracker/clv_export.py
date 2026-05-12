@@ -219,6 +219,7 @@ def _build_sheet(ws, bets: list[dict], sport_filter: str | None = None) -> None:
             "I": int(bet.get("american_odds") or -110),
             "L": round(win_prob_raw, 4),
             "R": _result_code(bet.get("status", "pending")),
+            "S": bet.get("closing_odds") or "",
             "V": (bet.get("notes") or bet.get("actual_result") or "")[:80],
         }
         formulas = _formulas(row)

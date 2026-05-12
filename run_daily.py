@@ -8,7 +8,8 @@ Usage:
 from __future__ import annotations
 import sys
 import json
-from datetime import date
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from config import STARTING_BANKROLL, OPTIC_ODDS_API_KEY
 from pipeline.odds import OddsClient
@@ -19,23 +20,103 @@ from pipeline.mlb import get_todays_games as mlb_games, get_pitcher_stats
 from pipeline.weather import get_game_weather
 from agents.sport_agents import run_all_sport_agents
 from agents.orchestrator import orchestrate_daily_picks
-from tracker.database import init_db, insert_pick, insert_bet, get_performance_summary
 from tracker.excel_export import export_to_excel
 from tracker.clv_export import export_clv_tracker
 from tracker.models import Pick, Bet
 
 DRY_RUN    = "--dry-run" in sys.argv
-CLOUD_MODE = "--cloud"   in sys.argv   # trigger.dev: skips SQLite, writes to Sheets
+CLOUD_MODE = "--cloud"   in sys.argv   # trigger.dev: uses Supabase + Google Sheets
+
+if CLOUD_MODE:
+    from tracker.supabase_db import init_db, insert_pick, insert_bet, get_performance_summary
+else:
+    from tracker.database import init_db, insert_pick, insert_bet, get_performance_summary
 odds_client = OddsClient()
 optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
+
+ET = ZoneInfo("America/New_York")
+
+SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
+    "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
+    "mlb":    {4, 5, 6, 7, 8, 9, 10},
+    "nfl":    {9, 10, 11, 12, 1, 2},
+    "ufc":    {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+    "tennis": {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+    "soccer": {3, 4, 5, 6, 7, 8, 9, 10, 11},
+    "f1":     {3, 4, 5, 6, 7, 8, 9, 10, 11},
+}
+
+
+def today_et() -> date:
+    return datetime.now(ET).date()
+
+
+def is_sport_in_season(sport: str, on_date: date | None = None) -> bool:
+    """Return whether a sport should be considered by the local runner."""
+    check_date = on_date or today_et()
+    active_months = SPORT_ACTIVE_MONTHS.get(sport.lower())
+    if active_months is None:
+        return True
+    return check_date.month in active_months
+
+
+def _date_from_value_et(value) -> date | None:
+    if not value:
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(ET).date()
+
+
+def is_game_on_date(game, target_date: date | None = None) -> bool:
+    """Return true when a game's known date is on the target ET calendar day."""
+    target = target_date or today_et()
+    raw_date = None
+    if isinstance(game, dict):
+        raw_date = game.get("date") or game.get("game_date") or game.get("commence_time")
+    else:
+        raw_date = (
+            getattr(game, "game_date", None)
+            or getattr(game, "commence_time", None)
+            or getattr(game, "date", None)
+        )
+    return _date_from_value_et(raw_date) == target
+
+
+def filter_games_for_date(games: list, target_date: date | None = None) -> list:
+    return [g for g in games if is_game_on_date(g, target_date)]
+
+
+def maybe_add_sport_data(data_by_sport: dict, sport: str, builder, target_date: date) -> None:
+    if not is_sport_in_season(sport, target_date):
+        print(f"  [{sport.upper()}] skipped: off-season")
+        return
+    try:
+        payload = builder()
+        if payload.get("games"):
+            data_by_sport[sport] = payload
+    except Exception as e:
+        print(f"  [{sport.upper()}] skipped: {e}")
 
 
 # ── Data payload builders ────────────────────────────────────────────────────
 
 def build_nba_payload() -> dict:
     print("  [NBA] Fetching games and odds...")
-    games = nba_games()
-    odds = odds_client.get_odds("basketball_nba")
+    games = filter_games_for_date(nba_games())
+    odds = filter_games_for_date(odds_client.get_odds("basketball_nba"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     enriched = []
     for g in games:
@@ -59,8 +140,8 @@ def build_nba_payload() -> dict:
 
 def build_mlb_payload() -> dict:
     print("  [MLB] Fetching games, pitchers, and weather...")
-    games = mlb_games()
-    odds = odds_client.get_odds("baseball_mlb")
+    games = filter_games_for_date(mlb_games())
+    odds = filter_games_for_date(odds_client.get_odds("baseball_mlb"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     enriched = []
     for g in games:
@@ -92,8 +173,8 @@ def build_mlb_payload() -> dict:
 
 def build_nfl_payload() -> dict:
     print("  [NFL] Fetching schedule and odds...")
-    schedule = get_schedule("nfl", limit=10)
-    odds = odds_client.get_odds("americanfootball_nfl")
+    schedule = filter_games_for_date(get_schedule("nfl", limit=10))
+    odds = filter_games_for_date(odds_client.get_odds("americanfootball_nfl"))
     weather_data = {}
     for g in schedule:
         venue = g.get("venue", "")
@@ -118,8 +199,8 @@ def build_soccer_payload() -> dict:
     if optic_client:
         return optic_client.build_sport_payload("soccer")
     # fallback: ESPN schedule + The Odds API
-    schedule = get_schedule("soccer", limit=8)
-    odds = odds_client.get_odds("soccer_usa_mls")
+    schedule = filter_games_for_date(get_schedule("soccer", limit=8))
+    odds = filter_games_for_date(odds_client.get_odds("soccer_usa_mls"))
     return {"games": schedule, "odds": [vars(o) for o in odds]}
 
 
@@ -207,49 +288,16 @@ def main():
 
     print("[1/3] Fetching sport data...")
     data_by_sport = {}
+    run_date = today_et()
 
-    try:
-        nba = build_nba_payload()
-        if nba.get("games"):
-            data_by_sport["nba"] = nba
-    except Exception as e:
-        print(f"  [NBA] skipped: {e}")
-
-    try:
-        mlb = build_mlb_payload()
-        if mlb.get("games"):
-            data_by_sport["mlb"] = mlb
-    except Exception as e:
-        print(f"  [MLB] skipped: {e}")
-
-    try:
-        nfl = build_nfl_payload()
-        if nfl.get("games"):
-            data_by_sport["nfl"] = nfl
-    except Exception as e:
-        print(f"  [NFL] skipped: {e}")
-
-    try:
-        soccer = build_soccer_payload()
-        if soccer.get("games"):
-            data_by_sport["soccer"] = soccer
-    except Exception as e:
-        print(f"  [SOCCER] skipped: {e}")
+    maybe_add_sport_data(data_by_sport, "nba", build_nba_payload, run_date)
+    maybe_add_sport_data(data_by_sport, "mlb", build_mlb_payload, run_date)
+    maybe_add_sport_data(data_by_sport, "nfl", build_nfl_payload, run_date)
+    maybe_add_sport_data(data_by_sport, "soccer", build_soccer_payload, run_date)
 
     if optic_client:
-        try:
-            ufc = build_ufc_payload()
-            if ufc.get("games"):
-                data_by_sport["ufc"] = ufc
-        except Exception as e:
-            print(f"  [UFC] skipped: {e}")
-
-        try:
-            tennis = build_tennis_payload()
-            if tennis.get("games"):
-                data_by_sport["tennis"] = tennis
-        except Exception as e:
-            print(f"  [TENNIS] skipped: {e}")
+        maybe_add_sport_data(data_by_sport, "ufc", build_ufc_payload, run_date)
+        maybe_add_sport_data(data_by_sport, "tennis", build_tennis_payload, run_date)
 
     # F1 — active on race weekends only (FastF1 detects this automatically)
     try:
@@ -307,7 +355,9 @@ def main():
             except Exception as e:
                 print(f"  [WARN] CLV export failed: {e}\n")
         else:
-            print("  [CLOUD] Writing picks to Google Sheets...")
+            print("  [CLOUD] Saving picks to Supabase + Google Sheets...")
+            save_picks(final_picks, current_bankroll)
+            print(f"  ✓ {len(final_picks)} picks saved to Supabase.")
             try:
                 from tracker.sheets_export import sync_picks_to_sheets
                 sync_picks_to_sheets(final_picks, current_bankroll)

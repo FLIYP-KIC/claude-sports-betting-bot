@@ -17,6 +17,7 @@ fastf1>=3.8.3
 pandas>=2.2.0
 numpy>=1.26.0
 scipy>=1.13.0
+kaggle>=1.6.0
 
 # Dashboard
 streamlit>=1.35.0
@@ -32,6 +33,10 @@ uvicorn[standard]>=0.29.0
 
 # Notifications
 python-telegram-bot==20.7
+
+# Supabase (cloud database)
+supabase>=2.0.0
+langfuse>=3.0.0
 
 # Google Sheets
 gspread>=6.1.2

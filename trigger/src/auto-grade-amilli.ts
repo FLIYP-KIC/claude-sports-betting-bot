@@ -19,6 +19,8 @@ import { schedules } from "@trigger.dev/sdk";
 import { sendMessage }            from "./lib/telegram.js";
 import { fetchScoreboard }        from "./lib/espn.js";
 import { updateBetResult }        from "./lib/sheets.js";
+import { gradeBetBySelection }    from "./lib/db.js";
+import { fetchOdds, normalizeTeamName, SPORT_KEYS, type OddsGame } from "./lib/odds.js";
 import Anthropic                  from "@anthropic-ai/sdk";
 import { google }                 from "googleapis";
 
@@ -105,6 +107,41 @@ async function determineResult(
   }
 }
 
+// ── Closing-line / CLV helpers ───────────────────────────────────────────────
+
+function selectionUsesSpread(selection: string): boolean {
+  return /\b[+-]\d+(?:\.\d+)?\b/.test(selection);
+}
+
+function findClosingOdds(pick: PendingPick, games: OddsGame[]): number | undefined {
+  const eventLower = pick.event.toLowerCase();
+  const selectionLower = pick.selection.toLowerCase();
+  const game = games.find((g) => {
+    const homeName = normalizeTeamName(g.homeTeam);
+    const awayName = normalizeTeamName(g.awayTeam);
+    return Boolean(
+      (homeName && eventLower.includes(homeName)) ||
+      (awayName && eventLower.includes(awayName))
+    );
+  });
+  if (!game) return undefined;
+
+  if (selectionLower.includes("over")) return game.bestOverOdds;
+  if (selectionLower.includes("under")) return game.bestUnderOdds;
+
+  const homeName = normalizeTeamName(game.homeTeam);
+  const awayName = normalizeTeamName(game.awayTeam);
+  const isSpread = selectionUsesSpread(pick.selection);
+
+  if (homeName && selectionLower.includes(homeName)) {
+    return isSpread ? game.bestHomeSpreadOdds : game.bestHomeOdds;
+  }
+  if (awayName && selectionLower.includes(awayName)) {
+    return isSpread ? game.bestAwaySpreadOdds : game.bestAwayOdds;
+  }
+  return undefined;
+}
+
 // ── Main task ────────────────────────────────────────────────────────────────
 
 export const autoGradeAmilli = schedules.task({
@@ -134,7 +171,10 @@ export const autoGradeAmilli = schedules.task({
 
     for (const [sport, picks] of Object.entries(bySport)) {
       // Fetch ESPN final scores for this sport
-      const games = await fetchScoreboard(sport);
+      const [games, closingLines] = await Promise.all([
+        fetchScoreboard(sport),
+        SPORT_KEYS[sport] ? fetchOdds(SPORT_KEYS[sport]) : Promise.resolve([]),
+      ]);
       const finalGames = games.filter((g) =>
         g.status === "Final" || g.status === "Game Over"
       );
@@ -163,11 +203,17 @@ export const autoGradeAmilli = schedules.task({
           continue;
         }
 
-        const updated = await updateBetResult(pick.selection, result);
+        const closingOdds = findClosingOdds(pick, closingLines);
+        const updated = await updateBetResult(pick.selection, result, closingOdds);
+        const gradedBet = await gradeBetBySelection(pick.selection, result, closingOdds);
         if (updated) {
           gradedCount++;
           const emoji = result === "W" ? "✅" : result === "L" ? "❌" : "➖";
-          gradedResults.push(`${emoji} [${sport.toUpperCase()}] ${pick.selection} → *${result}*`);
+          const clv = gradedBet?.clvPoints;
+          const clvText = clv != null
+            ? ` | CLV ${clv >= 0 ? "+" : ""}${clv.toFixed(3)}`
+            : "";
+          gradedResults.push(`${emoji} [${sport.toUpperCase()}] ${pick.selection} → *${result}*${clvText}`);
           console.log(`[amilli] Graded: ${pick.selection} → ${result}`);
         }
       }

@@ -6,6 +6,8 @@
 const SITE = "https://site.api.espn.com/apis/site/v2/sports";
 const CORE = "https://sports.core.api.espn.com/v2/sports";
 
+import { normalizeTeamName } from "./odds.js";
+
 const SPORT_PATHS: Record<string, [string, string]> = {
   nba:    ["basketball", "nba"],
   mlb:    ["baseball",   "mlb"],
@@ -127,22 +129,22 @@ async function buildB2BMap(
   const factMap = new Map<string, TeamGameFact>();
 
   for (const team of allTeams) {
-    const normTeam = team.toLowerCase();
+    const normTeam = normalizeTeamName(team);
 
     // Check if team played yesterday
     const playedYesterday = yestGames.find(
       (g) =>
         (g.status === "Final" || g.status === "Game Over") &&
-        (g.homeTeam.toLowerCase() === normTeam ||
-         g.awayTeam.toLowerCase() === normTeam)
+        (normalizeTeamName(g.homeTeam) === normTeam ||
+         normalizeTeamName(g.awayTeam) === normTeam)
     );
 
     // Check if team played 2 days ago (gives daysRest = 1)
     const played2DaysAgo = !playedYesterday && d2Games.find(
       (g) =>
         (g.status === "Final" || g.status === "Game Over") &&
-        (g.homeTeam.toLowerCase() === normTeam ||
-         g.awayTeam.toLowerCase() === normTeam)
+        (normalizeTeamName(g.homeTeam) === normTeam ||
+         normalizeTeamName(g.awayTeam) === normTeam)
     );
 
     const isB2B   = !!playedYesterday;
@@ -151,13 +153,13 @@ async function buildB2BMap(
     let lastGame: string | undefined;
     const lastG = playedYesterday ?? played2DaysAgo;
     if (lastG) {
-      const opponent = lastG.homeTeam.toLowerCase() === normTeam
+      const opponent = normalizeTeamName(lastG.homeTeam) === normTeam
         ? lastG.awayTeam
         : lastG.homeTeam;
-      const teamScore = lastG.homeTeam.toLowerCase() === normTeam
+      const teamScore = normalizeTeamName(lastG.homeTeam) === normTeam
         ? lastG.homeScore
         : lastG.awayScore;
-      const oppScore  = lastG.homeTeam.toLowerCase() === normTeam
+      const oppScore  = normalizeTeamName(lastG.homeTeam) === normTeam
         ? lastG.awayScore
         : lastG.homeScore;
       const result =
@@ -168,6 +170,9 @@ async function buildB2BMap(
     }
 
     factMap.set(team, { team, isB2B, daysRest, lastGame });
+    if (!playedYesterday && !played2DaysAgo) {
+      console.log(`[espn] No recent games found for "${team}" (normalized: "${normTeam}") — may be new team or name mismatch`);
+    }
   }
 
   return factMap;

@@ -1,6 +1,6 @@
-# Claude Agent Handoff Guide
+# Agent Handoff Guide
 
-This file is for any Claude Code agent picking up this project mid-session. Read this first, then read the files listed below before taking any action.
+This file is for any coding agent picking up this project mid-session. Read this first, then read the files listed below before taking any action.
 
 ---
 
@@ -10,15 +10,15 @@ This file is for any Claude Code agent picking up this project mid-session. Read
 2. **[tasks.md](tasks.md)** — What's done, what's in progress, what's blocked
 3. **[next_steps.md](next_steps.md)** — Exact actions to take next with commands
 4. **[decisions.md](decisions.md)** — Why the architecture is the way it is (read before proposing changes)
-5. **[../CLAUDE.md](../CLAUDE.md)** — All commands, full architecture reference, config table
+5. **[../../CLAUDE.md](../../CLAUDE.md)** — Commands, architecture reference, config table
 
 ---
 
 ## Quick Project Summary
 
-Automated sports betting bot. Runs daily at 8am. Fetches odds and stats → Claude AI agents find positive-EV bets → sizes via Kelly Criterion → saves to SQLite + Excel → Streamlit dashboard for tracking.
+Automated sports betting bot. Trigger.dev runs per-sport scheduled tasks. The pipeline fetches odds and stats, Claude agents find positive-EV bets, Kelly sizing sets stake recommendations, Telegram sends picks, Google Sheets/Supabase track bets, ESPN auto-grades results, and Langfuse traces model calls.
 
-**Current state:** Fully built, 26 tests passing. Needs `ANTHROPIC_API_KEY` in `.env` to run live picks.
+**Current state:** Phases A-D implemented. Trigger.dev deployment `20260512.2` is live, Supabase CLV columns are applied, and Langfuse production traces have been verified.
 
 ---
 
@@ -28,22 +28,32 @@ Automated sports betting bot. Runs daily at 8am. Fetches odds and stats → Clau
 cd "/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot"
 source .venv/bin/activate
 python -m pytest tests/ -v
+python -m compileall -q . -x './\.venv|./trigger/node_modules|./data|./credentials'
+
+cd trigger
+npm test -- --run
+npx tsc --noEmit
 ```
 
-All 26 tests should pass. If any fail, check `analysis/edge.py` and `tracker/database.py` first — these are the foundation everything depends on.
+All Python tests, Trigger tests, and TypeScript compile should pass. `pip check` and `npm audit` currently have known dependency warnings documented in `tasks.md`.
 
 ---
 
 ## Most Common Tasks
 
-**Run today's picks (dry run, no DB write):**
+**Run today's local picks (dry run, no DB write):**
 ```bash
 source .venv/bin/activate && python run_daily.py --dry-run
 ```
 
-**Run live picks (saves to DB + exports Excel):**
+**Run local live picks (saves to DB + exports Excel):**
 ```bash
 source .venv/bin/activate && python run_daily.py
+```
+
+**Deploy Trigger.dev tasks:**
+```bash
+cd trigger && npm run deploy
 ```
 
 **Open dashboard:**
@@ -64,16 +74,18 @@ source .venv/bin/activate && python tracker/excel_export.py
 |------|-------|
 | API keys | `.env` (never commit) |
 | All constants | `config.py` |
-| Odds fetching | `data_pipeline/odds.py` (The Odds API) |
-| UFC/Tennis/Soccer/Props | `data_pipeline/optic_odds.py` (Optic Odds) |
-| Injuries/schedules | `data_pipeline/espn.py` (ESPN hidden API, free) |
+| Odds fetching | `pipeline/odds.py` (The Odds API) |
+| UFC/Tennis/Soccer/Props | `pipeline/optic_odds.py` (Optic Odds) |
+| Injuries/schedules | `pipeline/espn.py` (ESPN hidden API, free) |
 | EV math | `analysis/edge.py` |
 | Bet sizing | `analysis/bankroll.py` |
+| Calibration | `analysis/calibration.py`, `scripts/calibrate_models.py` |
 | Claude agents | `agents/` (prompts, sport_agents, orchestrator) |
+| Langfuse tracing | `agents/tracing.py`, `trigger/src/lib/langfuse.ts` |
 | Database | `tracker/database.py` → `data/bets.db` |
 | Excel output | `tracker/excel_export.py` → `data/betting_tracker_*.xlsx` |
 | Dashboard | `dashboard/app.py` |
-| Daily automation | `scheduler/cron_runner.py` (fires 8am ET) |
+| Cloud automation | `trigger/src/` |
 
 ---
 
@@ -84,12 +96,13 @@ source .venv/bin/activate && python tracker/excel_export.py
 3. **All data pipeline fetchers must return empty lists on failure** — never raise exceptions that bubble up to `run_daily.py`
 4. **Bankroll constants live only in `config.py`** — do not hardcode thresholds in analysis or agent files
 5. **Claude agents return JSON arrays** — both sub-agents and orchestrator. Parsing is always `text[text.find("["):text.rfind("]")+1]`
+6. **Tracing must be best-effort** — Langfuse failures must never break model calls or scheduled tasks
 
 ---
 
 ## Current Gaps (Things Not Yet Built)
 
-- Auto-grading of settled bets (manual via dashboard Grade tab for now)
-- Slack notifications (config exists, webhook call not yet wired in)
-- Parlay builder (constants exist in config, not yet implemented)
-- Historical backtesting runner
+- Optic Odds key and ProphetX credentials are not configured yet
+- CLV capture is best-effort until pre-game odds snapshots or a paid historical odds endpoint is added
+- Calibration multipliers should not be generated until enough graded bets exist
+- Parlay builder exists only as constants/config, not an implemented strategy

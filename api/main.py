@@ -95,7 +95,7 @@ def check_lines(_: None = Depends(verify_token)):
     Only sends Telegram if something actionable found.
     """
     try:
-        from api.line_monitor import run_line_check
+        from monitor.line_monitor import run_line_check
         from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
         from notifications.sender import send_message
 

@@ -8,6 +8,8 @@
  * Months are 1-indexed (1 = January, 12 = December).
  */
 
+import { fetchOdds, SPORT_KEYS } from "./odds.js";
+
 const SPORT_ACTIVE_MONTHS: Record<string, number[]> = {
   nba:    [10, 11, 12, 1, 2, 3, 4, 5, 6],   // Regular season Oct–Apr, playoffs through Jun
   mlb:    [4, 5, 6, 7, 8, 9, 10],            // Regular season Apr–Sep, postseason Oct
@@ -54,4 +56,16 @@ export function filterActiveSports<T extends string>(
   }
 
   return active;
+}
+
+/**
+ * Returns true if the sport is in-season AND the Odds API has games today/soon.
+ * Use at the top of every sport task as a fast-exit guard.
+ */
+export async function hasSportGamesToday(sport: string): Promise<boolean> {
+  if (!isInSeason(sport)) return false;
+  const sportKey = SPORT_KEYS[sport.toLowerCase()];
+  if (!sportKey) return false;
+  const odds = await fetchOdds(sportKey);
+  return odds.length > 0;
 }

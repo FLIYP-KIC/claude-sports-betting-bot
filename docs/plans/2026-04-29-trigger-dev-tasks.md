@@ -162,12 +162,12 @@ The current `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` names are generic and coul
 
 Change:
 ```bash
-TELEGRAM_BOT_TOKEN=8713881503:AAHbJ6DubLqZqd-8bQoQK1BBtFaucUGsvhc
+TELEGRAM_BOT_TOKEN=<telegram_bot_token>
 TELEGRAM_CHAT_ID=1948991814
 ```
 To:
 ```bash
-BETTING_BOT_TOKEN=8713881503:AAHbJ6DubLqZqd-8bQoQK1BBtFaucUGsvhc
+BETTING_BOT_TOKEN=<telegram_bot_token>
 BETTING_CHAT_ID=1948991814
 ```
 
@@ -655,11 +655,11 @@ Open `trigger/trigger.config.ts`, find `YOUR_PREDICTIONS_MARKET_PROJECT_ID`, and
 Go to trigger.dev dashboard → your predictions market project → Environment Variables. Add:
 
 ```
-BETTING_BOT_TOKEN      = 8713881503:AAHbJ6DubLqZqd-8bQoQK1BBtFaucUGsvhc
-BETTING_CHAT_ID        = 1948991814
+BETTING_BOT_TOKEN      = <telegram_bot_token>
+BETTING_CHAT_ID        = <telegram_chat_id>
 ANTHROPIC_API_KEY      = (your key)
-ODDS_API_KEY           = fccbdd13a7f260e1787291d78a2183e2
-GOOGLE_SHEET_ID        = 1RWbuFDHfyiiXo3nyWdnrxQpg3i-cV2TpTdGzO94Tqjw
+ODDS_API_KEY           = <odds_api_key>
+GOOGLE_SHEET_ID        = <google_sheet_id>
 STARTING_BANKROLL      = 500.00
 OPTIC_ODDS_API_KEY     = (when you get it)
 ```

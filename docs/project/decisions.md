@@ -13,12 +13,11 @@ All sports analytics libraries (`nba_api`, `pybaseball`, `MLB-StatsAPI`, `nflrea
 
 ---
 
-## Database: SQLite (not PostgreSQL / Supabase)
+## Database: SQLite Local + Supabase Cloud
 
-**Chosen:** SQLite at `data/bets.db`  
-**Rejected:** PostgreSQL, Supabase, any cloud DB
+**Chosen:** SQLite at `data/bets.db` for local runs; Supabase Postgres for Trigger.dev/cloud runs and shared tracking.
 
-This is a single-user local tool with low write volume (4–6 rows/day). SQLite requires zero infrastructure, zero monthly cost, and the DB file can be opened directly in any DB viewer. The `DB_PATH` variable is monkeypatched in tests so the production file is never touched during testing. Migrate to Postgres if this ever becomes multi-user.
+SQLite remains the fastest, lowest-friction local tracker and keeps tests simple because `DB_PATH` is monkeypatched to `tmp_path`. Supabase became necessary once scheduled Trigger.dev tasks needed a cloud-writeable system of record. Both implementations intentionally expose parallel helper functions so local workflows keep working while production tasks persist to cloud tables.
 
 ---
 
@@ -60,12 +59,13 @@ Full Kelly maximizes long-run growth mathematically but produces extreme varianc
 
 ---
 
-## Scheduler: APScheduler (not trigger.dev)
+## Scheduler: Trigger.dev Cloud + Local Python Runner
 
-**Chosen:** APScheduler (Python, runs locally)  
-**Rejected:** trigger.dev (TypeScript, requires cloud account)
+**Chosen:** Trigger.dev for production scheduled tasks; `run_daily.py` for local/manual Python runs.
 
-trigger.dev is a cloud-based job scheduler with a TypeScript SDK — it would require a separate cloud account, network connectivity, and TypeScript wrappers around Python scripts. APScheduler runs as a Python process on the same machine, requires no external accounts, and integrates directly with the existing Python codebase. The tradeoff is that the scheduler only runs while the process is alive — not a concern for a personal daily-run tool.
+The project started as a local Python runner, but production reliability is better served by Trigger.dev: schedules run without keeping a local terminal open, each sport can have its own task, and cloud tasks can write directly to Telegram, Google Sheets, and Supabase. The local Python runner remains useful for dry runs, dashboard workflows, and development verification.
+
+The Trigger package scripts pin the CLI to `4.4.5` to match `@trigger.dev/sdk` and `@trigger.dev/build`; using `npx trigger.dev@latest` can fail deployment when the latest CLI version differs from installed packages.
 
 ---
 
@@ -84,3 +84,19 @@ The old `data_pipeline/ufc.py`, `soccer.py`, and `tennis.py` files still exist a
 
 **Chosen:** `MIN_EV_THRESHOLD = 0.04` (4%)  
 **Rationale:** A standard -110 line (pick a side at coinflip) has EV of approximately -4.5%. Requiring +4% EV means we need to identify roughly a 9% market inefficiency before placing a bet. This is aggressive enough to filter noise but achievable with the B2B fades, xFIP pitcher analysis, and surface-adjusted tennis models we've built. The threshold can be tuned in `config.py` — lower it to 0.02 to see more picks, raise it to 0.06 for tighter selection.
+
+---
+
+## CLV Feedback: Best-Effort Now, Snapshots Later
+
+**Chosen:** Capture closing odds opportunistically during auto-grade and persist `closing_odds`, `clv_points`, and `closing_fetched`.
+
+This gives immediate signal without needing a paid historical odds endpoint. The tradeoff is that The Odds API may stop returning a game after it starts or settles, so CLV will be blank for some bets. If too many rows miss closing odds, the next upgrade should snapshot lines before game start into Supabase or use a paid historical odds API.
+
+---
+
+## Observability: Langfuse, Best-Effort Only
+
+**Chosen:** Langfuse tracing for Python and Trigger.dev Claude calls.
+
+Langfuse provides prompt/response visibility by sport, model, and task without changing pick logic. Both wrappers are intentionally best-effort: if tracing setup, export, or flushing fails, betting tasks must continue. Trigger.dev uses an isolated `NodeTracerProvider` instead of `NodeSDK` because the Trigger runtime exposed a constructor interop issue with `@opentelemetry/sdk-node`.

@@ -3,6 +3,7 @@ import json
 import anthropic
 from config import ANTHROPIC_API_KEY, ORCHESTRATOR_MODEL, STARTING_BANKROLL
 from agents.prompts import ORCHESTRATOR_SYSTEM
+from agents.tracing import traced_generation
 from analysis.bankroll import BankrollState, is_drawdown_halted, size_bet
 from tracker.database import get_performance_summary
 
@@ -14,6 +15,19 @@ def _get_client() -> anthropic.Anthropic:
     if _client is None:
         _client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
     return _client
+
+
+def filter_picks_by_odds_range(picks: list[dict]) -> list[dict]:
+    """Remove any picks outside the -150 to +200 odds range."""
+    result = []
+    for p in picks:
+        try:
+            odds = int(p.get("american_odds") or 0)
+            if -150 <= odds <= 200:
+                result.append(p)
+        except (TypeError, ValueError):
+            pass  # drop picks with non-numeric or missing odds
+    return result
 
 
 def orchestrate_daily_picks(
@@ -61,6 +75,12 @@ def orchestrate_daily_picks(
         print("[INFO] No candidate picks from any sport agent today.")
         return []
 
+    # Apply odds range cap: reject anything outside -150 to +200
+    flat_picks = filter_picks_by_odds_range(flat_picks)
+    if not flat_picks:
+        print("[INFO] All candidates filtered out by odds range cap (-150 to +200).")
+        return []
+
     if not ANTHROPIC_API_KEY:
         print("[WARN] ANTHROPIC_API_KEY not set — returning top candidates by EV")
         return sorted(flat_picks, key=lambda x: x.get("ev", 0), reverse=True)[:2]
@@ -75,11 +95,18 @@ Select the best 1-4 picks. Return JSON array only."""
 
     try:
         client = _get_client()
-        response = client.messages.create(
+        messages = [{"role": "user", "content": user_message}]
+        response = traced_generation(
+            name="daily-pick-orchestrator",
             model=ORCHESTRATOR_MODEL,
-            max_tokens=2048,
-            system=ORCHESTRATOR_SYSTEM,
-            messages=[{"role": "user", "content": user_message}],
+            input_payload={"system": ORCHESTRATOR_SYSTEM, "messages": messages},
+            metadata={"agent": "orchestrator", "candidate_count": len(flat_picks)},
+            call=lambda: client.messages.create(
+                model=ORCHESTRATOR_MODEL,
+                max_tokens=2048,
+                system=ORCHESTRATOR_SYSTEM,
+                messages=messages,
+            ),
         )
         text = response.content[0].text.strip()
         start = text.find("[")

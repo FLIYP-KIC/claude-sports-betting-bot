@@ -182,7 +182,7 @@ def _build_tab(ws, bets: list[dict]) -> None:
             formulas["P"],  # P Kelly 1/4
             formulas["Q"],  # Q Stake Suggest
             result_code,    # R Result
-            "",             # S Closing Odds ← user fills (actual line at bet time)
+            bet.get("closing_odds") or "",  # S Closing Odds
             formulas["T"],  # T Closing Decimal
             formulas["U"],  # U CLV %
             (bet.get("notes") or bet.get("actual_result") or "")[:100],  # V Notes

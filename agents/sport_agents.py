@@ -3,6 +3,7 @@ import json
 import anthropic
 from config import ANTHROPIC_API_KEY, SUBAGENT_MODEL
 from agents.prompts import SPORT_AGENT_SYSTEM, SPORT_CONTEXTS
+from agents.tracing import traced_generation
 
 _client: anthropic.Anthropic | None = None
 
@@ -30,11 +31,18 @@ Identify the strongest betting opportunities. Return JSON array only."""
 
     try:
         client = _get_client()
-        response = client.messages.create(
+        messages = [{"role": "user", "content": user_message}]
+        response = traced_generation(
+            name=f"{sport}-sport-agent",
             model=SUBAGENT_MODEL,
-            max_tokens=1024,
-            system=system,
-            messages=[{"role": "user", "content": user_message}],
+            input_payload={"system": system, "messages": messages},
+            metadata={"sport": sport, "agent": "sport_agent"},
+            call=lambda: client.messages.create(
+                model=SUBAGENT_MODEL,
+                max_tokens=1024,
+                system=system,
+                messages=messages,
+            ),
         )
         text = response.content[0].text.strip()
         start = text.find("[")

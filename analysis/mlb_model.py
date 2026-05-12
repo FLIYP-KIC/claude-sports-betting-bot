@@ -1,5 +1,6 @@
 from __future__ import annotations
 from analysis.edge import vig_adjusted_prob, calculate_ev
+from analysis.calibration import apply_calibration
 
 PARK_FACTORS: dict[str, float] = {
     "Coors Field": 1.35,
@@ -33,7 +34,9 @@ def estimate_mlb_win_prob(
     home_prob, _ = vig_adjusted_prob(home_ml, away_ml)
     pitcher_diff = home_pitcher_score - away_pitcher_score
     adjustment = pitcher_diff * 0.06
-    return max(0.01, min(0.99, home_prob + adjustment))
+    adjusted = max(0.01, min(0.99, home_prob + adjustment))
+    context = "home_favorite" if adjusted >= 0.5 else "home_underdog"
+    return apply_calibration(adjusted, context=context, sport="mlb")
 
 
 def first_five_value(
