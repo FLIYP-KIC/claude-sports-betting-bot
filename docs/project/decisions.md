@@ -100,3 +100,11 @@ This gives immediate signal without needing a paid historical odds endpoint. The
 **Chosen:** Langfuse tracing for Python and Trigger.dev Claude calls.
 
 Langfuse provides prompt/response visibility by sport, model, and task without changing pick logic. Both wrappers are intentionally best-effort: if tracing setup, export, or flushing fails, betting tasks must continue. Trigger.dev uses an isolated `NodeTracerProvider` instead of `NodeSDK` because the Trigger runtime exposed a constructor interop issue with `@opentelemetry/sdk-node`.
+
+---
+
+## Next Build Priority: Pre-Game Odds Snapshots
+
+**Chosen next:** Store pre-game odds snapshots in Supabase before building more model complexity.
+
+The current system can record best-effort closing odds during auto-grade, but many odds feeds remove or settle lines after game start. That means CLV can be missing exactly when it is most useful. A snapshot table gives the project a stable market record and makes CLV, calibration, and model review more trustworthy. This should come before parlays, extra model knobs, or heavier dashboard work.

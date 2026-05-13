@@ -41,15 +41,16 @@
 - ✅ Trigger.dev Claude calls wrapped with optional Langfuse tracing
 - ✅ Langfuse production traces verified
 - ✅ Trigger deployed as version `20260512.2`
+- ✅ Phase D implementation committed and pushed to GitHub (`087c108`)
 
 ---
 
-## Immediate
+## Current Monitoring
 
-- 🔄 Deep-review Phase D diff before GitHub push
 - 🔄 Confirm next scheduled production tasks continue to emit Langfuse traces
 - 🔄 Confirm next auto-grade writes CLV fields when odds are available
-- 📋 Commit and push Phase D implementation
+- 🔄 Confirm Google Sheets and Supabase stay in sync after scheduled pick tasks
+- 🔄 Monitor Odds API credit consumption after per-sport task split
 
 ---
 
@@ -63,9 +64,11 @@
 
 ## Future Enhancements
 
-- 📋 Add pre-game odds snapshots for more reliable CLV capture
+- 📋 Add pre-game odds snapshots for more reliable CLV capture **(recommended next build)**
 - 📋 Add CLV dashboard/reporting summary
+- 📋 Add Supabase-backed dashboard mode so production data is visible outside Google Sheets
 - 📋 Add calibration sample-size reporting before generated multipliers are accepted
+- 📋 Add GitHub Actions or another CI check for Python tests and Trigger TypeScript checks
 - 📋 Add parlay builder only after straight-bet performance/CLV are stable
 - 📋 Consider resolving the `python-telegram-bot` / `httpx` dependency conflict in a separate maintenance pass
 - 📋 Review Trigger-related npm audit findings separately from feature work

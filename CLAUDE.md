@@ -187,7 +187,7 @@ supabase/       migrations for cloud schema changes
 tests/          pytest suite
 docs/
   plans/        implementation plans
-  project/      context, decisions, next steps
+  project/      context, audit, decisions, next steps
   reference/    OnePage_EV_Kelly_CLV.xlsx template
 data/           runtime output — gitignored (SQLite, Excel files)
 credentials/    gitignored (Google auth files)

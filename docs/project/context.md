@@ -8,9 +8,9 @@ An automated multi-agent sports betting system. Claude analyzes live odds and ve
 
 ---
 
-## Current Build State (as of 2026-05-12)
+## Current Build State (as of 2026-05-13)
 
-**Status: Live on Trigger.dev. Supabase CLV migration applied. Langfuse tracing active. Deployed version `20260512.2`.**
+**Status: Live on Trigger.dev, pushed to GitHub, Supabase CLV migration applied, Langfuse tracing active. Deployed version `20260512.2`; latest local/GitHub commit is `087c108 feat: ship trigger phases and phase d feedback loop`.**
 
 Phases A-D are implemented:
 
@@ -20,6 +20,8 @@ Phases A-D are implemented:
 - Phase D: CLV feedback loop, calibration scaffolding, Langfuse tracing
 
 ### API Keys Configured
+
+Local `.env` presence was checked on 2026-05-13 without exposing values.
 
 | Key | Status |
 |-----|--------|
@@ -56,6 +58,7 @@ Phases A-D are implemented:
 | **Supabase** `ikuuayarxwixhwusjdos` | Cloud Postgres for picks, bets, snapshots, historical stats, CLV fields |
 | **SQLite** | Local tracker at `data/bets.db` |
 | **Streamlit** | Local dashboard at `dashboard/app.py` |
+| **FastAPI** | Optional/legacy webhook surface at `api/main.py`; current production scheduling runs through Trigger.dev tasks |
 
 ---
 
@@ -129,9 +132,22 @@ The Phase D migration lives at `supabase/migrations/20260511_phase_d_clv.sql` an
 
 ---
 
+## Current Gaps
+
+1. `OPTIC_ODDS_API_KEY` is not configured, so UFC/Tennis/Soccer/player props are still limited to current fallback coverage.
+2. ProphetX credentials and final market-data endpoint are not configured, so prediction-market consensus is scaffolded but inactive.
+3. CLV capture is best-effort because it fetches odds during auto-grade; pre-game snapshots are not built yet.
+4. Calibration multipliers are intentionally empty until enough graded bets exist.
+5. The Streamlit dashboard reads local SQLite only and does not yet show live Supabase CLV/production metrics.
+6. No CI workflow is configured yet; verification is run manually.
+
+---
+
 ## Current Priorities
 
-1. Review, commit, and push the Phase D implementation.
-2. Monitor the next scheduled Trigger runs for Langfuse traces and auto-grade CLV writes.
-3. Add `OPTIC_ODDS_API_KEY` when available, then verify UFC/Tennis/Soccer/player-prop payload quality.
-4. Revisit CLV capture after enough graded bets; consider pre-game odds snapshots if closing lines are frequently missing.
+1. Monitor the next scheduled production runs for stable Langfuse traces, Sheets writes, Supabase writes, and auto-grade CLV fields.
+2. Build pre-game odds snapshots in Supabase so CLV is reliable even when post-game odds disappear.
+3. Add CLV reporting to the dashboard and/or a daily Telegram summary.
+4. Add `OPTIC_ODDS_API_KEY` when available, then verify UFC/Tennis/Soccer/player-prop payload quality.
+5. Add ProphetX only after credentials and production endpoint details are confirmed.
+6. Run calibration generation after at least 20-50 graded NBA/MLB bets, then review before committing generated multipliers.

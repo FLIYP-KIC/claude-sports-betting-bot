@@ -81,10 +81,10 @@ Pure functions — no I/O, no API calls.
 
 ### 3. Agent Layer (`agents/`)
 
-Two-tier Codex architecture:
+Two-tier Claude API architecture:
 
-- `sport_agents.py` — `Codex-haiku-4-5` per sport. Receives structured payload + sport context from `prompts.py`. Returns JSON candidate picks.
-- `orchestrator.py` — `Codex-opus-4-7`. Enforces 4% EV minimum, max 2 picks/sport, max 4 total, Kelly sizing. Returns final picks.
+- `sport_agents.py` — `claude-haiku-4-5` per sport. Receives structured payload + sport context from `prompts.py`. Returns JSON candidate picks.
+- `orchestrator.py` — `claude-opus-4-7`. Enforces 4% EV minimum, max 2 picks/sport, max 4 total, Kelly sizing. Returns final picks.
 - `chat_agent.py` — Interactive Q&A for Telegram. Fetches live odds + ESPN news, applies strategy rules, answers game questions.
 - `prompts.py` — `SPORT_CONTEXTS` dict with analysis rules per sport.
 - `tracing.py` — Optional Langfuse tracing wrapper. Must remain best-effort so tracing failures never break picks.
@@ -139,8 +139,8 @@ All constants in `config.py` (loaded from `.env`):
 | `MAX_UNIT_PCT` | 0.03 | Ceiling bet size: 3% of bankroll |
 | `STOP_LOSS_PCT` | 0.20 | 20% drawdown halts all picks |
 | `MAX_DAILY_EXPOSURE_PCT` | 0.10 | Max 10% of bankroll per day |
-| `ORCHESTRATOR_MODEL` | `Codex-opus-4-7` | Final pick selection |
-| `SUBAGENT_MODEL` | `Codex-haiku-4-5-20251001` | Per-sport analysis |
+| `ORCHESTRATOR_MODEL` | `claude-opus-4-7` | Final pick selection |
+| `SUBAGENT_MODEL` | `claude-haiku-4-5-20251001` | Per-sport analysis |
 
 ## API Keys (`.env`)
 
@@ -187,7 +187,7 @@ supabase/       migrations for cloud schema changes
 tests/          pytest suite
 docs/
   plans/        implementation plans
-  project/      context, decisions, next steps
+  project/      context, audit, decisions, next steps
   reference/    OnePage_EV_Kelly_CLV.xlsx template
 data/           runtime output — gitignored (SQLite, Excel files)
 credentials/    gitignored (Google auth files)
