@@ -68,10 +68,20 @@ def _date_from_value_et(value) -> date | None:
     if isinstance(value, datetime):
         dt = value
     elif isinstance(value, str):
+        # Try compact YYYYMMDD format first (used by nba_api GAME_DATE field)
+        if len(value) == 8 and value.isdigit():
+            try:
+                return datetime.strptime(value, "%Y%m%d").date()
+            except ValueError:
+                return None
         try:
             dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             return None
+        # If the parsed datetime has no time component (bare date string like "2026-05-13"),
+        # return the date directly without timezone conversion to avoid off-by-one errors.
+        if dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.tzinfo is None:
+            return dt.date()
     else:
         return None
 
