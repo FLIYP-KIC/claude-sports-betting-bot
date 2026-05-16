@@ -369,6 +369,12 @@ def main():
             save_picks(final_picks, current_bankroll)
             print(f"  ✓ {len(final_picks)} picks saved to Supabase.")
             try:
+                from notifications.sender import send_message, format_picks_saved_confirmation
+                send_message(format_picks_saved_confirmation(final_picks, current_bankroll))
+                print("  ✓ Telegram confirmation sent.")
+            except Exception as e:
+                print(f"  [WARN] Telegram confirmation failed: {e}")
+            try:
                 from tracker.sheets_export import sync_picks_to_sheets
                 sync_picks_to_sheets(final_picks, current_bankroll)
                 print(f"  ✓ {len(final_picks)} picks synced to Google Sheets.\n")

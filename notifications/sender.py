@@ -39,6 +39,19 @@ def format_picks_message(picks: list[dict], bankroll: float) -> str:
     return "\n".join(lines)
 
 
+def format_picks_saved_confirmation(picks: list[dict], bankroll: float) -> str:
+    """Compact confirmation sent after picks are saved to Supabase in cloud mode."""
+    n = len(picks)
+    total = sum(float(p.get("recommended_dollars") or 0) for p in picks)
+    today = date.today().strftime("%a %b %d")
+    return (
+        f"✓ *amilli — {today}*\n"
+        f"{n} pick{'s' if n != 1 else ''} saved · "
+        f"${total:.2f} exposure · "
+        f"bankroll ${bankroll:.2f}"
+    )
+
+
 def format_bankroll_message(
     current: float,
     starting: float,
