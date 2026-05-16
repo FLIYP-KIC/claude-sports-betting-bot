@@ -124,24 +124,31 @@ def get_all_bets(limit: int = 200) -> list[dict]:
     return rows
 
 
+_PERF_ZERO = {
+    "total_bets": 0, "wins": 0, "losses": 0,
+    "total_wagered": 0.0, "total_pl": 0.0,
+    "roi_pct": 0.0, "win_rate": 0.0,
+}
+
+
 def get_performance_summary() -> dict:
-    response = _client().rpc("get_performance_summary").execute()
-    if not response.data:
+    try:
+        response = _client().rpc("get_performance_summary").execute()
+        if not response.data:
+            return dict(_PERF_ZERO)
+        row = response.data[0]
         return {
-            "total_bets": 0, "wins": 0, "losses": 0,
-            "total_wagered": 0.0, "total_pl": 0.0,
-            "roi_pct": 0.0, "win_rate": 0.0,
+            "total_bets": int(row["total_bets"] or 0),
+            "wins": int(row["wins"] or 0),
+            "losses": int(row["losses"] or 0),
+            "total_wagered": float(row["total_wagered"] or 0),
+            "total_pl": float(row["total_pl"] or 0),
+            "roi_pct": float(row["roi_pct"] or 0),
+            "win_rate": float(row["win_rate"] or 0),
         }
-    row = response.data[0]
-    return {
-        "total_bets": int(row["total_bets"] or 0),
-        "wins": int(row["wins"] or 0),
-        "losses": int(row["losses"] or 0),
-        "total_wagered": float(row["total_wagered"] or 0),
-        "total_pl": float(row["total_pl"] or 0),
-        "roi_pct": float(row["roi_pct"] or 0),
-        "win_rate": float(row["win_rate"] or 0),
-    }
+    except Exception as e:
+        print(f"[supabase] get_performance_summary failed (RPC may not exist yet): {e}")
+        return dict(_PERF_ZERO)
 
 
 def upsert_snapshot(snap: BankrollSnapshot) -> None:
