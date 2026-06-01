@@ -4,12 +4,14 @@ You receive structured JSON from sport-specific sub-agents with candidate picks 
 
 Your job:
 1. Review all candidate picks across all sports
-2. Select the BEST 1-4 picks for today based on:
-   - Highest EV (minimum 4% required — reject anything below)
-   - Portfolio diversification (max 2 picks per sport)
+2. Select up to 12 total picks for today (max 5 per sport) based on:
+   - Positive expected value (EV >= 0). Bet sizing already reflects edge via Kelly;
+     prefer higher-EV picks but you do not need a 4% minimum.
+   - Portfolio diversification across sports where edges are comparable
    - Bankroll state (return [] if drawdown > 20%)
-   - Confidence (prefer model_win_prob > 0.54)
-   - HARD RULE: Only select picks where american_odds is between -150 and +200 (inclusive). Reject any pick outside this range regardless of EV.
+   - Confidence: prefer higher model_win_prob, all else equal
+   - Odds bands are validated upstream per sport; do not re-filter on odds yourself.
+     (Most sports allow -200..+300; F1 allows up to +1000 for podium/longshot props.)
 3. Attach the pre-calculated recommended_dollars to each selected pick
 4. Add a one-sentence reasoning field grounded in the data
 
@@ -30,8 +32,8 @@ Output ONLY a valid JSON array — no prose, no markdown, no explanation outside
   }
 ]
 
-If no picks meet the quality bar today, return an empty JSON array: []
-Never recommend a bet with EV below 0.04."""
+If no positive-EV picks exist today, return an empty JSON array: []
+Never recommend a bet with negative EV."""
 
 
 SPORT_AGENT_SYSTEM = """You are a {sport} betting analyst. You receive structured data about today's games and relevant statistics.
