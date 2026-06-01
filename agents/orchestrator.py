@@ -125,7 +125,7 @@ def orchestrate_daily_picks(
 
     if not ANTHROPIC_API_KEY:
         print("[WARN] ANTHROPIC_API_KEY not set — returning top candidates by EV")
-        return sorted(flat_picks, key=lambda x: x.get("ev", 0), reverse=True)[:2]
+        return apply_caps(flat_picks, current_bankroll)
 
     user_message = f"""Bankroll state:
 {json.dumps(bankroll_context, indent=2)}
@@ -154,8 +154,9 @@ Select the best 1-4 picks. Return JSON array only."""
         start = text.find("[")
         end = text.rfind("]") + 1
         if start == -1 or end == 0:
-            return flat_picks[:2]
-        return json.loads(text[start:end])
+            return apply_caps(flat_picks, current_bankroll)
+        selected = json.loads(text[start:end])
+        return apply_caps(selected, current_bankroll)
     except (anthropic.APIError, json.JSONDecodeError, Exception) as e:
         print(f"[WARN] Orchestrator error: {e} — returning top candidates directly")
-        return sorted(flat_picks, key=lambda x: x.get("ev", 0), reverse=True)[:2]
+        return apply_caps(flat_picks, current_bankroll)
