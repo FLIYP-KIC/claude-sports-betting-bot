@@ -1,7 +1,15 @@
 from __future__ import annotations
 import json
 import anthropic
-from config import ANTHROPIC_API_KEY, ORCHESTRATOR_MODEL, STARTING_BANKROLL
+from config import (
+    ANTHROPIC_API_KEY,
+    ORCHESTRATOR_MODEL,
+    STARTING_BANKROLL,
+    odds_band_for,
+    MAX_PICKS_PER_SPORT,
+    MAX_PICKS_PER_DAY,
+    MAX_DAILY_EXPOSURE_PCT,
+)
 from agents.prompts import ORCHESTRATOR_SYSTEM
 from agents.tracing import traced_generation
 from analysis.bankroll import BankrollState, is_drawdown_halted, size_bet
@@ -18,16 +26,50 @@ def _get_client() -> anthropic.Anthropic:
 
 
 def filter_picks_by_odds_range(picks: list[dict]) -> list[dict]:
-    """Remove any picks outside the -150 to +200 odds range."""
+    """Remove picks outside their sport's american-odds band (see config.odds_band_for)."""
     result = []
     for p in picks:
         try:
             odds = int(p.get("american_odds") or 0)
-            if -150 <= odds <= 200:
+            lo, hi = odds_band_for(str(p.get("sport", "")))
+            if lo <= odds <= hi:
                 result.append(p)
         except (TypeError, ValueError):
             pass  # drop picks with non-numeric or missing odds
     return result
+
+
+def apply_caps(picks: list[dict], bankroll: float) -> list[dict]:
+    """Deterministically enforce per-sport count, per-day count, and exposure caps.
+
+    Picks are ranked by EV (desc). Per-sport cap is applied first, then the
+    global day cap, then the daily-exposure dollar cap (drop lowest-EV picks
+    until total recommended_dollars fits MAX_DAILY_EXPOSURE_PCT of bankroll).
+    """
+    ranked = sorted(picks, key=lambda p: float(p.get("ev", 0)), reverse=True)
+
+    per_sport: dict[str, int] = {}
+    after_sport_cap: list[dict] = []
+    for p in ranked:
+        sport = str(p.get("sport", "")).lower()
+        count = per_sport.get(sport, 0)
+        if count >= MAX_PICKS_PER_SPORT:
+            continue
+        per_sport[sport] = count + 1
+        after_sport_cap.append(p)
+
+    capped = after_sport_cap[:MAX_PICKS_PER_DAY]
+
+    exposure_limit = bankroll * MAX_DAILY_EXPOSURE_PCT
+    selected: list[dict] = []
+    running = 0.0
+    for p in capped:  # already EV-desc, so we keep the strongest that fit
+        dollars = float(p.get("recommended_dollars", 0) or 0)
+        if running + dollars > exposure_limit:
+            continue
+        running += dollars
+        selected.append(p)
+    return selected
 
 
 def orchestrate_daily_picks(
