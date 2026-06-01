@@ -27,12 +27,20 @@ def size_bet(
     state: BankrollState,
     kelly_fraction_cap: float = 0.25,
 ) -> float:
-    """Dollar amount to wager using fractional Kelly, capped between 1–3% of bankroll."""
+    """Dollar amount to wager using fractional Kelly.
+
+    Edges whose fractional Kelly is below MIN_UNIT_PCT are dropped (return 0.0)
+    rather than floored up — this keeps weak edges from being over-sized.
+    Edges between MIN_UNIT_PCT and MAX_UNIT_PCT are sized as-is; anything above
+    MAX_UNIT_PCT is capped.
+    """
     kf = kelly_fraction(win_prob, american_odds)
     if kf <= 0:
         return 0.0
     fractional = kf * kelly_fraction_cap
-    pct = max(MIN_UNIT_PCT, min(MAX_UNIT_PCT, fractional))
+    if fractional < MIN_UNIT_PCT:
+        return 0.0
+    pct = min(MAX_UNIT_PCT, fractional)
     return round(state.current * pct, 2)
 
 
