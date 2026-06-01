@@ -68,18 +68,18 @@ docs/            plans, project context, reference templates, superpowers specs
 | Constant | Value | File |
 |---|---|---|
 | `STARTING_BANKROLL` | `500.00` | `config.py` |
-| `MIN_EV_THRESHOLD` | `0.04` *(→ becoming `0.0` this session)* | `config.py` |
+| `MIN_EV_THRESHOLD` | `0.0` | `config.py` |
 | `MIN_UNIT_PCT` | `0.01` | `config.py` |
 | `MAX_UNIT_PCT` | `0.03` | `config.py` |
-| `MAX_DAILY_EXPOSURE_PCT` | `0.10` *(→ `0.20`)* | `config.py` |
+| `MAX_DAILY_EXPOSURE_PCT` | `0.20` | `config.py` |
 | `STOP_LOSS_PCT` | `0.20` | `config.py` |
 | `ORCHESTRATOR_MODEL` | `claude-opus-4-7` | `config.py` |
 | `SUBAGENT_MODEL` | `claude-haiku-4-5-20251001` | `config.py` |
-| Odds range | `-150 / +200` *(→ `-200 / +300`)* | hard-coded `agents/orchestrator.py` |
-| Max picks/sport | `2` *(→ `5`)* | hard-coded prompt |
-| Max picks/day | `4` *(→ `12`)* | hard-coded prompt |
+| Odds range | `-200 / +300` (F1 override `-200 / +1000`) | `config.py` (`odds_band_for`) |
+| Max picks/sport | `5` | `config.py` |
+| Max picks/day | `12` | `config.py` |
 
-*Italic = scheduled change from active spec, not yet shipped.*
+*Plan 1 (Funnel & Bankroll Core) shipped 2026-05-23 — values above are live.*
 
 ---
 

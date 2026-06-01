@@ -3,8 +3,8 @@
 **Last updated:** 2026-05-23
 **Phase:** 2 (Fix Daily Picks Execution) — concurrent with Sub-Project A
 **Sub-project:** A. Strategy Redesign
-**Mode:** Brainstorming → Spec writing
-**Skill in use:** `superpowers:brainstorming` (followed by `superpowers:writing-plans`)
+**Mode:** Spec approved → Writing implementation plan
+**Skill in use:** `superpowers:writing-plans`
 
 > See [status.md](./status.md) for the full project context. This file tracks only what we're working on *right now*.
 
@@ -28,15 +28,14 @@ Brainstorm + spec **Sub-Project A: Strategy Redesign** — overhauling pick timi
 | 6 | One unified daily digest at noon ET via safety-net task | ✅ confirmed |
 | 7 | Trigger.dev schedule changes documented (10/10 schedules used) | ✅ confirmed |
 | 8 | Heuristic overhaul scope: **deep — replace bullets with projection inputs per sport** | ✅ confirmed this turn |
-| 9 | F1 odds upper bound widening | ⏳ open question this turn |
+| 9 | F1 odds range: per-sport override `f1: (-200, 1000)`, others stay -200/+300 | ✅ confirmed |
 | 10 | Build feedback loop (CLV + calibration) **next**, as Sub-Project D, after A ships | ✅ confirmed this turn |
 
 ---
 
-## Open Questions (in order)
+## Status
 
-1. **F1 odds upper bound** — widen globally to `+400`, or per-sport override (`f1: +1000`) leaving other sports at `+300`?
-2. After F1 question — write spec doc, run self-review, hand to user for review, then invoke `superpowers:writing-plans`.
+Spec **approved by user** (2026-05-23) → `docs/superpowers/specs/2026-05-23-strategy-redesign-design.md`. All decisions locked. Now writing the implementation plan via `superpowers:writing-plans`.
 
 ---
 
@@ -67,4 +66,5 @@ Brainstorm + spec **Sub-Project A: Strategy Redesign** — overhauling pick timi
 ## Session Log
 
 - **2026-05-20:** Brainstorm started. Decisions 1–7 locked. Hit decision point on heuristics + F1 + feedback loop.
-- **2026-05-23:** Resumed. User chose deep heuristic overhaul. User added feedback loop as next-spec (Sub-Project D). Created `status.md` + `active_task.md`. Continuing with F1 range decision → spec writing.
+- **2026-05-23:** Resumed. User chose deep heuristic overhaul. User added feedback loop as next-spec (Sub-Project D). Created `status.md` + `active_task.md`. F1 range decided. Spec approved.
+- **2026-05-23:** Wrote 3-plan split. **Plan 1 (Funnel & Bankroll Core) implemented — all 6 tasks, 70/70 tests green.** Decisions 2, 3, 4, 9 shipped. Next: write Plans 2 (diagnostics/digest) & 3 (projection overhaul).
