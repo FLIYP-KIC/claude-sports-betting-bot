@@ -23,11 +23,29 @@ LANGFUSE_HOST               = os.getenv("LANGFUSE_HOST") or os.getenv("LANGFUSE_
 # Bankroll management constants
 MAX_UNIT_PCT = 0.03
 MIN_UNIT_PCT = 0.01
-MAX_DAILY_EXPOSURE_PCT = 0.10
+MAX_DAILY_EXPOSURE_PCT = 0.20          # was 0.10
 STOP_LOSS_PCT = 0.20
-MIN_EV_THRESHOLD = 0.04
+MIN_EV_THRESHOLD = 0.0                  # was 0.04 — Kelly + 1% floor now controls quality
 MAX_PARLAY_LEGS = 3
 MAX_PARLAY_EXPOSURE_PCT = 0.05
+
+# Pick volume caps
+MAX_PICKS_PER_SPORT = 5                 # was hard-coded 2 in orchestrator prompt
+MAX_PICKS_PER_DAY = 12                  # was hard-coded 4 in orchestrator prompt
+
+# Odds range — default band applied to any sport without an override
+ODDS_MIN_AMERICAN = -200               # was -150
+ODDS_MAX_AMERICAN = 300                # was +200
+
+# Per-sport odds band overrides — (min_american, max_american)
+SPORT_ODDS_OVERRIDES: dict[str, tuple[int, int]] = {
+    "f1": (-200, 1000),                # podium props + longshot winners
+}
+
+
+def odds_band_for(sport: str) -> tuple[int, int]:
+    """Return the (min, max) american-odds band for a sport, honoring overrides."""
+    return SPORT_ODDS_OVERRIDES.get(sport.lower(), (ODDS_MIN_AMERICAN, ODDS_MAX_AMERICAN))
 
 # The Odds API sport keys
 SPORT_KEYS = {
