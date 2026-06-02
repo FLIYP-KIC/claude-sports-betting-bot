@@ -1,0 +1,32 @@
+<svg width="120" height="32" viewBox="0 0 120 32" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="r-lock"><rect x="2" y="6" width="20" height="20" rx="4"></rect></clipPath>
+    <filter id="wisp-l" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="4" result="n">
+        
+        
+      </feTurbulence>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="9"></feDisplacementMap>
+      <feGaussianBlur stdDeviation="0.4"></feGaussianBlur>
+    </filter>
+    <linearGradient id="g-lock" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#D9FF6A"></stop>
+      <stop offset="1" stop-color="#B5E03A"></stop>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#r-lock)">
+    <rect x="2" y="6" width="20" height="20" fill="url(#g-lock)"></rect>
+    <g filter="url(#wisp-l)" opacity="0.75">
+      <path d="M-2 18 C 6 12, 12 22, 18 14 S 28 18, 32 12" stroke="#08090B" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
+      <path d="M-2 22 C 6 18, 12 24, 18 20 S 28 22, 32 18" stroke="#0E1014" stroke-width="1.8" fill="none" stroke-linecap="round"></path>
+      <path d="M-2 11 C 6 15, 12 9, 18 13 S 28 11, 32 14" stroke="#08090B" stroke-width="2" fill="none" stroke-linecap="round" opacity="0.7"></path>
+    </g>
+  </g>
+  <path d="M8 22 L8 10 L17 10 L17 13 L12 13 L12 15 L16 15 L16 18 L12 18 L12 22 Z" fill="#08090B"></path>
+  <circle cx="19" cy="22" r="1.6" fill="#08090B"></circle>
+
+  <g fill="#F4F6F8" font-family="Geist, ui-sans-serif, system-ui, sans-serif" font-weight="600" font-size="18" letter-spacing="-0.5">
+    <text x="30" y="22">FLIYP</text>
+  </g>
+</svg>

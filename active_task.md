@@ -67,4 +67,20 @@ Spec **approved by user** (2026-05-23) → `docs/superpowers/specs/2026-05-23-st
 
 - **2026-05-20:** Brainstorm started. Decisions 1–7 locked. Hit decision point on heuristics + F1 + feedback loop.
 - **2026-05-23:** Resumed. User chose deep heuristic overhaul. User added feedback loop as next-spec (Sub-Project D). Created `status.md` + `active_task.md`. F1 range decided. Spec approved.
-- **2026-05-23:** Wrote 3-plan split. **Plan 1 (Funnel & Bankroll Core) implemented — all 6 tasks, 70/70 tests green.** Decisions 2, 3, 4, 9 shipped. Next: write Plans 2 (diagnostics/digest) & 3 (projection overhaul).
+- **2026-05-23:** Wrote 3-plan split. **Plan 1 (Funnel & Bankroll Core) implemented — all 6 tasks, 70/70 tests green.** Decisions 2, 3, 4, 9 shipped (in Python only).
+- **2026-05-23 — ARCHITECTURE PIVOT:** Discovered the cloud pipeline (Trigger.dev) is a **separate TypeScript reimplementation** (`trigger/src/lib/math.ts`, `claude.ts`) that never runs the Python code. Plan 1 changed local `run_daily.py` only — production cloud bot is unaffected (still 4% EV, -150/+200, Kelly floor bug, max 2/sport). The `amilli-daily-picks.ts` safety-net calls a `/run-picks` Python webhook that **does not exist**. User chose to PAUSE strategy work and rethink the architecture.
+- **2026-05-23 — ARCHITECTURE RESOLVED (A-local):** One Python brain, run by local `launchd` cron on the always-on Mac mini. **Trigger.dev fully retired**, TS brain (`trigger/src/`) to be deleted. Telegram sent directly by Python. **Supabase retained** (cloud backup + dashboard source + backtesting). User places bets manually; bot tracks progress in a local dashboard. Spec updated with revision banner. status.md updated.
+
+---
+
+## Revised Plan Roadmap (post-architecture-decision)
+
+| Plan | Title | Status |
+|---|---|---|
+| 1 | Funnel & Bankroll Core (Python) | ✅ DONE (70/70 tests) |
+| 2 | Diagnostics & Daily Digest (local, Python-sent) | ⏳ to write — revise old Plan 2: drop `/run-picks` webhook + `silent_digest`; digest sent inline by Python |
+| 3 | Local Automation & Trigger.dev Retirement | ⏳ to write — `launchd` plists per sport timing; delete `trigger/src/` TS brain; verify `run_daily.py --cloud` local run end-to-end |
+| 4 | Projection Overhaul (deep heuristics) | ⏳ to write — unchanged from spec §5; Python projection modules + scrapers |
+| (later) D | Feedback Loop (CLV + calibration) | queued after above |
+| (later) B | Sport Coverage (Optic Odds key, UFC fetcher) | queued |
+| (later) C | Dashboard Rebuild | queued — user's stated end goal |

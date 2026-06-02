@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="_card.css">
+<style>
+  .btn { font-family: var(--font-sans); font-size: 14px; font-weight: 500; border-radius: var(--r-md); padding: 0 16px; height: 36px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; cursor: pointer; transition: all 120ms var(--ease-out); }
+  .btn-primary { background: var(--accent); color: var(--fg-on-accent); }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-secondary { background: var(--bg-elev-2); color: var(--fg-1); border-color: var(--line-2); }
+  .btn-secondary:hover { background: var(--bg-elev-3); border-color: var(--line-3); }
+  .btn-ghost { background: transparent; color: var(--fg-2); }
+  .btn-ghost:hover { background: var(--bg-elev-2); color: var(--fg-1); }
+  .btn-danger { background: var(--neg-soft); color: var(--neg); border-color: rgba(255,92,92,0.3); }
+  .btn-sm { height: 28px; padding: 0 10px; font-size: 13px; }
+  .btn-icon { width: 36px; padding: 0; justify-content: center; }
+  .ic { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="row-wrap">
+    <button class="btn btn-primary"><svg class="ic" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Place bet</button>
+    <button class="btn btn-secondary">Cancel</button>
+    <button class="btn btn-ghost">Skip</button>
+    <button class="btn btn-danger"><svg class="ic" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m-9 0v14a2 2 0 002 2h6a2 2 0 002-2V6"/></svg>Delete</button>
+  </div>
+  <div class="row-wrap">
+    <button class="btn btn-primary btn-sm">Retrain</button>
+    <button class="btn btn-secondary btn-sm"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add bet</button>
+    <button class="btn btn-secondary btn-sm">Export CSV</button>
+    <button class="btn btn-secondary btn-icon"><svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg></button>
+    <button class="btn btn-secondary btn-icon"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.6 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.6-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg></button>
+  </div>
+  <div class="row-wrap" style="align-items: center;">
+    <span class="eyebrow" style="width: 80px;">DISABLED</span>
+    <button class="btn btn-primary" disabled style="opacity: 0.4; cursor: not-allowed;">Place bet</button>
+    <span class="eyebrow" style="width: 80px;">FOCUS</span>
+    <button class="btn btn-primary" style="box-shadow: 0 0 0 3px var(--accent-ring);">Place bet</button>
+  </div>
+</div>
+</body></html>

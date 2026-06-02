@@ -26,8 +26,8 @@ Delivered:
 
 **Plans:** 3 plans
 
-- [ ] 02-01-PLAN.md — Create missing get_performance_summary RPC migration + harden supabase_db fallback
-- [ ] 02-02-PLAN.md — Fix NBA YYYYMMDD date filter bug + add Telegram confirmation after Supabase write
+- [x] 02-01-PLAN.md — Create missing get_performance_summary RPC migration + harden supabase_db fallback
+- [x] 02-02-PLAN.md — Fix NBA YYYYMMDD date filter bug + add Telegram confirmation after Supabase write
 - [ ] 02-03-PLAN.md — Add unified amilli-daily-picks Trigger.dev task + manual e2e verification checkpoint
 
 **Problems to fix:**

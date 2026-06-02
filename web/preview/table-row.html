@@ -1,0 +1,53 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="_card.css">
+<style>
+  table { width: 100%; border-collapse: collapse; }
+  th { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-3); font-weight: 500; text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line-strong); background: var(--bg-elev-1); }
+  th.r { text-align: right; }
+  td { padding: 12px; border-bottom: 1px solid var(--line-1); font-size: 13px; }
+  td.r { text-align: right; }
+  tr.hov { background: var(--bg-elev-3); box-shadow: inset 2px 0 0 var(--accent); }
+  .sport { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 20px; padding: 0 6px; border-radius: var(--r-sm); font-family: var(--font-mono); font-weight: 600; font-size: 10px; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: var(--r-pill); font-family: var(--font-mono); font-size: 10px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div style="background: var(--bg-elev-1); border: 1px solid var(--line-2); border-radius: var(--r-lg); overflow: hidden;">
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 70px;">SPORT</th>
+          <th>MATCH · PICK</th>
+          <th class="r" style="width: 80px;">ODDS</th>
+          <th class="r" style="width: 70px;">STAKE</th>
+          <th class="r" style="width: 90px;">RESULT</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="sport" style="background: rgba(198,77,77,0.18); color: #FF8B8B;">NBA</span></td>
+          <td><span style="color: var(--fg-1)">LAL -3.5</span> <span style="color: var(--fg-3)">vs PHX</span></td>
+          <td class="r mono">-110</td>
+          <td class="r mono">1.0u</td>
+          <td class="r"><span class="pill" style="background: var(--pos-soft); color: var(--pos);">won · +0.9u</span></td>
+        </tr>
+        <tr class="hov">
+          <td><span class="sport" style="background: rgba(90,140,255,0.18); color: #8EB6FF;">NFL</span></td>
+          <td><span style="color: var(--fg-1)">KC ML</span> <span style="color: var(--fg-3)">@ BUF</span></td>
+          <td class="r mono">+135</td>
+          <td class="r mono">1.5u</td>
+          <td class="r"><span class="pill" style="background: var(--warn-soft); color: var(--warn);">in-play</span></td>
+        </tr>
+        <tr>
+          <td><span class="sport" style="background: rgba(180,140,255,0.18); color: #C9B0FF;">NHL</span></td>
+          <td><span style="color: var(--fg-1)">EDM OVER 6.5</span></td>
+          <td class="r mono">+105</td>
+          <td class="r mono">0.5u</td>
+          <td class="r"><span class="pill" style="background: var(--neg-soft); color: var(--neg);">lost · -0.5u</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+</body></html>

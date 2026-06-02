@@ -2,8 +2,34 @@
 
 **Date:** 2026-05-23
 **Sub-project:** A (Strategy Redesign)
-**Status:** Approved design — ready for implementation planning
+**Status:** Approved — Plan 1 shipped; revised for A-local architecture (see banner)
 **Author:** Brainstorm session with user
+
+---
+
+## ⚠️ ARCHITECTURE REVISION — 2026-05-23 (supersedes Trigger.dev sections below)
+
+**Discovery during Plan 2 prep:** The cloud pipeline was a **separate TypeScript reimplementation**
+(`trigger/src/lib/*.ts`, 1,658 lines) that never ran the Python code. Plan 1's Python changes
+affected only local runs; the deployed bot still used the old funnel + Kelly floor bug. The
+`amilli-daily-picks.ts` task called a `/run-picks` Python webhook that did not exist, and the
+project had already tried-and-abandoned Python-on-Trigger (commit 11ed24f → 921346c).
+
+**Decision (A-local):**
+
+- **One brain: Python.** The TypeScript brain in `trigger/src/` is retired and deleted.
+- **Scheduling: local `launchd` cron** on the always-on Mac mini — not Trigger.dev. Per-sport
+  timing from §3 still applies, implemented as `launchd` jobs running `python run_daily.py --cloud`.
+- **Telegram: sent directly by Python** (`notifications/sender.py`) — Trigger.dev not in the path.
+- **Storage: Supabase retained** (cloud backup + dashboard source + historical-stats backtesting).
+  Local cron runs in `--cloud` mode so picks land in Supabase.
+- **No paid host, no webhook, no `silent_digest`.** The digest is sent at the end of the run by Python.
+
+**What this supersedes:** §3 "Trigger.dev" cron table → reinterpret as `launchd` jobs (same times).
+§4 references to `/run-picks` `silent_digest` and "noon safety-net task" → the noon run is just
+another `launchd` job; the digest is sent inline by Python. Everything else in this spec stands.
+
+---
 
 ---
 

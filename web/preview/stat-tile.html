@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="_card.css">
+<style>
+  .tile { background: var(--bg-elev-1); border: 1px solid var(--line-2); border-radius: var(--r-lg); padding: 18px; flex: 1; display: flex; flex-direction: column; gap: 8px; }
+  .delta { font-family: var(--font-mono); font-size: 11px; display: inline-flex; align-items: center; gap: 4px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="row">
+    <div class="tile">
+      <div class="eyebrow">YTD ROI</div>
+      <div class="stat-lg pos">+14.2%</div>
+      <div class="delta pos">▲ +1.4% vs LM</div>
+    </div>
+    <div class="tile">
+      <div class="eyebrow">NET UNITS</div>
+      <div class="stat-lg">+24.8u</div>
+      <div class="delta" style="color: var(--fg-3)">312 bets · YTD</div>
+    </div>
+    <div class="tile">
+      <div class="eyebrow">MODEL · NBA</div>
+      <div class="stat-lg">64.2%</div>
+      <div class="delta" style="color: var(--fg-3)">SU win rate · 30D</div>
+    </div>
+  </div>
+  <div class="row">
+    <div class="tile" style="flex-direction: row; align-items: center; gap: 16px;">
+      <div style="width: 4px; height: 36px; background: var(--neg); border-radius: 2px;"></div>
+      <div style="display: flex; flex-direction: column;">
+        <span class="eyebrow">CLV · LAST 7</span>
+        <span class="stat neg">-0.4</span>
+      </div>
+      <div style="flex: 1; display: flex; gap: 2px; align-items: flex-end; height: 36px;">
+        <div style="flex:1; height: 60%; background: var(--neg-soft); border-radius: 2px;"></div>
+        <div style="flex:1; height: 40%; background: var(--neg-soft); border-radius: 2px;"></div>
+        <div style="flex:1; height: 75%; background: var(--neg-soft); border-radius: 2px;"></div>
+        <div style="flex:1; height: 30%; background: var(--neg-soft); border-radius: 2px;"></div>
+        <div style="flex:1; height: 55%; background: var(--neg); border-radius: 2px;"></div>
+        <div style="flex:1; height: 70%; background: var(--neg-soft); border-radius: 2px;"></div>
+        <div style="flex:1; height: 45%; background: var(--neg-soft); border-radius: 2px;"></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body></html>

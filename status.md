@@ -10,17 +10,24 @@
 
 ## 1. What This Project Is
 
-Automated multi-sport betting bot:
+Automated multi-sport betting bot (**A-local architecture** as of 2026-05-23):
 
 - Fetches odds + game/player data for NBA, MLB, NFL, UFC, F1, Tennis, Soccer
 - Sport-specific analysis models compute vig-adjusted probability + EV per opportunity
 - Claude **Haiku 4.5** per-sport sub-agents propose candidate picks
 - Claude **Opus 4.7** orchestrator selects the final 1–N picks given bankroll state
-- Picks saved to Supabase (cloud) or SQLite (local), exported to Excel + Google Sheets
-- Telegram notifications: picks confirmation, line-movement alerts, daily digest, Q&A bot
-- Trigger.dev runs the cloud schedule
+- **One brain: Python.** Runs via local `launchd` cron on the always-on Mac mini (Trigger.dev retired)
+- Picks saved to **Supabase** (cloud backup + dashboard source), exported to Excel + Google Sheets
+- **Telegram sent directly by Python** (`notifications/sender.py`) — picks confirmation, daily digest, alerts, Q&A
+- User places bets manually; the bot tracks confirmed bets + overall progress in a **local dashboard**
 
 **Goal:** Profitable paper-trading track record through Oct 2026.
+
+**Architecture decision (2026-05-23):** Retired the TypeScript brain (`trigger/src/`) and Trigger.dev
+scheduling. The cloud pipeline was a separate 1,658-line TS reimplementation that never ran the Python
+code, causing the two to drift. Now a single Python brain runs locally via `launchd`, sends Telegram
+directly, and writes to Supabase. See `docs/superpowers/specs/2026-05-23-strategy-redesign-design.md`
+(architecture revision banner).
 
 ---
 
@@ -117,25 +124,27 @@ Migrations live in `supabase/migrations/`. Most recent: `20260513_get_performanc
 
 ---
 
-## 7. Trigger.dev Tasks (`proj_buyuhinpznerrlsdetxs`)
+## 7. Scheduling — local `launchd` cron (Trigger.dev RETIRED)
 
-Free-tier cap: 10 schedules. Currently 9/10 used.
+As of 2026-05-23 the project uses macOS `launchd` jobs on the Mac mini running
+`python run_daily.py --cloud`. The Trigger.dev project and `trigger/src/` TS brain are being
+retired (see architecture decision in §1). Per-sport pick times (target launchd schedule):
 
-| Task | Current cron (ET) | Planned cron (ET) | Notes |
+| Sport | ET time | launchd cron | Notes |
 |---|---|---|---|
-| `amilli-nba-picks` | 11pm prev day | 10am day-of | Was night-before → game-day |
-| `amilli-mlb-picks` | 8am | 10am | |
-| `amilli-ufc-picks` | Sat 6pm | Sat 12pm | Blocked: needs `OPTIC_ODDS_API_KEY` |
-| `amilli-f1-picks` | Fri/Sat 6pm | Sat 4pm | Post-quali |
-| `amilli-tennis-picks` | 8am | 8am | Unchanged |
-| `amilli-soccer-picks` | 10am | 10am | Unchanged |
-| `amilli-daily-picks` | 10am | 12pm | Safety-net + digest source |
-| `amilli-line-check` | 12/2/4/6/8am | unchanged | |
-| `amilli-auto-grade` | 1am + 3am | unchanged | |
-| `amilli-telegram-poll` | every minute | unchanged | |
-| `amilli-manual-test` | manual | unchanged | |
+| NBA | 10am day-of | `0 10 * * *` | Was night-before → game-day; playoffs only remain |
+| MLB | 10am | `0 10 * * *` | Starting pitchers confirmed |
+| UFC | Sat 12pm | `0 12 * * 6` | Blocked: needs `OPTIC_ODDS_API_KEY` |
+| F1 | Sat 4pm | `0 16 * * 6` | Post-qualifying |
+| Tennis | 8am | `0 8 * * *` | Order of play posted |
+| Soccer | 10am | `0 10 * * *` | Injury news firmed up |
+| (digest) | 12pm | `0 12 * * *` | End-of-day run sends the daily digest inline |
 
-CLI version pinned to `4.4.5` for deploy compatibility.
+Implementation detail: a single `run_daily.py` invocation handles all in-season sports; per-sport
+timing is achieved with separate `launchd` plists OR one combined morning run + sport-specific
+weekend runs. Final plist layout defined in the Local Automation plan.
+
+**Telegram:** still sent, but directly from Python (`notifications/sender.py`), not Trigger.dev.
 
 ---
 
