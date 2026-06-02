@@ -73,14 +73,32 @@ Spec **approved by user** (2026-05-23) → `docs/superpowers/specs/2026-05-23-st
 
 ---
 
-## Revised Plan Roadmap (post-architecture-decision)
+## Live Dry-Run Findings (2026-06-01)
+
+Ran `python run_daily.py --dry-run` against live data. Result: **0 picks** — reproduced the
+user's core complaint. Root causes found (NOT timing/funnel):
+
+1. **Odds aggregation broken** (`pipeline/odds.py::_parse_game`): `best_home_odds`/`best_away_odds`
+   each take `max()` across bookmakers *independently*, so the two sides come from different books →
+   incoherent two-sided market → `vig_adjusted_prob()` produces garbage. `best_total` grabs the first
+   book's point (16.5 vs 15.5 inconsistency). **This is the "wrong odds / +350 picks" bug.**
+2. **No sanity-filtering**: ingests suspended/placeholder markets (raw API had Detroit −10000 ML,
+   16.5 total, −4.5 run line for Rays/Tigers). These should be dropped or flagged.
+3. **`get_pitcher_stats()` returns `{}`** (`pipeline/mlb.py`): MLB agent has no xFIP/WHIP/K9 signal.
+4. ✅ Date filters + team-name joins work correctly (MLB: 9 games, all matched).
+5. ✅ NBA/Soccer legitimately had no games (no NBA game June 1; no Optic key for soccer).
+
+Odds API credits: 500 → 470 this session.
+
+## Revised Plan Roadmap (post-architecture + dry-run findings)
 
 | Plan | Title | Status |
 |---|---|---|
 | 1 | Funnel & Bankroll Core (Python) | ✅ DONE (70/70 tests) |
-| 2 | Diagnostics & Daily Digest (local, Python-sent) | ⏳ to write — revise old Plan 2: drop `/run-picks` webhook + `silent_digest`; digest sent inline by Python |
-| 3 | Local Automation & Trigger.dev Retirement | ⏳ to write — `launchd` plists per sport timing; delete `trigger/src/` TS brain; verify `run_daily.py --cloud` local run end-to-end |
-| 4 | Projection Overhaul (deep heuristics) | ⏳ to write — unchanged from spec §5; Python projection modules + scrapers |
-| (later) D | Feedback Loop (CLV + calibration) | queued after above |
+| **2** | **Data Integrity Fixes (NEW — TOP PRIORITY)** | ⏳ to write — fix odds aggregation to coherent single-book market + no-vig; sanity-filter absurd lines; fix `get_pitcher_stats()`. Upstream of everything. |
+| 3 | Diagnostics & Daily Digest (local, Python-sent) | ⏳ to write — RunReport + `pipeline_runs` + inline digest; now surfaces data-integrity reasons too |
+| 4 | Local Automation & Trigger.dev Retirement | ⏳ to write — `launchd` plists; delete `trigger/src/` TS brain |
+| 5 | Projection Overhaul (deep heuristics) | ⏳ to write — spec §5; depends on Plan 2 (needs coherent odds first) |
+| (later) D | Feedback Loop (CLV + calibration) | queued |
 | (later) B | Sport Coverage (Optic Odds key, UFC fetcher) | queued |
 | (later) C | Dashboard Rebuild | queued — user's stated end goal |
