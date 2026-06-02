@@ -12,3 +12,8 @@ data/kaggle/
 .pytest_cache/
 credentials/
 *.json.bak
+
+# OS + caches + tooling state
+.DS_Store
+data/f1_cache/
+.superpowers/
