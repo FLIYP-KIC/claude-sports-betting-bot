@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+from typing import TYPE_CHECKING
 import anthropic
 from config import (
     ANTHROPIC_API_KEY,
@@ -14,6 +15,9 @@ from agents.prompts import ORCHESTRATOR_SYSTEM
 from agents.tracing import traced_generation
 from analysis.bankroll import BankrollState, is_drawdown_halted, size_bet
 from tracker.database import get_performance_summary
+
+if TYPE_CHECKING:
+    from pipeline.run_report import RunReport
 
 _client: anthropic.Anthropic | None = None
 
@@ -72,13 +76,41 @@ def apply_caps(picks: list[dict], bankroll: float) -> list[dict]:
     return selected
 
 
+def _pick_ev(pick: dict) -> float | None:
+    """Best-effort EV extraction for report bookkeeping. None if missing/invalid."""
+    try:
+        return float(pick.get("ev"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_rejected(report: "RunReport | None", sport: str, pick: dict) -> None:
+    """Track the highest EV among candidates dropped at any funnel stage
+    (zero-stake or odds-band) for this sport, so a zero-pick sport can still
+    report its closest miss."""
+    if report is None:
+        return
+    ev = _pick_ev(pick)
+    if ev is None:
+        return
+    sr = report.sport(sport)
+    if sr.best_rejected_ev is None or ev > sr.best_rejected_ev:
+        sr.best_rejected_ev = ev
+
+
 def orchestrate_daily_picks(
     all_candidate_picks: dict[str, list[dict]],
     current_bankroll: float,
+    report: "RunReport | None" = None,
 ) -> list[dict]:
     """
     Final pick selection. Applies bankroll rules, then asks Claude opus
     to choose the best 1-4 bets from all sport candidates.
+
+    `report` is optional Phase 0 instrumentation (see pipeline/run_report.py):
+    when provided, per-sport dropped_zero_stake, dropped_odds_band,
+    final_picks, and best_rejected_ev counters are recorded as candidates
+    move through the funnel. Omitting it preserves prior behavior exactly.
     """
     state = BankrollState(current=current_bankroll, starting=STARTING_BANKROLL)
 
@@ -94,7 +126,7 @@ def orchestrate_daily_picks(
         "total_bets_graded": perf.get("total_bets", 0),
         "roi_pct": round(perf.get("roi_pct", 0), 1),
         "win_rate_pct": round(perf.get("win_rate", 0), 1),
-        "max_daily_exposure_dollars": round(current_bankroll * 0.10, 2),
+        "max_daily_exposure_dollars": round(current_bankroll * MAX_DAILY_EXPOSURE_PCT, 2),
     }
 
     flat_picks = []
@@ -109,6 +141,13 @@ def orchestrate_daily_picks(
                 enriched = dict(pick)
                 enriched["recommended_dollars"] = dollars
                 enriched["sport"] = sport
+                if dollars <= 0.0:
+                    # Sub-floor (or no-edge) Kelly stake — drop before selection
+                    # rather than forwarding a $0 "pick" downstream.
+                    if report is not None:
+                        report.sport(sport).dropped_zero_stake += 1
+                    _record_rejected(report, sport, enriched)
+                    continue
                 flat_picks.append(enriched)
             except (KeyError, TypeError, ValueError):
                 continue
@@ -117,15 +156,31 @@ def orchestrate_daily_picks(
         print("[INFO] No candidate picks from any sport agent today.")
         return []
 
-    # Apply odds range cap: reject anything outside -150 to +200
+    # Apply odds range cap: reject anything outside each sport's configured band
+    before_band = flat_picks
     flat_picks = filter_picks_by_odds_range(flat_picks)
+    if report is not None and len(flat_picks) != len(before_band):
+        kept_ids = {id(p) for p in flat_picks}
+        for p in before_band:
+            if id(p) not in kept_ids:
+                sport = str(p.get("sport", "")).lower()
+                report.sport(sport).dropped_odds_band += 1
+                _record_rejected(report, sport, p)
+
     if not flat_picks:
-        print("[INFO] All candidates filtered out by odds range cap (-150 to +200).")
+        print("[INFO] All candidates filtered out by odds range cap.")
         return []
+
+    def _finalize(result: list[dict]) -> list[dict]:
+        if report is not None:
+            for p in result:
+                sport = str(p.get("sport", "")).lower()
+                report.sport(sport).final_picks += 1
+        return result
 
     if not ANTHROPIC_API_KEY:
         print("[WARN] ANTHROPIC_API_KEY not set — returning top candidates by EV")
-        return apply_caps(flat_picks, current_bankroll)
+        return _finalize(apply_caps(flat_picks, current_bankroll))
 
     user_message = f"""Bankroll state:
 {json.dumps(bankroll_context, indent=2)}
@@ -154,9 +209,9 @@ Select the best 1-4 picks. Return JSON array only."""
         start = text.find("[")
         end = text.rfind("]") + 1
         if start == -1 or end == 0:
-            return apply_caps(flat_picks, current_bankroll)
+            return _finalize(apply_caps(flat_picks, current_bankroll))
         selected = json.loads(text[start:end])
-        return apply_caps(selected, current_bankroll)
+        return _finalize(apply_caps(selected, current_bankroll))
     except (anthropic.APIError, json.JSONDecodeError, Exception) as e:
         print(f"[WARN] Orchestrator error: {e} — returning top candidates directly")
-        return apply_caps(flat_picks, current_bankroll)
+        return _finalize(apply_caps(flat_picks, current_bankroll))
