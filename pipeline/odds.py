@@ -1,28 +1,198 @@
 from __future__ import annotations
-from dataclasses import dataclass
-from datetime import datetime
+
+import statistics
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Optional
+
 import requests
-from config import ODDS_API_KEY, ODDS_REGIONS, ODDS_BOOKMAKERS
+
+from analysis.edge import consensus_probs, implied_prob_from_american, novig_power
+from config import ODDS_API_KEY, ODDS_BOOKMAKERS, ODDS_REGIONS
 
 BASE_URL = "https://api.the-odds-api.com/v4"
 
+# Sanity gates for the ingestion layer (Phase 1 — Anchor). These are
+# data-integrity constants for parsing raw odds, not betting-strategy knobs,
+# so they live here rather than in config.py.
+MAX_ABS_ODDS = 1000
+MIN_BOOKS = 2
 
-@dataclass
+
+@dataclass(frozen=True)
+class BookQuote:
+    """A single bookmaker's coherent two-way h2h price.
+
+    Coherence rule: home_odds and away_odds always come from the SAME
+    bookmaker entry — never mixed across books. That is what makes this a
+    market any book actually offers, unlike the old best-of-both-books logic.
+    """
+
+    book: str
+    home_odds: int
+    away_odds: int
+
+
+@dataclass(frozen=True)
+class TotalsQuote:
+    """A single bookmaker's coherent totals price.
+
+    Coherence rule: over_odds and under_odds always come from the SAME
+    bookmaker entry AND the SAME point — never mixed across books or points.
+    """
+
+    book: str
+    point: float
+    over_odds: int
+    under_odds: int
+
+
+@dataclass(frozen=True)
+class SpreadQuote:
+    """A single bookmaker's home-side point-spread price."""
+
+    book: str
+    point: float
+    home_odds: int
+
+
+@dataclass(frozen=True)
 class OddsGame:
     game_id: str
     sport_key: str
     commence_time: datetime
     home_team: str
     away_team: str
-    best_home_odds: Optional[int] = None
-    best_away_odds: Optional[int] = None
-    best_spread: Optional[float] = None
-    best_spread_odds: Optional[int] = None
-    best_total: Optional[float] = None
-    best_over_odds: Optional[int] = None
-    best_under_odds: Optional[int] = None
-    sportsbook: str = ""
+    h2h: list[BookQuote] = field(default_factory=list)
+    totals: list[TotalsQuote] = field(default_factory=list)
+    spreads: list[SpreadQuote] = field(default_factory=list)
+
+    # ── Best executable price per side ──────────────────────────────────────
+    # Phase 2 should read these directly instead of the legacy fields below —
+    # they make explicit that the best home price and best away price can
+    # come from different books.
+
+    @property
+    def best_home(self) -> Optional[tuple[str, int]]:
+        """(book, odds) with the numerically largest home price.
+
+        American odds compare correctly as plain numbers for "best for the
+        bettor": -105 > -110, and any positive price beats any negative one
+        (e.g. +100 > -110), and +150 > +120.
+        """
+        if not self.h2h:
+            return None
+        q = max(self.h2h, key=lambda bq: bq.home_odds)
+        return (q.book, q.home_odds)
+
+    @property
+    def best_away(self) -> Optional[tuple[str, int]]:
+        """(book, odds) with the numerically largest away price."""
+        if not self.h2h:
+            return None
+        q = max(self.h2h, key=lambda bq: bq.away_odds)
+        return (q.book, q.away_odds)
+
+    # ── Consensus no-vig probabilities ──────────────────────────────────────
+
+    def _consensus_pair(self) -> Optional[tuple[float, float]]:
+        pairs = [
+            novig_power(
+                implied_prob_from_american(q.home_odds),
+                implied_prob_from_american(q.away_odds),
+            )
+            for q in self.h2h
+        ]
+        return consensus_probs(pairs)
+
+    @property
+    def consensus_home_prob(self) -> Optional[float]:
+        """Median power-devigged home win probability across all coherent
+        h2h books, renormalized to sum to 1.0 with consensus_away_prob.
+        None when there are no h2h quotes."""
+        pair = self._consensus_pair()
+        return pair[0] if pair else None
+
+    @property
+    def consensus_away_prob(self) -> Optional[float]:
+        pair = self._consensus_pair()
+        return pair[1] if pair else None
+
+    # ── Totals: single coherent (never-mixed-points) quote ───────────────────
+
+    def _totals_at_consensus_point(self) -> list[TotalsQuote]:
+        if not self.totals:
+            return []
+        # median_low (not median) so the chosen point always matches an
+        # actual quote — plain statistics.median can interpolate between the
+        # two middle values on an even-sized list, which could land on a
+        # point nobody actually quoted.
+        median_point = statistics.median_low(q.point for q in self.totals)
+        return [q for q in self.totals if q.point == median_point]
+
+    @property
+    def best_total(self) -> Optional[float]:
+        quotes = self._totals_at_consensus_point()
+        return quotes[0].point if quotes else None
+
+    @property
+    def best_over_odds(self) -> Optional[int]:
+        quotes = self._totals_at_consensus_point()
+        return max((q.over_odds for q in quotes), default=None)
+
+    @property
+    def best_under_odds(self) -> Optional[int]:
+        quotes = self._totals_at_consensus_point()
+        return max((q.under_odds for q in quotes), default=None)
+
+    # ── Spreads: single coherent (never-mixed-points) quote ──────────────────
+
+    def _spreads_at_consensus_point(self) -> list[SpreadQuote]:
+        if not self.spreads:
+            return []
+        median_point = statistics.median_low(q.point for q in self.spreads)
+        return [q for q in self.spreads if q.point == median_point]
+
+    @property
+    def best_spread(self) -> Optional[float]:
+        quotes = self._spreads_at_consensus_point()
+        return quotes[0].point if quotes else None
+
+    @property
+    def best_spread_odds(self) -> Optional[int]:
+        quotes = self._spreads_at_consensus_point()
+        return max((q.home_odds for q in quotes), default=None)
+
+    # ── Legacy back-compat facade ─────────────────────────────────────────────
+    # run_daily.py, monitor/line_monitor.py, and agents/chat_agent.py consume
+    # these directly today. They are kept working unchanged this phase; Phase
+    # 2 rewires those call sites onto best_home/best_away/consensus_home_prob/
+    # consensus_away_prob instead (see docs/superpowers/plans/
+    # 2026-07-12-anchor-alpha-gate-rebuild.md, Phase 2).
+
+    @property
+    def best_home_odds(self) -> Optional[int]:
+        best = self.best_home
+        return best[1] if best else None
+
+    @property
+    def best_away_odds(self) -> Optional[int]:
+        best = self.best_away
+        return best[1] if best else None
+
+    @property
+    def sportsbook(self) -> str:
+        """Book offering the best home price.
+
+        NOTE: the best home price and best away price can legitimately come
+        from DIFFERENT books — that is the entire point of shopping the best
+        executable price across a coherent per-book market. This field only
+        ever reports the home-side book, and exists purely for legacy
+        display/back-compat. New code should read best_home / best_away
+        directly rather than assume a single sportsbook covers both sides.
+        """
+        best = self.best_home
+        return best[0] if best else ""
 
 
 class OddsClient:
@@ -47,7 +217,8 @@ class OddsClient:
             )
             if resp.status_code != 200:
                 return []
-            return [self._parse_game(g) for g in resp.json()]
+            games = [self._parse_game(g) for g in resp.json()]
+            return [g for g in games if _game_is_valid(g)]
         except requests.RequestException:
             return []
 
@@ -63,36 +234,128 @@ class OddsClient:
             return None
 
     def _parse_game(self, raw: dict) -> OddsGame:
-        game = OddsGame(
+        """Parse one raw API game into an OddsGame with per-book COHERENT quotes.
+
+        An h2h BookQuote is only created when both the home and away prices
+        come from the same bookmaker entry. A TotalsQuote is only created
+        when a book's Over and Under outcomes share the same point. A
+        SpreadQuote is only created when the home side has a usable price.
+        Quotes failing the sanity gates (missing side, |odds| > MAX_ABS_ODDS,
+        or odds == 0) are dropped individually — one bad book never corrupts
+        the others, and no filtering of the game itself happens here (that is
+        get_odds()'s job via _game_is_valid, so this stays a pure, directly
+        testable parser).
+        """
+        home_team = raw["home_team"]
+        away_team = raw["away_team"]
+
+        h2h: list[BookQuote] = []
+        totals: list[TotalsQuote] = []
+        spreads: list[SpreadQuote] = []
+
+        for bm in raw.get("bookmakers", []):
+            book = bm.get("key", "")
+            for market in bm.get("markets", []):
+                outcomes = market.get("outcomes", [])
+                market_key = market.get("key")
+                if market_key == "h2h":
+                    quote = _build_h2h_quote(book, outcomes, home_team, away_team)
+                    if quote:
+                        h2h.append(quote)
+                elif market_key == "totals":
+                    quote = _build_totals_quote(book, outcomes)
+                    if quote:
+                        totals.append(quote)
+                elif market_key == "spreads":
+                    quote = _build_spread_quote(book, outcomes, home_team)
+                    if quote:
+                        spreads.append(quote)
+
+        return OddsGame(
             game_id=raw["id"],
             sport_key=raw["sport_key"],
             commence_time=datetime.fromisoformat(raw["commence_time"].replace("Z", "+00:00")),
-            home_team=raw["home_team"],
-            away_team=raw["away_team"],
+            home_team=home_team,
+            away_team=away_team,
+            h2h=h2h,
+            totals=totals,
+            spreads=spreads,
         )
-        for bm in raw.get("bookmakers", []):
-            for market in bm.get("markets", []):
-                outcomes = {o["name"]: o for o in market["outcomes"]}
-                if market["key"] == "h2h":
-                    home_o = outcomes.get(raw["home_team"], {})
-                    away_o = outcomes.get(raw["away_team"], {})
-                    hp = home_o.get("price")
-                    ap = away_o.get("price")
-                    if hp and (game.best_home_odds is None or hp > game.best_home_odds):
-                        game.best_home_odds = int(hp)
-                        game.sportsbook = bm["key"]
-                    if ap and (game.best_away_odds is None or ap > game.best_away_odds):
-                        game.best_away_odds = int(ap)
-                elif market["key"] == "spreads":
-                    home_o = outcomes.get(raw["home_team"], {})
-                    if home_o and game.best_spread is None:
-                        game.best_spread = home_o.get("point")
-                        game.best_spread_odds = int(home_o.get("price", -110))
-                elif market["key"] == "totals":
-                    for o in market["outcomes"]:
-                        if o["name"] == "Over" and game.best_over_odds is None:
-                            game.best_total = o.get("point")
-                            game.best_over_odds = int(o["price"])
-                        elif o["name"] == "Under" and game.best_under_odds is None:
-                            game.best_under_odds = int(o["price"])
-        return game
+
+
+# ── Pure parsing helpers (no I/O — directly unit-testable) ───────────────────
+
+def _valid_price(price: object) -> bool:
+    """Sanity gate: reject missing, zero, or absurd (|odds| > MAX_ABS_ODDS) prices."""
+    if price is None:
+        return False
+    try:
+        price_int = int(price)
+    except (TypeError, ValueError):
+        return False
+    if price_int == 0:
+        return False
+    return abs(price_int) <= MAX_ABS_ODDS
+
+
+def _build_h2h_quote(
+    book: str, outcomes: list[dict], home_team: str, away_team: str
+) -> Optional[BookQuote]:
+    home_price = None
+    away_price = None
+    for o in outcomes:
+        if o.get("name") == home_team:
+            home_price = o.get("price")
+        elif o.get("name") == away_team:
+            away_price = o.get("price")
+    if not _valid_price(home_price) or not _valid_price(away_price):
+        return None
+    return BookQuote(book=book, home_odds=int(home_price), away_odds=int(away_price))
+
+
+def _build_totals_quote(book: str, outcomes: list[dict]) -> Optional[TotalsQuote]:
+    over_o = next((o for o in outcomes if o.get("name") == "Over"), None)
+    under_o = next((o for o in outcomes if o.get("name") == "Under"), None)
+    if not over_o or not under_o:
+        return None
+
+    over_point = over_o.get("point")
+    under_point = under_o.get("point")
+    if over_point is None or under_point is None or over_point != under_point:
+        return None
+
+    over_price = over_o.get("price")
+    under_price = under_o.get("price")
+    if not _valid_price(over_price) or not _valid_price(under_price):
+        return None
+
+    return TotalsQuote(
+        book=book,
+        point=float(over_point),
+        over_odds=int(over_price),
+        under_odds=int(under_price),
+    )
+
+
+def _build_spread_quote(
+    book: str, outcomes: list[dict], home_team: str
+) -> Optional[SpreadQuote]:
+    home_o = next((o for o in outcomes if o.get("name") == home_team), None)
+    if not home_o:
+        return None
+    point = home_o.get("point")
+    price = home_o.get("price")
+    if point is None or not _valid_price(price):
+        return None
+    return SpreadQuote(book=book, point=float(point), home_odds=int(price))
+
+
+def _game_is_valid(game: OddsGame) -> bool:
+    """Exclusion gate applied in get_odds(): needs >= MIN_BOOKS coherent h2h
+    quotes and must not have already started."""
+    if len(game.h2h) < MIN_BOOKS:
+        return False
+    commence = game.commence_time
+    if commence.tzinfo is None:
+        commence = commence.replace(tzinfo=timezone.utc)
+    return commence > datetime.now(timezone.utc)
