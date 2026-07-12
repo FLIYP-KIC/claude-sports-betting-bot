@@ -1,0 +1,188 @@
+# Anchor + Alpha + Gate — Model Rebuild Master Plan
+
+**Created:** 2026-07-12
+**Branch:** `claude/sports-bet-model-diagnosis-e9bc5a`
+**Status:** APPROVED by user 2026-07-12 — Phases 0–2 in flight
+**Supersedes:** the "Plan 2 Data Integrity / Plan 3 Diagnostics / Plan 5 Projection Overhaul" roadmap in `active_task.md` (2026-06-01). Those plans are absorbed into Phases 0–2 here.
+
+> **Purpose of this document:** single source of truth for the model rebuild across sessions.
+> Every phase has file-level tasks, acceptance criteria, and checkboxes. Update checkboxes and
+> the Session Log as work lands. If a session ends mid-phase, the next session resumes from
+> the first unchecked box.
+
+---
+
+## 1. Diagnosis (why the bot produces zero picks)
+
+Full analysis in session transcript 2026-07-12. Compressed here for permanence.
+The zero-picks symptom is **overdetermined** — four independent layers each sufficient:
+
+| # | Layer | Failure | Evidence |
+|---|-------|---------|----------|
+| 0 | Delivery | Nothing is scheduled anywhere. Trigger.dev retired (May 23 decision), launchd never built. No cron/launchd/docker entry invokes this repo. `data/bets.db` has **0 picks ever**. | `crontab -l`, `launchctl list`, sqlite counts |
+| 1 | Data | (a) `pipeline/odds.py` builds incoherent synthetic markets — best home & away prices taken independently across books; totals mix points/prices from different books; `sportsbook` field unreliable. (b) No sanity gates — placeholder lines (Detroit −10000) survive. (c) `get_pitcher_stats()` always returns `{}` (pybaseball broken for 2026). (d) `tennis_atp_french_open` key expired; `OPTIC_ODDS_API_KEY` empty → UFC/tennis dark. | `odds.py:81-97`, `mlb.py:41-60`, `config.py:57` |
+| 2 | Model | **There is no probability engine.** `analysis/*_model.py` are dead code — nothing in the production path imports them. Haiku is prompted to *invent* `model_win_prob` and `ev` from a JSON blob whose only numeric signal (given empty pitcher stats) is the odds themselves → it echoes market-implied probabilities → EV ≈ −vig → returns `[]`. Gemini report §6 taxonomy: "Overcalibrated, Edge-Starved." | `prompts.py:48-49`, grep: no imports of sport models |
+| 3 | Funnel | Even the dead-code models are circular (market prob ± ≤6pt nudge). Quarter-Kelly with the 1%-drop rule requires full Kelly ≥ 4% ⇒ needs ~+2% EV (heavy fav) to ~+6% EV (+150). A market echo produces ≈ −2.5% EV structurally. Gap unbridgeable by nudges. Also: $0-stake picks are NOT dropped (flow to Opus with `recommended_dollars: 0.0`); exposure hardcoded 0.10 in two places while config says 0.20. | `bankroll.py:37-44`, `orchestrator.py:97,104-114`, `run_daily.py:350` |
+
+**Verdict on the "weights" hypothesis:** the tunable constants (0.06 pitcher multiplier,
+4% B2B penalty, `SPORT_CONTEXTS` prose numbers) are either dead code or prompt suggestions.
+Tuning them cannot fix a system whose base probability *is the market's own price* and whose
+live path has no math at all. Fix = independent probability source + deterministic decision
+path + data repair + a scheduler. Hence this plan.
+
+---
+
+## 2. Decisions locked (2026-07-12)
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| D1 | **Runner = launchd on the Mac mini.** Not trigger.dev (retired), not the docker+codex container (that container serves a different bot; docker on macOS adds a Desktop dependency and still needs a host scheduler; launchd is native, zero new infra, direct `.venv`/credentials access). Containerization deferred to Phase 5 as an optional portability move. | User confirmed 2026-07-12 |
+| D2 | **MLB first** for the alpha model (only fully live sport in July; richest free data via statsapi; both research reports endorse MLB moneyline as MVP). NBA alpha lands before October tip-off (Phase 4). | User confirmed 2026-07-12 |
+| D3 | **LLMs leave the probability path.** Haiku → structured news/lineup **veto flags** only. One Claude call → prose reasoning for Telegram. Probabilities, EV, sizing, selection = pure Python. Opus selection stage disabled by default (deterministic `apply_caps` path); prompt path retained behind env flag `ORCHESTRATOR_LLM=1` for A/B later. | Both reports: agents orchestrate/validate/explain, never price |
+| D4 | **Anchor + Alpha + Gate** architecture (below). Market consensus = calibrated baseline; small mechanistic per-sport models supply independent divergence; deterministic gate decides. GBM/deep models deferred until the Phase-4 walk-forward harness exists (avoid unvalidatable training). | Gemini "Model plus Market Baseline"; OpenAI "market as benchmark + hybrid" |
+| D5 | **Success metric for first ~200 picks = positive CLV trend + sane calibration, not ROI.** Paper-trading discipline continues; no stake increases before 30-day green run + positive CLV. | Both reports |
+| D6 | Commit style: conventional commits, no attribution trailers (user's global git rules). Subagents implement; main agent reviews, integrates, commits. | User rules |
+
+---
+
+## 3. Target architecture
+
+```
+The Odds API (regions=us, h2h+totals, all listed books)
+      │
+      ▼
+┌──────────────────────────────────────────────────────────────┐
+│ ANCHOR — pipeline/odds.py (rewritten)                        │
+│  GameOdds{ h2h: [BookQuote], totals: [TotalsQuote] }         │
+│  Gates: |odds|≤1000; both sides same book; ≥2 books;         │
+│         commence_time > now                                  │
+│  Derived: consensus_home_prob (median of per-book power-     │
+│  devigged probs), best executable price per side             │
+└──────────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌──────────────────────────────────────────────────────────────┐
+│ ALPHA — analysis/mlb_alpha.py (new; per-sport, independent)  │
+│  MLB v1: log5 team strength (statsapi standings W%) with     │
+│  HFA=0.54 baseline ⊕ starter FIP-gap adjustment (clamped),   │
+│  in logit space. Abstains (returns None) when starters       │
+│  unknown or <20 IP — abstention means w=0 for that game.     │
+└──────────────────────────────────────────────────────────────┘
+      │
+      ▼
+p_final = logit_blend(p_market, p_model, w)      w: config.BLEND_WEIGHTS["mlb"]=0.25,
+      │                                          raised only on Phase-4 backtest evidence
+      ▼
+┌──────────────────────────────────────────────────────────────┐
+│ GATE — analysis/decision.py (new, deterministic)             │
+│  For EVERY coherent h2h market: EV_side = p·d_best − 1       │
+│  Bet iff  EV ≥ DECISION_MIN_EV (0.03)                        │
+│       AND quarter-Kelly ≥ MIN_UNIT_PCT (existing drop rule)  │
+│       AND data-quality gates passed                          │
+│  Then odds band, caps, exposure (existing, config-driven)    │
+└──────────────────────────────────────────────────────────────┘
+      │
+      ├── Haiku veto sweep: news/injuries → [{event, flag, severity}] — may VETO/annotate, never price
+      ├── Claude explainer: one call → reasoning strings for the Telegram card (template fallback)
+      ▼
+Telegram picks card + RunReport digest (EVERY run) + odds snapshot logged for CLV
+```
+
+**KPIs (checked weekly once Phase 3 ships):** digest received for ≥95% of scheduled runs;
+avg CLV of last 30 picks > 0; calibration bins monotone-ish; Odds API credits remaining > 50.
+
+---
+
+## 4. Phases
+
+### Phase 0 — See clearly (instrumentation + funnel fixes)  `[IN FLIGHT — Agent A]`
+
+Files: `pipeline/run_report.py` (NEW), `notifications/sender.py`, `agents/orchestrator.py`,
+`run_daily.py`, `tests/test_run_report.py` (NEW), `tests/test_orchestrator_funnel.py` (NEW).
+
+- [ ] T0.1 `RunReport`/`SportReport` dataclasses: per-sport counters `games_found, odds_matched, candidates, dropped_zero_stake, dropped_odds_band, final_picks, best_rejected_ev, notes[]`; `to_text()` renders a compact Telegram/stdout digest that always states WHY zero (e.g. "12 games, 0 ≥ EV gate, best rejected +1.9%").
+- [ ] T0.2 `format_pipeline_digest(report)` in `sender.py`; `run_daily.main()` builds the report through all stages and ALWAYS emits it — Telegram in live/cloud mode, stdout in dry-run or when token missing. A run that ends with "No sport data available" still emits.
+- [ ] T0.3 Orchestrator: drop candidates where `size_bet(...) == 0.0` **before** they reach selection; count into report. Fix hardcoded `0.10` → `MAX_DAILY_EXPOSURE_PCT` at `orchestrator.py:97` and `run_daily.py:350`.
+- [ ] T0.4 Funnel integration test (no network, no LLM — `ANTHROPIC_API_KEY=""` deterministic path): candidate with p=0.58 @ −110 passes and is sized; candidate with p=0.53 @ −110 is dropped as $0 stake; candidate @ +450 dropped by odds band; caps respected. Assert report counters.
+- [ ] T0.5 Full suite green (`pytest tests/ -q` from worktree with main `.venv`).
+
+**Acceptance:** running `python run_daily.py --dry-run` prints a per-sport digest with stage
+counts even when zero picks; $0-stake picks never reach selection; suite green.
+
+### Phase 1 — Trust the data  `[IN FLIGHT — Agents B & C]`
+
+Files: `pipeline/odds.py` (REWRITE, keep back-compat facade), `analysis/edge.py` (add devig),
+`pipeline/mlb.py` (statsapi), `pipeline/sport_keys.py` (NEW), `tests/test_odds_ingest.py` (NEW),
+`tests/test_devig.py` (NEW), `tests/test_pitcher_stats.py` (NEW), `tests/test_sport_keys.py` (NEW).
+
+- [ ] T1.1 `analysis/edge.py`: add `novig_power(imp_a, imp_b)` (solve Σ πᵢ^(1/k) = 1, bisection, fall back to multiplicative on non-convergence) and `consensus_probs(book_probs: list[tuple]) -> tuple` (median). Keep existing functions untouched (tests depend).
+- [ ] T1.2 `pipeline/odds.py` rewrite: `BookQuote{book, home_odds, away_odds}`, `TotalsQuote{book, point, over_odds, under_odds}`, `GameOdds{...,h2h:[BookQuote], totals:[TotalsQuote]}` with derived `consensus_home_prob/consensus_away_prob` (median of per-book power-devig), `best_home (book,odds)`, `best_away`. **Coherence rule: a BookQuote exists only if BOTH sides come from the SAME bookmaker.** Gates: drop quote if |odds|>1000 or a side missing; drop game if <2 valid books or commence_time ≤ now (UTC).
+- [ ] T1.3 Back-compat facade on `GameOdds`: properties `best_home_odds, best_away_odds, best_total, best_over_odds, best_under_odds, sportsbook` so `run_daily.py` payload builders work UNCHANGED this phase (rewired in Phase 2). `OddsClient.get_odds()` signature unchanged.
+- [ ] T1.4 `pipeline/mlb.py::get_pitcher_stats` → MLB-StatsAPI (`statsapi`, already installed): `lookup_player` → `player_stat_data(group="pitching", type="season")` → `{era, whip, k_per_9, bb_per_9, hr_per_9, innings, fip}` with FIP = (13·HR + 3·BB − 2·K)/IP + 3.15. Per-run memo cache. `{}` on any failure (never raise). Remove pybaseball path.
+- [ ] T1.5 `pipeline/sport_keys.py` (NEW): `get_active_tennis_keys()` querying `/v4/sports` (free endpoint) for active tennis tournament keys; `resolve_sport_keys()` merging static `SPORT_KEYS` with dynamic tennis. (Wired into `run_daily` in Phase 2 — do NOT edit run_daily here.)
+- [ ] T1.6 Tests: devig math known-values; frankenline scenario (stale −10000 book) excluded from consensus; totals coherence; started-game exclusion; pitcher stats with mocked statsapi (hit + miss + exception); tennis key parsing with mocked response.
+
+**Acceptance:** dry-run shows coherent per-book markets, a consensus probability, real pitcher
+FIP numbers; the −10000-style placeholder cannot influence any consensus; suite green.
+
+### Phase 2 — Real probability engine, MLB first  `[QUEUED — after 0+1 merge]`
+
+Files: `analysis/mlb_alpha.py` (NEW), `analysis/blend.py` (NEW), `analysis/decision.py` (NEW),
+`agents/veto.py` (NEW), `agents/explainer.py` (NEW), `config.py`, `run_daily.py`,
+`agents/orchestrator.py`, `tests/test_mlb_alpha.py`, `tests/test_blend.py`,
+`tests/test_decision.py`, `tests/test_planted_edge_e2e.py` (NEW — THE regression test).
+
+- [ ] T2.1 `analysis/mlb_alpha.py`: `team_strength_log5(home_w_pct, away_w_pct, hfa=0.54)`; `pitcher_delta(home_fip, away_fip, k=0.035, clamp=0.06)` (per-run-of-FIP heuristic, documented as v1 pending Phase-4 fit); `mlb_alpha_prob(inputs) -> float | None` combining in logit space; returns **None** (abstain) when either starter unknown/<20 IP. Data fetch helpers pull standings W% via statsapi with per-run cache.
+- [ ] T2.2 `analysis/blend.py`: `logit_blend(p_market, p_model, w)`; `p_model=None → p_market`. `config.BLEND_WEIGHTS = {"mlb": 0.25}` (all other sports 0.0 until their alpha exists → pure anchor → no picks, by design, until Phase 4/5 models land).
+- [ ] T2.3 `analysis/decision.py`: `evaluate_game(game_odds, p_final) -> list[Candidate]` — EV per side at best executable price; gate `DECISION_MIN_EV = 0.03` (new config constant; legacy `MIN_EV_THRESHOLD` retired from the live path) AND quarter-Kelly ≥ `MIN_UNIT_PCT`; emits orchestrator-schema dicts (`sport,event,bet_type,selection,american_odds,model_win_prob,ev,sportsbook,reasoning` where reasoning = structured facts: anchor %, alpha %, blend %, FIP gap, EV, book).
+- [ ] T2.4 `run_daily.py` MLB path: GameOdds → alpha inputs (pitcher stats from payload) → blend → `evaluate_game` for EVERY coherent market → candidates. **Haiku number-generation removed for MLB.** Other sports keep legacy path temporarily but their candidates route through the same $0-drop/band/caps funnel.
+- [ ] T2.5 `agents/veto.py`: one Haiku call per sport over ESPN headlines + today's events → strict JSON `[{event, flag, action: "veto"|"note", reason}]`; parse errors ⇒ no vetoes (fail open, log to report). Applied post-gate, pre-selection; counted in RunReport.
+- [ ] T2.6 `agents/explainer.py`: one call (SUBAGENT_MODEL) rendering final picks into human reasoning strings; deterministic template fallback on any failure.
+- [ ] T2.7 Orchestrator: deterministic path becomes the default (drawdown halt → $0 drop → band → caps). Opus prompt path only when `ORCHESTRATOR_LLM=1`.
+- [ ] T2.8 `tests/test_planted_edge_e2e.py`: synthetic 2-book coherent odds where books price home at 50% but alpha inputs imply 58% ⇒ with w=0.25 blend ≈ 52% ⇒ EV at −102 ≈ +3.0% ⇒ **exactly one pick emerges end-to-end** (no network, no LLM). Plus: neutral-alpha scenario ⇒ zero picks (proves no-edge honesty). This is the test that would have caught the original circularity.
+- [ ] T2.9 Full suite green; live `--dry-run` sanity check on a real MLB slate (post All-Star break ≈ Jul 17).
+
+**Acceptance:** on a real slate the digest shows per-game anchor/alpha/blend/EV and either
+justified picks or "closest miss +X%"; planted-edge e2e test locks the property forever.
+
+### Phase 3 — Run it and close the loop  `[QUEUED]`
+
+- [ ] T3.1 launchd: `scripts/launchd/com.amilli.picks-morning.plist` (10:00 ET daily → `run_daily.py`), `com.amilli.digest-noon.plist` (12:00 ET safety-net/digest), weekend F1/UFC variants per status.md §7 table; `scripts/install_launchd.sh` (idempotent bootstrap/print-status); logs to `data/logs/`.
+- [ ] T3.2 Local auto-grade port (from retired TS): ESPN finals → grade `bets` → `bankroll_snapshots`; nightly launchd job.
+- [ ] T3.3 `odds_snapshots` (SQLite + Supabase migration) captured at pick time + T-close; `clv_points` on grade; weekly Telegram summary (ROI, avg CLV last 30, calibration bins).
+- [ ] T3.4 Credit guard: skip odds fetch + alert when remaining credits < 50.
+- [ ] T3.5 Heartbeat: digest doubles as heartbeat; missing digest = incident.
+
+### Phase 4 — Prove it  `[QUEUED]`
+
+- [ ] T4.1 Walk-forward harness `scripts/backtest_mlb.py`: statsapi historical seasons 2023–2025, chronological folds, embargo, log-loss/Brier vs anchor-only baseline.
+- [ ] T4.2 Fit `k` (pitcher delta), HFA, and `w` on walk-forward folds; promotion rule: raise `w` only if blend beats anchor on held-out log loss.
+- [ ] T4.3 Isotonic calibration layer once ≥ few hundred backtest samples; activate `analysis/calibration.py` properly.
+- [ ] T4.4 NBA alpha (net-rating + rest/B2B + availability) before October tip-off, same template.
+
+### Phase 5 — Extend  `[LATER]`
+LightGBM challenger vs structural champion · Optic Odds key → UFC/tennis/props · Dixon-Coles soccer · totals models (Poisson sim) · dashboard rebuild (Sub-project C) · optional containerization.
+
+---
+
+## 5. Subagent execution protocol (this session and future ones)
+
+- Partition by file — agents NEVER edit files outside their manifest. Overlaps route through the main agent.
+- TDD (repo rule): tests first, red → green. Run scoped tests: `"/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv/bin/python" -m pytest tests/<file> -q` from the worktree root. Main agent runs the full suite before each commit.
+- Agents do NOT commit. Main agent reviews diffs, integrates, commits per task (`feat:`/`fix:`/`docs:`, no attribution trailers).
+- Wave 1 (parallel, running now): **A** = Phase 0 (run_report/sender/orchestrator/run_daily/tests) · **B** = T1.1–T1.3 + odds tests (odds.py/edge.py) · **C** = T1.4–T1.6 (mlb.py/sport_keys.py + tests). Wave 2 after merge: Phase 2 (D: alpha+blend+decision; E: veto+explainer+rewire), then Phase 3.
+
+## 6. Risk register
+
+| Risk | Mitigation |
+|------|------------|
+| MLB moneylines efficient → few/small edges | Expected. KPI = CLV + calibration, not ROI (D5). Volume rises with Phase 4/5 sports & markets. |
+| All-Star break (~Jul 13–16) = no slate to smoke-test | Use for Phase 2/3 build; live dry-run validation ≈ Jul 17. |
+| statsapi unofficial, schema drift | Data gates: missing inputs ⇒ alpha abstains ⇒ anchor-only ⇒ no pick. Never guess. |
+| Odds API 500 credits/mo | ~7 calls/day now; T3.4 guard at 50. |
+| LLM JSON brittleness | LLMs out of math path (D3); veto/explainer fail open with template fallback. |
+| v1 constants (k=0.035, HFA=0.54, w=0.25) are heuristics | Documented as provisional; Phase 4 fits them on walk-forward data before any weight increase. |
+
+## 7. Session log
+
+- **2026-07-12** — Diagnosis completed (4-layer failure; see §1). Both research reports read in full. Plan approved. D1–D6 locked. Wave-1 subagents dispatched (A: Phase 0, B: odds/devig, C: statsapi/sport-keys).
