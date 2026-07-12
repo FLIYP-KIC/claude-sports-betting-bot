@@ -100,24 +100,24 @@ avg CLV of last 30 picks > 0; calibration bins monotone-ish; Odds API credits re
 Files: `pipeline/run_report.py` (NEW), `notifications/sender.py`, `agents/orchestrator.py`,
 `run_daily.py`, `tests/test_run_report.py` (NEW), `tests/test_orchestrator_funnel.py` (NEW).
 
-- [ ] T0.1 `RunReport`/`SportReport` dataclasses: per-sport counters `games_found, odds_matched, candidates, dropped_zero_stake, dropped_odds_band, final_picks, best_rejected_ev, notes[]`; `to_text()` renders a compact Telegram/stdout digest that always states WHY zero (e.g. "12 games, 0 ≥ EV gate, best rejected +1.9%").
+- [x] T0.1 `RunReport`/`SportReport` dataclasses: per-sport counters `games_found, odds_matched, candidates, dropped_zero_stake, dropped_odds_band, final_picks, best_rejected_ev, notes[]`; `to_text()` renders a compact Telegram/stdout digest that always states WHY zero (e.g. "12 games, 0 ≥ EV gate, best rejected +1.9%").
 - [ ] T0.2 `format_pipeline_digest(report)` in `sender.py`; `run_daily.main()` builds the report through all stages and ALWAYS emits it — Telegram in live/cloud mode, stdout in dry-run or when token missing. A run that ends with "No sport data available" still emits.
 - [ ] T0.3 Orchestrator: drop candidates where `size_bet(...) == 0.0` **before** they reach selection; count into report. Fix hardcoded `0.10` → `MAX_DAILY_EXPOSURE_PCT` at `orchestrator.py:97` and `run_daily.py:350`.
-- [ ] T0.4 Funnel integration test (no network, no LLM — `ANTHROPIC_API_KEY=""` deterministic path): candidate with p=0.58 @ −110 passes and is sized; candidate with p=0.53 @ −110 is dropped as $0 stake; candidate @ +450 dropped by odds band; caps respected. Assert report counters.
+- [x] T0.4 Funnel integration test (no network, no LLM — `ANTHROPIC_API_KEY=""` deterministic path): candidate with p=0.58 @ −110 passes and is sized; candidate with p=0.53 @ −110 is dropped as $0 stake; candidate @ +450 dropped by odds band; caps respected. Assert report counters.
 - [ ] T0.5 Full suite green (`pytest tests/ -q` from worktree with main `.venv`).
 
 **Acceptance:** running `python run_daily.py --dry-run` prints a per-sport digest with stage
 counts even when zero picks; $0-stake picks never reach selection; suite green.
 
-### Phase 1 — Trust the data  `[IN FLIGHT — Agents B & C]`
+### Phase 1 — Trust the data  `[T1.1–T1.3 DONE (Agent B) · T1.4–T1.6 IN FLIGHT (Agent C)]`
 
 Files: `pipeline/odds.py` (REWRITE, keep back-compat facade), `analysis/edge.py` (add devig),
 `pipeline/mlb.py` (statsapi), `pipeline/sport_keys.py` (NEW), `tests/test_odds_ingest.py` (NEW),
 `tests/test_devig.py` (NEW), `tests/test_pitcher_stats.py` (NEW), `tests/test_sport_keys.py` (NEW).
 
-- [ ] T1.1 `analysis/edge.py`: add `novig_power(imp_a, imp_b)` (solve Σ πᵢ^(1/k) = 1, bisection, fall back to multiplicative on non-convergence) and `consensus_probs(book_probs: list[tuple]) -> tuple` (median). Keep existing functions untouched (tests depend).
-- [ ] T1.2 `pipeline/odds.py` rewrite: `BookQuote{book, home_odds, away_odds}`, `TotalsQuote{book, point, over_odds, under_odds}`, `GameOdds{...,h2h:[BookQuote], totals:[TotalsQuote]}` with derived `consensus_home_prob/consensus_away_prob` (median of per-book power-devig), `best_home (book,odds)`, `best_away`. **Coherence rule: a BookQuote exists only if BOTH sides come from the SAME bookmaker.** Gates: drop quote if |odds|>1000 or a side missing; drop game if <2 valid books or commence_time ≤ now (UTC).
-- [ ] T1.3 Back-compat facade on `GameOdds`: properties `best_home_odds, best_away_odds, best_total, best_over_odds, best_under_odds, sportsbook` so `run_daily.py` payload builders work UNCHANGED this phase (rewired in Phase 2). `OddsClient.get_odds()` signature unchanged.
+- [x] T1.1 `analysis/edge.py`: add `novig_power(imp_a, imp_b)` (solve Σ πᵢ^(1/k) = 1, bisection, fall back to multiplicative on non-convergence) and `consensus_probs(book_probs: list[tuple]) -> tuple` (median). Keep existing functions untouched (tests depend).
+- [x] T1.2 `pipeline/odds.py` rewrite: `BookQuote{book, home_odds, away_odds}`, `TotalsQuote{book, point, over_odds, under_odds}`, `GameOdds{...,h2h:[BookQuote], totals:[TotalsQuote]}` with derived `consensus_home_prob/consensus_away_prob` (median of per-book power-devig), `best_home (book,odds)`, `best_away`. **Coherence rule: a BookQuote exists only if BOTH sides come from the SAME bookmaker.** Gates: drop quote if |odds|>1000 or a side missing; drop game if <2 valid books or commence_time ≤ now (UTC).
+- [x] T1.3 Back-compat facade on `GameOdds`: properties `best_home_odds, best_away_odds, best_total, best_over_odds, best_under_odds, sportsbook` so `run_daily.py` payload builders work UNCHANGED this phase (rewired in Phase 2). `OddsClient.get_odds()` signature unchanged.
 - [ ] T1.4 `pipeline/mlb.py::get_pitcher_stats` → MLB-StatsAPI (`statsapi`, already installed): `lookup_player` → `player_stat_data(group="pitching", type="season")` → `{era, whip, k_per_9, bb_per_9, hr_per_9, innings, fip}` with FIP = (13·HR + 3·BB − 2·K)/IP + 3.15. Per-run memo cache. `{}` on any failure (never raise). Remove pybaseball path.
 - [ ] T1.5 `pipeline/sport_keys.py` (NEW): `get_active_tennis_keys()` querying `/v4/sports` (free endpoint) for active tennis tournament keys; `resolve_sport_keys()` merging static `SPORT_KEYS` with dynamic tennis. (Wired into `run_daily` in Phase 2 — do NOT edit run_daily here.)
 - [ ] T1.6 Tests: devig math known-values; frankenline scenario (stale −10000 book) excluded from consensus; totals coherence; started-game exclusion; pitcher stats with mocked statsapi (hit + miss + exception); tennis key parsing with mocked response.
@@ -186,3 +186,13 @@ LightGBM challenger vs structural champion · Optic Odds key → UFC/tennis/prop
 ## 7. Session log
 
 - **2026-07-12** — Diagnosis completed (4-layer failure; see §1). Both research reports read in full. Plan approved. D1–D6 locked. Wave-1 subagents dispatched (A: Phase 0, B: odds/devig, C: statsapi/sport-keys).
+
+- **2026-07-12 (later)** — Wave-1 agents were killed mid-flight by an API monthly spend limit;
+  A and B's work survived on disk and was reviewed, one funnel-test expectation corrected
+  (exposure cap binds before day cap at 3%-cap stakes), suite 143/143 green. Committed:
+  RunReport instrumentation (T0.1/T0.4 + orchestrator half of T0.3) and coherent odds
+  ingestion (T1.1–T1.3). Branch pushed; origin/main fast-forward-synced (was 21 behind);
+  **PR #1 opened: https://github.com/FLIYP-KIC/claude-sports-betting-bot/pull/1** (living PR
+  for the rebuild). Agent A resumed for run_daily wiring (T0.2 + run_daily half of T0.3 +
+  T0.5); Agent C resumed for T1.4–T1.6 (it had written nothing pre-crash). Phase 2 wave
+  dispatches after those land.
