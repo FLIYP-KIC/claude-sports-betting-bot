@@ -298,6 +298,8 @@ def test_bankroll_context_exposure_uses_config_constant(monkeypatch):
     monkeypatch.setattr(orchestrator_module, "ANTHROPIC_API_KEY", "dummy-key-for-test")
     monkeypatch.setattr(orchestrator_module, "_get_client", lambda: FakeClient())
     monkeypatch.setattr(orchestrator_module, "traced_generation", fake_traced_generation)
+    # Phase 2 (T2.7): the LLM branch this test inspects is now opt-in.
+    monkeypatch.setenv("ORCHESTRATOR_LLM", "1")
 
     candidates = {"mlb": [candidate("mlb", 0.58, -110, ev=0.05)]}
     orchestrate_daily_picks(candidates, current_bankroll=500.0)

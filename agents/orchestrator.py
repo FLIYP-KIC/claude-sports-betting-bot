@@ -1,5 +1,13 @@
+"""Daily pick orchestration — deterministic funnel with optional LLM selection.
+
+Phase 2 (T2.7, plan decision D3): the deterministic path (drawdown halt ->
+$0-stake drop -> odds band -> apply_caps) is the DEFAULT. The legacy Opus
+prompt path runs only when the env var ORCHESTRATOR_LLM == "1" (read at call
+time inside orchestrate_daily_picks), retained for A/B comparison.
+"""
 from __future__ import annotations
 import json
+import os
 from typing import TYPE_CHECKING
 import anthropic
 from config import (
@@ -104,30 +112,22 @@ def orchestrate_daily_picks(
     report: "RunReport | None" = None,
 ) -> list[dict]:
     """
-    Final pick selection. Applies bankroll rules, then asks Claude opus
-    to choose the best 1-4 bets from all sport candidates.
+    Final pick selection. Deterministic by default: drawdown halt, $0-stake
+    drop, odds-band filter, then apply_caps. When the ORCHESTRATOR_LLM env
+    var is "1" (read at call time, not import time), the legacy Claude-opus
+    selection prompt runs instead, with all of its original fallbacks.
 
     `report` is optional Phase 0 instrumentation (see pipeline/run_report.py):
     when provided, per-sport dropped_zero_stake, dropped_odds_band,
     final_picks, and best_rejected_ev counters are recorded as candidates
     move through the funnel. Omitting it preserves prior behavior exactly.
     """
+    llm_selection = os.getenv("ORCHESTRATOR_LLM", "") == "1"
     state = BankrollState(current=current_bankroll, starting=STARTING_BANKROLL)
 
     if is_drawdown_halted(state):
         print(f"[HALT] Drawdown {state.drawdown:.1%} exceeds stop-loss threshold. No picks today.")
         return []
-
-    perf = get_performance_summary()
-    bankroll_context = {
-        "current_bankroll": round(current_bankroll, 2),
-        "starting_bankroll": STARTING_BANKROLL,
-        "drawdown_pct": round(state.drawdown * 100, 1),
-        "total_bets_graded": perf.get("total_bets", 0),
-        "roi_pct": round(perf.get("roi_pct", 0), 1),
-        "win_rate_pct": round(perf.get("win_rate", 0), 1),
-        "max_daily_exposure_dollars": round(current_bankroll * MAX_DAILY_EXPOSURE_PCT, 2),
-    }
 
     flat_picks = []
     for sport, picks in all_candidate_picks.items():
@@ -178,9 +178,26 @@ def orchestrate_daily_picks(
                 report.sport(sport).final_picks += 1
         return result
 
+    if not llm_selection:
+        # Phase 2 default (T2.7/D3): selection is pure math — no model call.
+        print("[INFO] Deterministic selection (ORCHESTRATOR_LLM off)")
+        return _finalize(apply_caps(flat_picks, current_bankroll))
+
+    # ── Legacy LLM selection path (ORCHESTRATOR_LLM=1 only) ─────────────────
     if not ANTHROPIC_API_KEY:
         print("[WARN] ANTHROPIC_API_KEY not set — returning top candidates by EV")
         return _finalize(apply_caps(flat_picks, current_bankroll))
+
+    perf = get_performance_summary()
+    bankroll_context = {
+        "current_bankroll": round(current_bankroll, 2),
+        "starting_bankroll": STARTING_BANKROLL,
+        "drawdown_pct": round(state.drawdown * 100, 1),
+        "total_bets_graded": perf.get("total_bets", 0),
+        "roi_pct": round(perf.get("roi_pct", 0), 1),
+        "win_rate_pct": round(perf.get("win_rate", 0), 1),
+        "max_daily_exposure_dollars": round(current_bankroll * MAX_DAILY_EXPOSURE_PCT, 2),
+    }
 
     user_message = f"""Bankroll state:
 {json.dumps(bankroll_context, indent=2)}
