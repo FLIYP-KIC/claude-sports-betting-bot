@@ -11,8 +11,14 @@ import json
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
-from config import STARTING_BANKROLL, OPTIC_ODDS_API_KEY
+from config import (
+    STARTING_BANKROLL,
+    OPTIC_ODDS_API_KEY,
+    MAX_DAILY_EXPOSURE_PCT,
+    TELEGRAM_BOT_TOKEN,
+)
 from pipeline.odds import OddsClient
+from pipeline.run_report import RunReport
 from pipeline.optic_odds import OpticOddsClient
 from pipeline.espn import get_schedule, get_news_headlines
 from pipeline.nba import get_todays_games as nba_games
@@ -109,16 +115,49 @@ def filter_games_for_date(games: list, target_date: date | None = None) -> list:
     return [g for g in games if is_game_on_date(g, target_date)]
 
 
-def maybe_add_sport_data(data_by_sport: dict, sport: str, builder, target_date: date) -> None:
+def _record_payload_counts(report: RunReport, sport: str, payload: dict) -> None:
+    """Record games_found / odds_matched on the RunReport for a built payload.
+
+    A game counts as odds-matched when its enriched entry carries a non-null
+    home_ml (T0.2 heuristic — refined in later phases). Payloads that keep
+    odds in a separate top-level list (nfl, soccer fallback) count that list
+    instead, with a note explaining the different basis.
+    """
+    sr = report.sport(sport)
+    games = payload.get("games") or []
+    sr.games_found = len(games)
+    ml_games = [g for g in games if isinstance(g, dict) and "home_ml" in g]
+    if ml_games:
+        sr.odds_matched = sum(1 for g in ml_games if g.get("home_ml") is not None)
+    elif "odds" in payload:
+        sr.odds_matched = len(payload.get("odds") or [])
+        sr.note("odds counted from separate odds list (no per-game moneyline match)")
+    if sr.games_found == 0:
+        sr.note("no games today")
+
+
+def maybe_add_sport_data(
+    data_by_sport: dict,
+    sport: str,
+    builder,
+    target_date: date,
+    report: RunReport | None = None,
+) -> None:
     if not is_sport_in_season(sport, target_date):
         print(f"  [{sport.upper()}] skipped: off-season")
+        if report is not None:
+            report.sport(sport).note("skipped: off-season")
         return
     try:
         payload = builder()
+        if report is not None:
+            _record_payload_counts(report, sport, payload)
         if payload.get("games"):
             data_by_sport[sport] = payload
     except Exception as e:
         print(f"  [{sport.upper()}] skipped: {e}")
+        if report is not None:
+            report.sport(sport).note(f"skipped: {e}")
 
 
 # ── Data payload builders ────────────────────────────────────────────────────
@@ -281,6 +320,27 @@ def save_picks(picks: list[dict], bankroll: float) -> None:
             print(f"  [WARN] Skipped malformed pick: {e}")
 
 
+# ── Pipeline digest ──────────────────────────────────────────────────────────
+
+def _emit_digest(report: RunReport) -> None:
+    """ALWAYS emit the pipeline digest at the end of a run (T0.2).
+
+    Dry-run — or a missing Telegram token — prints to stdout; live/cloud mode
+    sends via Telegram with a stdout fallback so the digest is never lost.
+    """
+    from notifications.sender import format_pipeline_digest, send_message
+
+    digest = format_pipeline_digest(report)
+    if DRY_RUN or not TELEGRAM_BOT_TOKEN:
+        print(f"\n{digest}\n")
+        return
+    try:
+        send_message(digest)
+    except Exception as e:
+        print(f"  [WARN] Telegram digest failed: {e}")
+        print(f"\n{digest}\n")
+
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
@@ -296,43 +356,60 @@ def main():
     print(f"  Odds API : {credits_str}")
     print(f"  Mode     : {'DRY RUN' if DRY_RUN else 'LIVE'}\n")
 
+    run_date = today_et()
+    report = RunReport(
+        run_date=run_date,
+        mode="dry-run" if DRY_RUN else ("cloud" if CLOUD_MODE else "live"),
+        bankroll=current_bankroll,
+        credits_remaining=credits,
+    )
+
     print("[1/3] Fetching sport data...")
     data_by_sport = {}
-    run_date = today_et()
 
-    maybe_add_sport_data(data_by_sport, "nba", build_nba_payload, run_date)
-    maybe_add_sport_data(data_by_sport, "mlb", build_mlb_payload, run_date)
-    maybe_add_sport_data(data_by_sport, "nfl", build_nfl_payload, run_date)
-    maybe_add_sport_data(data_by_sport, "soccer", build_soccer_payload, run_date)
+    maybe_add_sport_data(data_by_sport, "nba", build_nba_payload, run_date, report)
+    maybe_add_sport_data(data_by_sport, "mlb", build_mlb_payload, run_date, report)
+    maybe_add_sport_data(data_by_sport, "nfl", build_nfl_payload, run_date, report)
+    maybe_add_sport_data(data_by_sport, "soccer", build_soccer_payload, run_date, report)
 
     if optic_client:
-        maybe_add_sport_data(data_by_sport, "ufc", build_ufc_payload, run_date)
-        maybe_add_sport_data(data_by_sport, "tennis", build_tennis_payload, run_date)
+        maybe_add_sport_data(data_by_sport, "ufc", build_ufc_payload, run_date, report)
+        maybe_add_sport_data(data_by_sport, "tennis", build_tennis_payload, run_date, report)
+    else:
+        report.sport("ufc").note("skipped: OPTIC_ODDS_API_KEY not set")
+        report.sport("tennis").note("skipped: OPTIC_ODDS_API_KEY not set")
 
     # F1 — active on race weekends only (FastF1 detects this automatically)
     try:
         f1 = build_f1_payload()
         if f1.get("event"):          # F1 payload keyed by event, not games
             data_by_sport["f1"] = f1
+            report.sport("f1").note(f"race weekend: {f1.get('event')} (event payload, no games list)")
     except Exception as e:
         print(f"  [F1] skipped: {e}")
+        report.sport("f1").note(f"skipped: {e}")
 
     if not data_by_sport:
         print("\n[INFO] No sport data available today. Exiting.")
+        _emit_digest(report)
         return
 
     print(f"\n[2/3] Running Claude sub-agents ({len(data_by_sport)} sports)...")
     candidates = run_all_sport_agents(data_by_sport)
     total = sum(len(v) for v in candidates.values())
     print(f"  Total candidates: {total}")
+    for sport, picks in candidates.items():
+        report.sport(sport).candidates = len(picks)
 
     print("\n[3/3] Orchestrating final picks...")
-    final_picks = orchestrate_daily_picks(candidates, current_bankroll)
+    final_picks = orchestrate_daily_picks(candidates, current_bankroll, report=report)
+    report.final_picks_total = len(final_picks)
 
     print(f"\n{'='*55}")
     if not final_picks:
         print("  NO QUALIFYING PICKS TODAY")
         print(f"{'='*55}\n")
+        _emit_digest(report)
         return
 
     print(f"  TODAY'S PICKS ({len(final_picks)} bet{'s' if len(final_picks) > 1 else ''})")
@@ -347,7 +424,7 @@ def main():
         print(f"     Wager  : ${dollars:.2f}  |  Book: {pick.get('sportsbook','?')}")
         print(f"     Reason : {pick.get('reasoning', pick.get('notes',''))}")
 
-    print(f"\n  Total exposure today: ${total_exposure:.2f} / ${current_bankroll * 0.10:.2f} max")
+    print(f"\n  Total exposure today: ${total_exposure:.2f} / ${current_bankroll * MAX_DAILY_EXPOSURE_PCT:.2f} max")
     print(f"{'='*55}\n")
 
     if not DRY_RUN:
@@ -382,6 +459,8 @@ def main():
                 print(f"  [WARN] Google Sheets sync failed: {e}\n")
     else:
         print("  [DRY RUN] Picks not saved.\n")
+
+    _emit_digest(report)
 
 
 if __name__ == "__main__":

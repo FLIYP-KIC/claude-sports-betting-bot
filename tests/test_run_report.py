@@ -246,3 +246,123 @@ def test_format_pipeline_digest_matches_to_text_body():
     body = report.to_text()
 
     assert body in digest
+
+
+# ── run_daily digest-emission wiring (T0.2) — tests the helper, not main() ──
+
+def _wired_report() -> RunReport:
+    report = RunReport(run_date=date(2026, 7, 12), mode="dry-run", bankroll=500.0)
+    report.sport("mlb").games_found = 3
+    return report
+
+
+def test_emit_digest_dry_run_prints_to_stdout(monkeypatch, capsys):
+    import run_daily
+
+    monkeypatch.setattr(run_daily, "DRY_RUN", True)
+
+    run_daily._emit_digest(_wired_report())
+
+    out = capsys.readouterr().out
+    assert "Pipeline Digest" in out
+    assert "2026-07-12" in out
+
+
+def test_emit_digest_live_sends_via_telegram(monkeypatch):
+    import run_daily
+    import notifications.sender as sender
+
+    sent: list[str] = []
+    monkeypatch.setattr(run_daily, "DRY_RUN", False)
+    monkeypatch.setattr(run_daily, "TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setattr(sender, "send_message", lambda text: sent.append(text))
+
+    run_daily._emit_digest(_wired_report())
+
+    assert len(sent) == 1
+    assert "Pipeline Digest" in sent[0]
+    assert "MLB:" in sent[0]
+
+
+def test_emit_digest_live_send_failure_falls_back_to_print(monkeypatch, capsys):
+    import run_daily
+    import notifications.sender as sender
+
+    def boom(text: str) -> None:
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(run_daily, "DRY_RUN", False)
+    monkeypatch.setattr(run_daily, "TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setattr(sender, "send_message", boom)
+
+    run_daily._emit_digest(_wired_report())  # must not raise
+
+    out = capsys.readouterr().out
+    assert "Pipeline Digest" in out  # digest still emitted via stdout fallback
+
+
+def test_emit_digest_live_without_token_prints_instead_of_sending(monkeypatch, capsys):
+    import run_daily
+    import notifications.sender as sender
+
+    sent: list[str] = []
+    monkeypatch.setattr(run_daily, "DRY_RUN", False)
+    monkeypatch.setattr(run_daily, "TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setattr(sender, "send_message", lambda text: sent.append(text))
+
+    run_daily._emit_digest(_wired_report())
+
+    out = capsys.readouterr().out
+    assert sent == []                     # nothing attempted over Telegram
+    assert "Pipeline Digest" in out       # ALWAYS-emit rule: digest hits stdout
+
+
+# ── run_daily payload-count recording (T0.2) — tests the helper, not main() ─
+
+def test_record_payload_counts_home_ml_style_payload():
+    import run_daily
+
+    report = RunReport(run_date=date(2026, 7, 12), mode="dry-run")
+    payload = {
+        "games": [
+            {"event": "A vs B", "home_ml": -120},
+            {"event": "C vs D", "home_ml": None},   # game found, no odds match
+            {"event": "E vs F", "home_ml": 105},
+        ]
+    }
+
+    run_daily._record_payload_counts(report, "mlb", payload)
+
+    assert report.sport("mlb").games_found == 3
+    assert report.sport("mlb").odds_matched == 2
+
+
+def test_record_payload_counts_separate_odds_list_payload():
+    import run_daily
+
+    # nfl/soccer-fallback shape: schedule dicts without home_ml + top-level odds list
+    report = RunReport(run_date=date(2026, 7, 12), mode="dry-run")
+    payload = {
+        "games": [{"name": "X at Y"}, {"name": "Z at W"}],
+        "odds": [{"home_team": "Y", "away_team": "X"}],
+    }
+
+    run_daily._record_payload_counts(report, "nfl", payload)
+
+    sr = report.sport("nfl")
+    assert sr.games_found == 2
+    assert sr.odds_matched == 1
+    assert any("odds" in n for n in sr.notes)
+
+
+def test_record_payload_counts_empty_payload_notes_no_games():
+    import run_daily
+
+    report = RunReport(run_date=date(2026, 7, 12), mode="dry-run")
+
+    run_daily._record_payload_counts(report, "ufc", {})
+
+    sr = report.sport("ufc")
+    assert sr.games_found == 0
+    assert sr.odds_matched == 0
+    assert any("no games" in n for n in sr.notes)
