@@ -283,6 +283,11 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
         if anchor is None:
             continue
         matched += 1
+        _SNAPSHOT_CTX[key] = {
+            "home_team": o.home_team,
+            "anchor_home": anchor,
+            "commence_time": o.commence_time,
+        }
         alpha = mlb_alpha_prob(
             lookup_team_record(records, g.home_team),
             lookup_team_record(records, g.away_team),
@@ -398,6 +403,50 @@ def save_picks(picks: list[dict], bankroll: float) -> None:
             insert_bet(bet)
         except (KeyError, ValueError) as e:
             print(f"  [WARN] Skipped malformed pick: {e}")
+
+
+# ── Odds snapshots (Phase 3 wiring — CLV 'pick' leg) ─────────────────────────
+
+# Per-run context captured by build_mlb_candidates so pick-time snapshots can
+# record the market consensus + commence time without altering candidate dicts
+# (decision.py schema stays orchestrator-exact).
+_SNAPSHOT_CTX: dict[str, dict] = {}
+
+
+def _write_pick_snapshots(final_picks: list[dict]) -> int:
+    """Persist a phase='pick' odds snapshot for each final pick (local DB).
+
+    Feeds tracker.database.update_bet_clv_from_snapshots at grade time
+    (scripts/auto_grade.py); the 'close' leg is scripts/capture_closing.py.
+    Best-effort: any failure is printed, never raised. Returns rows written.
+    """
+    from tracker.database import insert_odds_snapshot
+    from tracker.models import OddsSnapshot
+
+    written = 0
+    for p in final_picks:
+        try:
+            ctx = _SNAPSHOT_CTX.get(str(p.get("event", "")))
+            consensus = None
+            if ctx is not None:
+                is_home = str(p.get("selection", "")).startswith(ctx["home_team"])
+                consensus = ctx["anchor_home"] if is_home else 1.0 - ctx["anchor_home"]
+            insert_odds_snapshot(OddsSnapshot(
+                sport=str(p.get("sport", "")),
+                event=str(p.get("event", "")),
+                market=str(p.get("bet_type", "moneyline")),
+                selection=str(p.get("selection", "")),
+                sportsbook=str(p.get("sportsbook", "unknown")),
+                american_odds=int(p.get("american_odds", 0)),
+                consensus_prob=consensus,
+                commence_time=str(ctx["commence_time"]) if ctx else "",
+                fetched_at=datetime.now(timezone.utc).isoformat(),
+                phase="pick",
+            ))
+            written += 1
+        except Exception as e:
+            print(f"  [WARN] pick snapshot failed for {p.get('event')}: {e}")
+    return written
 
 
 # ── Pipeline digest ──────────────────────────────────────────────────────────
@@ -551,6 +600,9 @@ def main():
         if not CLOUD_MODE:
             save_picks(final_picks, current_bankroll)
             print(f"  ✓ {len(final_picks)} picks saved to tracker database.")
+            snaps = _write_pick_snapshots(final_picks)
+            if snaps:
+                print(f"  ✓ {snaps} pick-time odds snapshots stored (CLV leg 1).")
             try:
                 excel_path = export_to_excel()
                 print(f"  ✓ Excel tracker updated: {excel_path}")

@@ -250,3 +250,5 @@ Execute from the MAIN checkout (not a worktree):
 
 Remaining before this runbook fires: (a) wire 'pick'/'close' odds-snapshot writes into
 run_daily + a pre-start capture (finishes Phase 3, stays on PR #2); (b) T2.9 live dry-run.
+
+- **2026-07-13** — Phase 3 FULLY complete: pick/close snapshot writes wired (run_daily pick leg; scripts/capture_closing.py close leg w/ ET-date cutoff fix for the MST-evening edge; com.amilli.close-capture plist 18:45 ET). CLV loop closed e2e (test proves pick->close->clv>0). Suite 459/459. Phase 4 opens next on stacked branch claude/phase-4-prove-it (PR #3): T4.1 walk-forward harness, T4.2 constant fits, T4.3 isotonic calibration, T4.4 NBA alpha.
