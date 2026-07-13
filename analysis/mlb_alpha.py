@@ -1,0 +1,230 @@
+"""MLB v1 alpha model — the independent probability source for the blend.
+
+Phase 2 of the Anchor + Alpha + Gate rebuild (T2.1, see
+docs/superpowers/plans/2026-07-12-anchor-alpha-gate-rebuild.md §3): log5 team
+strength from statsapi standings (shrunk toward .500 for small samples), a
+logit-space home-field shift, and a clamped starter-FIP adjustment.
+
+Abstention contract: ``mlb_alpha_prob`` returns ``None`` — never a guess —
+when team records or usable starter data are missing. Downstream,
+``analysis.blend.logit_blend`` treats ``None`` as w=0 for that game: pure
+market anchor, no divergence, no pick. "Never guess" is the data-integrity
+property this module must preserve (risk register: statsapi schema drift).
+
+ALL CONSTANTS ARE PROVISIONAL v1 HEURISTICS pending the Phase-4 walk-forward
+fitting harness (plan §4, T4.1/T4.2). Do not hand-tune them; promotion
+requires held-out log-loss evidence against the anchor-only baseline.
+
+Design note (documented v1 choice): the pitcher FIP-gap delta is ADDITIVE in
+probability space on top of the HFA-shifted log5 strength; the market/model
+blend is the logit-space step and lives in analysis/blend.py. Phase 4 may
+move the pitcher term into logit space if the backtest prefers it.
+"""
+from __future__ import annotations
+
+import statsapi
+
+from analysis.blend import logit, sigmoid
+
+# ── v1 heuristic constants (provisional — see module docstring) ──────────────
+
+HFA_HOME_PROB = 0.54            # baseline home-field advantage as a win prob
+SHRINK_PRIOR_GAMES = 20         # pseudo-games of .500 ball mixed into W%
+PITCHER_K_PER_FIP_RUN = 0.035   # win-prob shift per run of starter FIP gap
+PITCHER_DELTA_CLAMP = 0.06      # max |shift| the starter matchup may apply
+MIN_STARTER_INNINGS = 20.0      # below this IP, season FIP is noise -> abstain
+
+# log5 inputs and the final alpha are clamped so no single stat can push the
+# model into delusional certainty territory.
+_LOG5_INPUT_LO = 0.05
+_LOG5_INPUT_HI = 0.95
+_ALPHA_LO = 0.02
+_ALPHA_HI = 0.98
+
+
+# ── Pure math ─────────────────────────────────────────────────────────────────
+
+def shrink_w_pct(w_pct: float, games_played: int) -> float:
+    """Shrink a raw winning percentage toward .500 for small samples.
+
+    Bayesian-style regression: mixes ``SHRINK_PRIOR_GAMES`` pseudo-games of
+    .500 ball into the observed record, so a 6-1 April start doesn't read as
+    an .857 team. Converges to the raw w_pct as games_played grows.
+    """
+    return (w_pct * games_played + 0.5 * SHRINK_PRIOR_GAMES) / (
+        games_played + SHRINK_PRIOR_GAMES
+    )
+
+
+def team_strength_log5(home_w_pct: float, away_w_pct: float) -> float:
+    """Bill James log5 head-to-head win probability for the home side.
+
+    Inputs are expected to be pre-shrunk (see shrink_w_pct) and are clamped
+    into [0.05, 0.95] here so degenerate records cannot produce a 0/1.
+    """
+    h = max(_LOG5_INPUT_LO, min(_LOG5_INPUT_HI, home_w_pct))
+    a = max(_LOG5_INPUT_LO, min(_LOG5_INPUT_HI, away_w_pct))
+    numerator = h * (1.0 - a)
+    return numerator / (numerator + a * (1.0 - h))
+
+
+def apply_hfa(p: float, hfa: float = HFA_HOME_PROB) -> float:
+    """Shift a neutral-site win probability by home-field advantage.
+
+    Works in logit space: ``sigmoid(logit(p) + logit(hfa))``, so hfa=0.5 is
+    the exact identity and the shift is odds-proportional rather than a flat
+    percentage-point bump that could push extreme p out of [0, 1].
+    """
+    return sigmoid(logit(p) + logit(hfa))
+
+
+def pitcher_delta(home_fip: float, away_fip: float) -> float:
+    """Win-probability shift from the starting-pitcher matchup.
+
+    Lower FIP is better, so ``away_fip > home_fip`` (home has the better
+    starter) yields a POSITIVE delta that helps the home side. Clamped to
+    ±PITCHER_DELTA_CLAMP so one outlier FIP gap can't dominate the model.
+    """
+    delta = PITCHER_K_PER_FIP_RUN * (away_fip - home_fip)
+    return max(-PITCHER_DELTA_CLAMP, min(PITCHER_DELTA_CLAMP, delta))
+
+
+def _pitcher_usable(pitcher: dict | None) -> bool:
+    """True when a pitcher dict carries a trustworthy season FIP.
+
+    Requires a non-None ``fip`` and at least MIN_STARTER_INNINGS innings.
+    Missing keys, empty dicts, and unparseable innings all read as unusable —
+    the caller abstains rather than guessing.
+    """
+    if not pitcher:
+        return False
+    if pitcher.get("fip") is None:  # covers both a missing key and fip=None
+        return False
+    try:
+        innings = float(pitcher.get("innings") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return innings >= MIN_STARTER_INNINGS
+
+
+def mlb_alpha_prob(
+    home_record: dict | None,
+    away_record: dict | None,
+    home_pitcher: dict | None,
+    away_pitcher: dict | None,
+) -> float | None:
+    """Home win probability from team records + starter FIPs, or None (abstain).
+
+    Args:
+        home_record / away_record: ``{"w_pct": float, "gp": int}`` (see
+            fetch_mlb_team_records). A missing/incomplete record => abstain.
+        home_pitcher / away_pitcher: pitcher stat dicts as returned by
+            pipeline.mlb.get_pitcher_stats — only ``fip`` and ``innings`` are
+            read here. Falsy dict, missing/None fip, or innings below
+            MIN_STARTER_INNINGS => abstain.
+
+    Returns:
+        Probability clamped to [0.02, 0.98], or None when abstaining.
+    """
+    if not home_record or not away_record:
+        return None
+    home_w, home_gp = home_record.get("w_pct"), home_record.get("gp")
+    away_w, away_gp = away_record.get("w_pct"), away_record.get("gp")
+    if home_w is None or home_gp is None or away_w is None or away_gp is None:
+        return None
+    if not _pitcher_usable(home_pitcher) or not _pitcher_usable(away_pitcher):
+        return None
+
+    home_strength = shrink_w_pct(float(home_w), int(home_gp))
+    away_strength = shrink_w_pct(float(away_w), int(away_gp))
+    p = apply_hfa(team_strength_log5(home_strength, away_strength))
+    p = p + pitcher_delta(float(home_pitcher["fip"]), float(away_pitcher["fip"]))
+    return max(_ALPHA_LO, min(_ALPHA_HI, p))
+
+
+# ── Standings fetch (statsapi) ───────────────────────────────────────────────
+
+# Per-process memo cache, same convention as pipeline.mlb's pitcher cache.
+# None = not fetched yet; a dict (possibly empty from a weird-but-non-raising
+# payload) = cached. Exceptions are NOT cached so a transient statsapi hiccup
+# can recover on the next call within the same run.
+_RECORDS_CACHE: dict[str, dict] | None = None
+
+
+def _clear_records_cache() -> None:
+    """Empty the standings memo cache (test hook)."""
+    global _RECORDS_CACHE
+    _RECORDS_CACHE = None
+
+
+def _parse_standings(data: object) -> dict[str, dict]:
+    """Map statsapi.standings_data() payload -> {full team name: record}.
+
+    Expected shape: ``{div_id: {"teams": [{"name", "w", "l", ...}]}}``.
+    Iterates defensively — malformed divisions/teams are skipped, never raised
+    on, so one odd entry can't blank the whole league.
+    """
+    records: dict[str, dict] = {}
+    if not isinstance(data, dict):
+        return records
+    for division in data.values():
+        if not isinstance(division, dict):
+            continue
+        for team in division.get("teams", []) or []:
+            if not isinstance(team, dict):
+                continue
+            name = team.get("name")
+            try:
+                wins = int(team.get("w"))
+                losses = int(team.get("l"))
+            except (TypeError, ValueError):
+                continue
+            games_played = wins + losses
+            if not name or games_played <= 0:
+                continue
+            records[name] = {"w_pct": wins / games_played, "gp": games_played}
+    return records
+
+
+def fetch_mlb_team_records() -> dict[str, dict]:
+    """Current-season records via statsapi standings, memo-cached per process.
+
+    Returns ``{full team name: {"w_pct": float, "gp": int}}`` — names match
+    The Odds API's full-name convention (e.g. "Detroit Tigers"). Returns
+    ``{}`` on ANY failure (never raises): missing records simply make the
+    alpha model abstain downstream.
+    """
+    global _RECORDS_CACHE
+    if _RECORDS_CACHE is not None:
+        return {name: dict(record) for name, record in _RECORDS_CACHE.items()}
+    try:
+        records = _parse_standings(statsapi.standings_data())
+    except Exception:
+        return {}
+    _RECORDS_CACHE = records
+    return {name: dict(record) for name, record in records.items()}
+
+
+def lookup_team_record(records: dict[str, dict], team_name: str) -> dict | None:
+    """Find a team's record by exact, then unique case-insensitive substring match.
+
+    The Odds API uses full names ("Detroit Tigers") that match statsapi
+    standings names exactly, but this stays defensive: either string may
+    contain the other. Ambiguous needles (e.g. "Sox") return None rather than
+    guessing between teams.
+    """
+    if not records or not team_name:
+        return None
+    if team_name in records:
+        return records[team_name]
+    needle = str(team_name).strip().lower()
+    if not needle:
+        return None
+    matches = [
+        name
+        for name in records
+        if needle in name.lower() or name.lower() in needle
+    ]
+    if len(matches) == 1:
+        return records[matches[0]]
+    return None

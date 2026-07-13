@@ -63,3 +63,17 @@ ODDS_BOOKMAKERS = "draftkings,fanduel,betmgm,caesars,pointsbet"
 # Claude models
 ORCHESTRATOR_MODEL = "claude-opus-4-7"
 SUBAGENT_MODEL = "claude-haiku-4-5-20251001"
+
+# ── Phase 2: Anchor + Alpha + Gate probability engine ─────────────────────────
+# (docs/superpowers/plans/2026-07-12-anchor-alpha-gate-rebuild.md §3)
+
+# Per-sport weight of the alpha model in logit_blend(p_market, p_model, w).
+# Sports without an entry (or weighted 0.0) run pure market anchor, which can
+# never diverge from the books' own prices -> no picks for that sport until a
+# real alpha model lands (Phase 4/5) — by design. Raise weights only on
+# walk-forward backtest evidence (plan T4.2), never by hand-tuning.
+BLEND_WEIGHTS: dict[str, float] = {"mlb": 0.25}
+
+# Deterministic decision gate (analysis/decision.py): minimum EV at the best
+# executable price. Replaces MIN_EV_THRESHOLD in the live path.
+DECISION_MIN_EV = 0.03
