@@ -220,6 +220,64 @@ def build_mlb_payload() -> dict:
     return {"games": enriched}
 
 
+def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
+    """MLB candidates via the deterministic engine (Phase 2, T2.4).
+
+    anchor (consensus no-vig) -> alpha (log5 + FIP, may abstain) ->
+    logit blend -> EV/Kelly gate. No LLM anywhere in this path; Haiku no
+    longer sees MLB data (plan decision D3).
+    """
+    from analysis.blend import logit_blend
+    from analysis.decision import evaluate_game
+    from analysis.mlb_alpha import (
+        fetch_mlb_team_records,
+        lookup_team_record,
+        mlb_alpha_prob,
+    )
+    from config import BLEND_WEIGHTS
+
+    print("  [MLB] Deterministic engine: anchor → alpha → blend → gate...")
+    games = filter_games_for_date(mlb_games())
+    odds = filter_games_for_date(odds_client.get_odds("baseball_mlb"))
+    odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
+    records = fetch_mlb_team_records()
+
+    sr = report.sport("mlb") if report is not None else None
+    if sr is not None:
+        sr.games_found = len(games)
+        if not games:
+            sr.note("no games today")
+        if not records:
+            sr.note("standings fetch failed — alpha will abstain on all games")
+
+    candidates: list[dict] = []
+    matched = 0
+    for g in games:
+        key = f"{g.home_team} vs {g.away_team}"
+        o = odds_by_event.get(key)
+        if o is None:
+            continue
+        anchor = o.consensus_home_prob
+        if anchor is None:
+            continue
+        matched += 1
+        alpha = mlb_alpha_prob(
+            lookup_team_record(records, g.home_team),
+            lookup_team_record(records, g.away_team),
+            get_pitcher_stats(g.home_pitcher),
+            get_pitcher_stats(g.away_pitcher),
+        )
+        if alpha is None and sr is not None:
+            sr.note(f"alpha abstained: {key} (missing records/starter data)")
+        p_final = logit_blend(anchor, alpha, BLEND_WEIGHTS.get("mlb", 0.0))
+        candidates.extend(
+            evaluate_game("mlb", o, p_final, p_anchor_home=anchor, alpha_home=alpha)
+        )
+    if sr is not None:
+        sr.odds_matched = matched
+    return candidates
+
+
 def build_nfl_payload() -> dict:
     print("  [NFL] Fetching schedule and odds...")
     schedule = filter_games_for_date(get_schedule("nfl", limit=10))
@@ -368,7 +426,6 @@ def main():
     data_by_sport = {}
 
     maybe_add_sport_data(data_by_sport, "nba", build_nba_payload, run_date, report)
-    maybe_add_sport_data(data_by_sport, "mlb", build_mlb_payload, run_date, report)
     maybe_add_sport_data(data_by_sport, "nfl", build_nfl_payload, run_date, report)
     maybe_add_sport_data(data_by_sport, "soccer", build_soccer_payload, run_date, report)
 
@@ -389,13 +446,38 @@ def main():
         print(f"  [F1] skipped: {e}")
         report.sport("f1").note(f"skipped: {e}")
 
-    if not data_by_sport:
+    # MLB: deterministic engine, no LLM in the probability path (T2.4)
+    mlb_candidates: list[dict] = []
+    if is_sport_in_season("mlb", run_date):
+        try:
+            mlb_candidates = build_mlb_candidates(report)
+        except Exception as e:
+            print(f"  [MLB] engine failed: {e}")
+            report.sport("mlb").note(f"engine failed: {e}")
+    else:
+        print("  [MLB] skipped: off-season")
+        report.sport("mlb").note("skipped: off-season")
+
+    if mlb_candidates:
+        # Haiku may VETO or annotate on concrete news risk — never price (D3)
+        from agents.veto import apply_vetoes, run_veto_sweep
+        headlines = get_news_headlines("mlb", limit=5)
+        vetoes = run_veto_sweep(
+            "mlb", [c["event"] for c in mlb_candidates], headlines
+        )
+        mlb_candidates, vetoed_count, veto_msgs = apply_vetoes(mlb_candidates, vetoes)
+        report.sport("mlb").vetoed = vetoed_count
+        for msg in veto_msgs:
+            report.sport("mlb").note(msg)
+
+    if not data_by_sport and not mlb_candidates:
         print("\n[INFO] No sport data available today. Exiting.")
         _emit_digest(report)
         return
 
     print(f"\n[2/3] Running Claude sub-agents ({len(data_by_sport)} sports)...")
     candidates = run_all_sport_agents(data_by_sport)
+    candidates["mlb"] = mlb_candidates
     total = sum(len(v) for v in candidates.values())
     print(f"  Total candidates: {total}")
     for sport, picks in candidates.items():
@@ -404,6 +486,9 @@ def main():
     print("\n[3/3] Orchestrating final picks...")
     final_picks = orchestrate_daily_picks(candidates, current_bankroll, report=report)
     report.final_picks_total = len(final_picks)
+
+    from agents.explainer import explain_picks
+    final_picks = explain_picks(final_picks)  # prose only; never alters numbers
 
     print(f"\n{'='*55}")
     if not final_picks:
