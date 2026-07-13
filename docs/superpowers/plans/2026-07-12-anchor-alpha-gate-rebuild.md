@@ -220,3 +220,33 @@ LightGBM challenger vs structural champion · Optic Odds key → UFC/tennis/prop
   Agent G = T3.2 local auto-grade entrypoint, T3.3 odds_snapshots + CLV + weekly summary.
 
 - **2026-07-12 (wave 3 complete)** — Phase 3 code complete on PR #2: launchd plists (installer NOT run — user executes install_launchd.sh on the Mac mini after merge; verify MST-vs-Denver DST note in plist headers), credit guard (<50 -> skip fetches), auto-grade + odds_snapshots + CLV. Suite 455/455. REMAINING WIRING (next session): write 'pick'/'close' snapshots from run_daily/line-monitor call sites to feed CLV (storage+math shipped); then T2.9 live dry-run ~Jul 17; merge PR #1 then PR #2.
+
+---
+
+## 8. Post-merge runbook (USER-AUTHORIZED 2026-07-12 — Claude executes)
+
+Trigger: PR #1 and PR #2 merged to main after the T2.9 live dry-run validates (~Jul 17).
+The user has explicitly authorized Claude to install and configure scheduling at that point
+("I need you to run the scripts/install_launchd.sh and implement the scheduling config").
+Execute from the MAIN checkout (not a worktree):
+
+1. `git pull` on main; `source .venv/bin/activate`; `python -m pytest tests/ -q` (all green).
+2. Verify clock semantics FIRST: `date` — if the Mac reports fixed MST year-round, keep the
+   EDT-mapped hours below through ~Nov, then switch to the EST column (plist headers document
+   both). If it reports America/Denver (DST-observing), use a constant 2h offset year-round.
+3. `bash scripts/install_launchd.sh` — bootstraps gui/$UID, idempotent; then verify with
+   `launchctl list | grep com.amilli` (expect 4 jobs) and check `data/logs/` after first fires.
+4. Exact schedule (from the build — status.md §7 + Phase 3 plists):
+   | Job | ET | Runs |
+   |---|---|---|
+   | com.amilli.picks-morning | 10:00 daily | run_daily.py (MLB engine + legacy sports; digest always) |
+   | com.amilli.digest-noon | 12:00 daily | run_daily.py safety-net (idempotent digest) |
+   | com.amilli.autograde-nightly | 01:30 daily | scripts/auto_grade.py (grade + bankroll + CLV) |
+   | com.amilli.picks-f1 | Sat 16:00 | run_daily.py (F1 race weekends; FastF1 auto-detects) |
+   Tennis 08:00 ET and UFC Sat 12:00 ET plists are DEFERRED until those sports get alpha
+   models + the Optic key (Phase 5) — do not schedule sports the engine prices as anchor-only.
+5. First-week watch: Telegram digest daily (missing digest = incident), credits > 50,
+   auto-grade writing bankroll_snapshots, first CLV rows after snapshot wiring lands.
+
+Remaining before this runbook fires: (a) wire 'pick'/'close' odds-snapshot writes into
+run_daily + a pre-start capture (finishes Phase 3, stays on PR #2); (b) T2.9 live dry-run.
