@@ -153,7 +153,7 @@ justified picks or "closest miss +X%"; planted-edge e2e test locks the property 
 - [x] T3.4 Credit guard: skip odds fetch + alert when remaining credits < 50.
 - [x] T3.5 Heartbeat: digest doubles as heartbeat; missing digest = incident.
 
-### Phase 4 — Prove it  `[QUEUED]`
+### Phase 4 — Prove it  `[IN FLIGHT 2026-07-13 — branch claude/phase-4-prove-it, PR #3 stacked on Phase 3]`
 
 - [ ] T4.1 Walk-forward harness `scripts/backtest_mlb.py`: statsapi historical seasons 2023–2025, chronological folds, embargo, log-loss/Brier vs anchor-only baseline.
 - [ ] T4.2 Fit `k` (pitcher delta), HFA, and `w` on walk-forward folds; promotion rule: raise `w` only if blend beats anchor on held-out log loss.
