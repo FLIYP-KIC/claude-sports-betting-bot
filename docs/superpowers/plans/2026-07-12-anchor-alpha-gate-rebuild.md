@@ -147,11 +147,11 @@ justified picks or "closest miss +X%"; planted-edge e2e test locks the property 
 
 ### Phase 3 — Run it and close the loop  `[IN FLIGHT 2026-07-12 — branch claude/phase-3-ops-loop, stacked PR onto Phase 2]`
 
-- [ ] T3.1 launchd: `scripts/launchd/com.amilli.picks-morning.plist` (10:00 ET daily → `run_daily.py`), `com.amilli.digest-noon.plist` (12:00 ET safety-net/digest), weekend F1/UFC variants per status.md §7 table; `scripts/install_launchd.sh` (idempotent bootstrap/print-status); logs to `data/logs/`.
-- [ ] T3.2 Local auto-grade port (from retired TS): ESPN finals → grade `bets` → `bankroll_snapshots`; nightly launchd job.
-- [ ] T3.3 `odds_snapshots` (SQLite + Supabase migration) captured at pick time + T-close; `clv_points` on grade; weekly Telegram summary (ROI, avg CLV last 30, calibration bins).
-- [ ] T3.4 Credit guard: skip odds fetch + alert when remaining credits < 50.
-- [ ] T3.5 Heartbeat: digest doubles as heartbeat; missing digest = incident.
+- [x] T3.1 launchd: `scripts/launchd/com.amilli.picks-morning.plist` (10:00 ET daily → `run_daily.py`), `com.amilli.digest-noon.plist` (12:00 ET safety-net/digest), weekend F1/UFC variants per status.md §7 table; `scripts/install_launchd.sh` (idempotent bootstrap/print-status); logs to `data/logs/`.
+- [x] T3.2 Local auto-grade port (from retired TS): ESPN finals → grade `bets` → `bankroll_snapshots`; nightly launchd job.
+- [x] T3.3 `odds_snapshots` (SQLite + Supabase migration) captured at pick time + T-close; `clv_points` on grade; weekly Telegram summary (ROI, avg CLV last 30, calibration bins).
+- [x] T3.4 Credit guard: skip odds fetch + alert when remaining credits < 50.
+- [x] T3.5 Heartbeat: digest doubles as heartbeat; missing digest = incident.
 
 ### Phase 4 — Prove it  `[QUEUED]`
 
@@ -218,3 +218,5 @@ LightGBM challenger vs structural champion · Optic Odds key → UFC/tennis/prop
   order after All-Star break: PR #1 (validated by T2.9 live dry-run) then PR #2. Wave 3 dispatched:
   Agent F = T3.1 launchd plists + install script, T3.4 credit guard, T3.5 heartbeat note;
   Agent G = T3.2 local auto-grade entrypoint, T3.3 odds_snapshots + CLV + weekly summary.
+
+- **2026-07-12 (wave 3 complete)** — Phase 3 code complete on PR #2: launchd plists (installer NOT run — user executes install_launchd.sh on the Mac mini after merge; verify MST-vs-Denver DST note in plist headers), credit guard (<50 -> skip fetches), auto-grade + odds_snapshots + CLV. Suite 455/455. REMAINING WIRING (next session): write 'pick'/'close' snapshots from run_daily/line-monitor call sites to feed CLV (storage+math shipped); then T2.9 live dry-run ~Jul 17; merge PR #1 then PR #2.

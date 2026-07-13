@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.amilli.picks-morning (T3.1)
+
+  Daily picks run. A single run_daily.py invocation handles every in-season
+  sport (status.md §7 "Implementation detail"); F1 detects its own active
+  race weekends internally, so no separate per-sport plist is needed here.
+
+  ── ET-vs-local caveat (read before editing Hour/Minute) ──────────────────
+  TARGET: 10:00 AM US Eastern Time (status.md §7 NBA/MLB/Tennis/Soccer row).
+  ACTUAL: StartCalendarInterval below fires by THIS MAC'S LOCAL SYSTEM
+  CLOCK — launchd has no timezone field, so the ET target had to be
+  hand-converted at authoring time.
+
+  Mapping chosen (2026-07-12): this Mac's clock is assumed to be FIXED MST
+  (UTC-7, no DST observance) — confirmed by `date` printing "MST -0700"
+  even in July, which rules out DST-observing "America/Denver" Mountain
+  time (that would print "MDT -0600" in summer). Because ET itself
+  alternates EDT(UTC-4)/EST(UTC-5) across the year while a fixed MST clock
+  never moves, the ET -> local offset is SEASONAL, not constant:
+
+    EDT months (~mid-Mar .. early-Nov, i.e. NOW):  offset 3h -> 10:00 ET = 07:00 local  [ACTIVE BELOW]
+    EST months (~early-Nov .. mid-Mar):            offset 2h -> 10:00 ET = 08:00 local  [set Hour to 8 around the Nov DST switch]
+
+  If this Mac's clock actually observes DST (i.e. it is really set to
+  America/Denver, not a fixed MST), the true offset is a constant 2h
+  year-round and Hour should be 8 always. Verify with `date` on the target
+  machine (MDT in summer => DST-observing; MST year-round => fixed, matches
+  this file's assumption) and adjust Hour below if wrong, then re-run
+  scripts/install_launchd.sh to reload.
+  ────────────────────────────────────────────────────────────────────────
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amilli.picks-morning</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv/bin/python</string>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/run_daily.py</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot</string>
+
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>7</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+
+	<key>StandardOutPath</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/data/logs/picks-morning.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/data/logs/picks-morning.err.log</string>
+
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>

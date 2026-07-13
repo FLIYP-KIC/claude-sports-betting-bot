@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.amilli.autograde-nightly (T3.1)
+
+  Nightly auto-grade run: ESPN finals -> grade `bets` -> `bankroll_snapshots`
+  (plan Phase 3 T3.2/T3.3). ProgramArguments point at scripts/auto_grade.py,
+  which is a sibling deliverable (Agent G) landing on the same Phase-3
+  branch — referenced here by its planned path even though it may not exist
+  in this checkout yet; nothing about this plist depends on that file's
+  internals, only its path.
+
+  ── ET-vs-local caveat (see com.amilli.picks-morning.plist for full
+  derivation) ───────────────────────────────────────────────────────────
+  TARGET: 1:30 AM US Eastern Time — new in Phase 3 (not in status.md §7),
+  chosen to run after essentially all ET-evening games have finished.
+  Mapping chosen (2026-07-12), Mac clock assumed FIXED MST (UTC-7, no DST):
+    EDT months (~mid-Mar .. early-Nov, i.e. NOW):  offset 3h -> 01:30 ET = 22:30 local, PREVIOUS calendar day  [ACTIVE BELOW]
+    EST months (~early-Nov .. mid-Mar):            offset 2h -> 01:30 ET = 23:30 local, previous day          [set Hour to 23 around the Nov DST switch]
+  This is NOT an off-by-one bug: a daily job firing at local 22:30 (the
+  night before) lands exactly on 01:30 ET the following ET calendar
+  morning, every single day, which is exactly what a "grade last night's
+  games" job wants — no Weekday key needed, it just runs daily.
+  If the Mac's clock actually observes DST (America/Denver, not fixed
+  MST), the true offset is a constant 2h year-round -> Hour should be 23
+  always. Verify with `date` and adjust, then re-run install_launchd.sh.
+  ────────────────────────────────────────────────────────────────────────
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amilli.autograde-nightly</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv/bin/python</string>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/scripts/auto_grade.py</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot</string>
+
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>22</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+
+	<key>StandardOutPath</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/data/logs/autograde-nightly.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/data/logs/autograde-nightly.err.log</string>
+
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>

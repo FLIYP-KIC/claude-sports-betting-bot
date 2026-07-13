@@ -42,6 +42,16 @@ optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
 
 ET = ZoneInfo("America/New_York")
 
+# T3.4 — Odds API credit guard. When get_remaining_credits() reports fewer
+# than this many credits remaining, main() flips _ODDS_FETCH_DISABLED so
+# every odds_client.get_odds() call (routed through _fetch_odds() below)
+# returns [] instead of spending more credits. Payload builders still run —
+# schedules, news, and weather keep flowing — they just see zero books,
+# which drains cleanly through the existing "no coherent market" /
+# "alpha abstains" paths to zero candidates for that sport, never a crash.
+ODDS_CREDIT_GUARD_THRESHOLD = 50
+_ODDS_FETCH_DISABLED = False
+
 SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
     "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
     "mlb":    {4, 5, 6, 7, 8, 9, 10},
@@ -160,12 +170,24 @@ def maybe_add_sport_data(
             report.sport(sport).note(f"skipped: {e}")
 
 
+def _fetch_odds(sport_key: str) -> list:
+    """Route every OddsClient.get_odds() call through the T3.4 credit guard.
+
+    Returns [] without touching the network when _ODDS_FETCH_DISABLED is set
+    (main() sets it after a low remaining-credits reading); otherwise
+    delegates to the real client unchanged.
+    """
+    if _ODDS_FETCH_DISABLED:
+        return []
+    return odds_client.get_odds(sport_key)
+
+
 # ── Data payload builders ────────────────────────────────────────────────────
 
 def build_nba_payload() -> dict:
     print("  [NBA] Fetching games and odds...")
     games = filter_games_for_date(nba_games())
-    odds = filter_games_for_date(odds_client.get_odds("basketball_nba"))
+    odds = filter_games_for_date(_fetch_odds("basketball_nba"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     enriched = []
     for g in games:
@@ -190,7 +212,7 @@ def build_nba_payload() -> dict:
 def build_mlb_payload() -> dict:
     print("  [MLB] Fetching games, pitchers, and weather...")
     games = filter_games_for_date(mlb_games())
-    odds = filter_games_for_date(odds_client.get_odds("baseball_mlb"))
+    odds = filter_games_for_date(_fetch_odds("baseball_mlb"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     enriched = []
     for g in games:
@@ -238,7 +260,7 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
 
     print("  [MLB] Deterministic engine: anchor → alpha → blend → gate...")
     games = filter_games_for_date(mlb_games())
-    odds = filter_games_for_date(odds_client.get_odds("baseball_mlb"))
+    odds = filter_games_for_date(_fetch_odds("baseball_mlb"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     records = fetch_mlb_team_records()
 
@@ -281,7 +303,7 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
 def build_nfl_payload() -> dict:
     print("  [NFL] Fetching schedule and odds...")
     schedule = filter_games_for_date(get_schedule("nfl", limit=10))
-    odds = filter_games_for_date(odds_client.get_odds("americanfootball_nfl"))
+    odds = filter_games_for_date(_fetch_odds("americanfootball_nfl"))
     weather_data = {}
     for g in schedule:
         venue = g.get("venue", "")
@@ -307,7 +329,7 @@ def build_soccer_payload() -> dict:
         return optic_client.build_sport_payload("soccer")
     # fallback: ESPN schedule + The Odds API
     schedule = filter_games_for_date(get_schedule("soccer", limit=8))
-    odds = filter_games_for_date(odds_client.get_odds("soccer_usa_mls"))
+    odds = filter_games_for_date(_fetch_odds("soccer_usa_mls"))
     return {"games": schedule, "odds": [vars(o) for o in odds]}
 
 
@@ -421,6 +443,19 @@ def main():
         bankroll=current_bankroll,
         credits_remaining=credits,
     )
+
+    # T3.4 — credit guard: below the floor, skip every Odds API fetch this
+    # run rather than risk erroring out mid-slate. Builders still execute
+    # (schedules/news/weather keep flowing); they just see zero books, which
+    # drains to zero candidates through the existing abstain/no-market paths.
+    global _ODDS_FETCH_DISABLED
+    if credits is not None and credits < ODDS_CREDIT_GUARD_THRESHOLD:
+        _ODDS_FETCH_DISABLED = True
+        guard_note = f"odds fetch skipped: credits low ({credits})"
+        print(f"  [WARN] {guard_note}")
+        for guarded_sport in ("nba", "mlb", "nfl", "soccer"):
+            if is_sport_in_season(guarded_sport, run_date):
+                report.sport(guarded_sport).note(guard_note)
 
     print("[1/3] Fetching sport data...")
     data_by_sport = {}
