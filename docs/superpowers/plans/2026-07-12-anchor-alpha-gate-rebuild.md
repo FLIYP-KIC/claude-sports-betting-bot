@@ -145,7 +145,7 @@ Files: `analysis/mlb_alpha.py` (NEW), `analysis/blend.py` (NEW), `analysis/decis
 **Acceptance:** on a real slate the digest shows per-game anchor/alpha/blend/EV and either
 justified picks or "closest miss +X%"; planted-edge e2e test locks the property forever.
 
-### Phase 3 — Run it and close the loop  `[QUEUED]`
+### Phase 3 — Run it and close the loop  `[IN FLIGHT 2026-07-12 — branch claude/phase-3-ops-loop, stacked PR onto Phase 2]`
 
 - [ ] T3.1 launchd: `scripts/launchd/com.amilli.picks-morning.plist` (10:00 ET daily → `run_daily.py`), `com.amilli.digest-noon.plist` (12:00 ET safety-net/digest), weekend F1/UFC variants per status.md §7 table; `scripts/install_launchd.sh` (idempotent bootstrap/print-status); logs to `data/logs/`.
 - [ ] T3.2 Local auto-grade port (from retired TS): ESPN finals → grade `bets` → `bankroll_snapshots`; nightly launchd job.
@@ -212,3 +212,9 @@ LightGBM challenger vs structural champion · Optic Odds key → UFC/tennis/prop
   until tennis gets an alpha (Phase 5) — wiring now would be dead code.
   NEXT SESSION: T2.9 live --dry-run on first post-break slate (≈Jul 17), then Phase 3
   (launchd + auto-grade + CLV snapshots) per §4.
+
+- **2026-07-12 (Phase 3 start)** — Branch `claude/phase-3-ops-loop` off the Phase-2 branch; stacked
+  PR #2 targets the Phase-2 branch (auto-retargets to main when PR #1 merges post-break). Merge
+  order after All-Star break: PR #1 (validated by T2.9 live dry-run) then PR #2. Wave 3 dispatched:
+  Agent F = T3.1 launchd plists + install script, T3.4 credit guard, T3.5 heartbeat note;
+  Agent G = T3.2 local auto-grade entrypoint, T3.3 odds_snapshots + CLV + weekly summary.
