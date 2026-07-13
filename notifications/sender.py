@@ -95,6 +95,48 @@ def format_pipeline_digest(report: "RunReport") -> str:
     return f"{title}\n\n{report.to_text()}"
 
 
+def format_weekly_summary(perf: dict, clv_rows: list[dict]) -> str:
+    """Weekly ops digest: graded volume, ROI, and closing-line-value trend.
+
+    `perf` is the dict shape returned by tracker.database.get_performance_summary()
+    (total_bets, wins, losses, total_wagered, total_pl, roi_pct, win_rate).
+    "Graded" is read from total_bets rather than wins+losses so pushes (which
+    count toward total_bets but neither win nor lose) are not silently
+    dropped from the count.
+
+    `clv_rows` is a list of bet dicts (e.g. from tracker.database.get_all_bets(),
+    which orders most-recent-first) already scoped by the caller to whatever
+    window is being summarized. Only rows with a non-null "clv_points"
+    contribute, and at most the leading 30 are used for the "avg CLV" line —
+    the plan's KPI is avg CLV of the last 30 picks > 0
+    (docs/superpowers/plans/2026-07-12-anchor-alpha-gate-rebuild.md §3).
+    """
+    total_bets = int(perf.get("total_bets") or 0)
+    wins = int(perf.get("wins") or 0)
+    losses = int(perf.get("losses") or 0)
+    roi = float(perf.get("roi_pct") or 0.0)
+
+    clv_values = [
+        row["clv_points"] for row in clv_rows
+        if isinstance(row, dict) and row.get("clv_points") is not None
+    ][:30]
+
+    lines = [
+        "📅 *amilli — Weekly Summary*",
+        "",
+        f"Graded: {total_bets} ({wins}W-{losses}L)",
+        f"ROI: {roi:+.1f}%",
+    ]
+    if clv_values:
+        avg_clv = sum(clv_values) / len(clv_values)
+        lines.append(f"Avg CLV (last {len(clv_values)}): {avg_clv:+.3f}")
+        lines.append(f"Best CLV: {max(clv_values):+.3f}  |  Worst CLV: {min(clv_values):+.3f}")
+    else:
+        lines.append("Avg CLV: n/a (no closing lines captured yet)")
+
+    return "\n".join(lines)
+
+
 # ── Async send ────────────────────────────────────────────────────────────────
 
 async def _send_async(text: str) -> None:
