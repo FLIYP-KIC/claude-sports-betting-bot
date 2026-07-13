@@ -125,22 +125,22 @@ Files: `pipeline/odds.py` (REWRITE, keep back-compat facade), `analysis/edge.py`
 **Acceptance:** dry-run shows coherent per-book markets, a consensus probability, real pitcher
 FIP numbers; the −10000-style placeholder cannot influence any consensus; suite green.
 
-### Phase 2 — Real probability engine, MLB first  `[IN FLIGHT — wave 2: Agent D (engine T2.1-T2.3, T2.8), Agent E (LLM demotion T2.5-T2.7); T2.4 run_daily rewiring by coordinator after D+E]`
+### Phase 2 — Real probability engine, MLB first  `[CODE COMPLETE 2026-07-12 — 369 tests; only T2.9 live dry-run (≈Jul 17) open]`
 
 Files: `analysis/mlb_alpha.py` (NEW), `analysis/blend.py` (NEW), `analysis/decision.py` (NEW),
 `agents/veto.py` (NEW), `agents/explainer.py` (NEW), `config.py`, `run_daily.py`,
 `agents/orchestrator.py`, `tests/test_mlb_alpha.py`, `tests/test_blend.py`,
 `tests/test_decision.py`, `tests/test_planted_edge_e2e.py` (NEW — THE regression test).
 
-- [ ] T2.1 `analysis/mlb_alpha.py`: `team_strength_log5(home_w_pct, away_w_pct, hfa=0.54)`; `pitcher_delta(home_fip, away_fip, k=0.035, clamp=0.06)` (per-run-of-FIP heuristic, documented as v1 pending Phase-4 fit); `mlb_alpha_prob(inputs) -> float | None` combining in logit space; returns **None** (abstain) when either starter unknown/<20 IP. Data fetch helpers pull standings W% via statsapi with per-run cache.
-- [ ] T2.2 `analysis/blend.py`: `logit_blend(p_market, p_model, w)`; `p_model=None → p_market`. `config.BLEND_WEIGHTS = {"mlb": 0.25}` (all other sports 0.0 until their alpha exists → pure anchor → no picks, by design, until Phase 4/5 models land).
-- [ ] T2.3 `analysis/decision.py`: `evaluate_game(game_odds, p_final) -> list[Candidate]` — EV per side at best executable price; gate `DECISION_MIN_EV = 0.03` (new config constant; legacy `MIN_EV_THRESHOLD` retired from the live path) AND quarter-Kelly ≥ `MIN_UNIT_PCT`; emits orchestrator-schema dicts (`sport,event,bet_type,selection,american_odds,model_win_prob,ev,sportsbook,reasoning` where reasoning = structured facts: anchor %, alpha %, blend %, FIP gap, EV, book).
-- [ ] T2.4 `run_daily.py` MLB path: GameOdds → alpha inputs (pitcher stats from payload) → blend → `evaluate_game` for EVERY coherent market → candidates. **Haiku number-generation removed for MLB.** Other sports keep legacy path temporarily but their candidates route through the same $0-drop/band/caps funnel.
-- [ ] T2.5 `agents/veto.py`: one Haiku call per sport over ESPN headlines + today's events → strict JSON `[{event, flag, action: "veto"|"note", reason}]`; parse errors ⇒ no vetoes (fail open, log to report). Applied post-gate, pre-selection; counted in RunReport.
-- [ ] T2.6 `agents/explainer.py`: one call (SUBAGENT_MODEL) rendering final picks into human reasoning strings; deterministic template fallback on any failure.
-- [ ] T2.7 Orchestrator: deterministic path becomes the default (drawdown halt → $0 drop → band → caps). Opus prompt path only when `ORCHESTRATOR_LLM=1`.
-- [ ] T2.8 `tests/test_planted_edge_e2e.py`: synthetic 2-book coherent odds where books price home at 50% but alpha inputs imply 58% ⇒ with w=0.25 blend ≈ 52% ⇒ EV at −102 ≈ +3.0% ⇒ **exactly one pick emerges end-to-end** (no network, no LLM). Plus: neutral-alpha scenario ⇒ zero picks (proves no-edge honesty). This is the test that would have caught the original circularity.
-- [ ] T2.9 Full suite green; live `--dry-run` sanity check on a real MLB slate (post All-Star break ≈ Jul 17).
+- [x] T2.1 `analysis/mlb_alpha.py`: `team_strength_log5(home_w_pct, away_w_pct, hfa=0.54)`; `pitcher_delta(home_fip, away_fip, k=0.035, clamp=0.06)` (per-run-of-FIP heuristic, documented as v1 pending Phase-4 fit); `mlb_alpha_prob(inputs) -> float | None` combining in logit space; returns **None** (abstain) when either starter unknown/<20 IP. Data fetch helpers pull standings W% via statsapi with per-run cache.
+- [x] T2.2 `analysis/blend.py`: `logit_blend(p_market, p_model, w)`; `p_model=None → p_market`. `config.BLEND_WEIGHTS = {"mlb": 0.25}` (all other sports 0.0 until their alpha exists → pure anchor → no picks, by design, until Phase 4/5 models land).
+- [x] T2.3 `analysis/decision.py`: `evaluate_game(game_odds, p_final) -> list[Candidate]` — EV per side at best executable price; gate `DECISION_MIN_EV = 0.03` (new config constant; legacy `MIN_EV_THRESHOLD` retired from the live path) AND quarter-Kelly ≥ `MIN_UNIT_PCT`; emits orchestrator-schema dicts (`sport,event,bet_type,selection,american_odds,model_win_prob,ev,sportsbook,reasoning` where reasoning = structured facts: anchor %, alpha %, blend %, FIP gap, EV, book).
+- [x] T2.4 `run_daily.py` MLB path: GameOdds → alpha inputs (pitcher stats from payload) → blend → `evaluate_game` for EVERY coherent market → candidates. **Haiku number-generation removed for MLB.** Other sports keep legacy path temporarily but their candidates route through the same $0-drop/band/caps funnel.
+- [x] T2.5 `agents/veto.py`: one Haiku call per sport over ESPN headlines + today's events → strict JSON `[{event, flag, action: "veto"|"note", reason}]`; parse errors ⇒ no vetoes (fail open, log to report). Applied post-gate, pre-selection; counted in RunReport.
+- [x] T2.6 `agents/explainer.py`: one call (SUBAGENT_MODEL) rendering final picks into human reasoning strings; deterministic template fallback on any failure.
+- [x] T2.7 Orchestrator: deterministic path becomes the default (drawdown halt → $0 drop → band → caps). Opus prompt path only when `ORCHESTRATOR_LLM=1`.
+- [x] T2.8 `tests/test_planted_edge_e2e.py`: synthetic 2-book coherent odds where books price home at 50% but alpha inputs imply 58% ⇒ with w=0.25 blend ≈ 52% ⇒ EV at −102 ≈ +3.0% ⇒ **exactly one pick emerges end-to-end** (no network, no LLM). Plus: neutral-alpha scenario ⇒ zero picks (proves no-edge honesty). This is the test that would have caught the original circularity.
+- [ ] T2.9 Suite green ✅ (369). REMAINING: live `--dry-run` on a real MLB slate (post All-Star break ≈ Jul 17) — the only open Phase-2 box.
 
 **Acceptance:** on a real slate the digest shows per-game anchor/alpha/blend/EV and either
 justified picks or "closest miss +X%"; planted-edge e2e test locks the property forever.
@@ -202,3 +202,13 @@ LightGBM challenger vs structural champion · Optic Odds key → UFC/tennis/prop
   Wave 2 dispatched: Agent D builds mlb_alpha/blend/decision + planted-edge e2e (T2.1-T2.3, T2.8);
   Agent E builds veto/explainer + ORCHESTRATOR_LLM flag (T2.5-T2.7). T2.4 (run_daily MLB rewiring +
   sport_keys tennis wiring) reserved for the coordinator after D+E land.
+
+- **2026-07-12 (wave 2 complete)** — Phase 2 CODE COMPLETE. Agent E (veto/explainer/deterministic
+  default) landed in full (84 tests). Agent D died a 3rd time on the spend limit but left
+  blend/mlb_alpha/decision + 89 tests complete on disk; coordinator reviewed, wrote the missing
+  T2.8 planted-edge e2e (4 tests — planted edge => exactly 1 pick; neutral => 0; abstain => 0),
+  and did T2.4 run_daily integration + 3 path tests. Suite: 369/369. PR #1 now has 7 feat commits.
+  sport_keys tennis wiring intentionally deferred: run_daily has no Odds-API tennis fetch path
+  until tennis gets an alpha (Phase 5) — wiring now would be dead code.
+  NEXT SESSION: T2.9 live --dry-run on first post-break slate (≈Jul 17), then Phase 3
+  (launchd + auto-grade + CLV snapshots) per §4.
