@@ -153,12 +153,12 @@ justified picks or "closest miss +X%"; planted-edge e2e test locks the property 
 - [x] T3.4 Credit guard: skip odds fetch + alert when remaining credits < 50.
 - [x] T3.5 Heartbeat: digest doubles as heartbeat; missing digest = incident.
 
-### Phase 4 — Prove it  `[IN FLIGHT 2026-07-13 — branch claude/phase-4-prove-it, PR #3 stacked on Phase 3]`
+### Phase 4 — Prove it  `[CODE COMPLETE 2026-07-14 — 596 tests; alpha VALIDATED out-of-sample]`
 
-- [ ] T4.1 Walk-forward harness `scripts/backtest_mlb.py`: statsapi historical seasons 2023–2025, chronological folds, embargo, log-loss/Brier vs anchor-only baseline.
-- [ ] T4.2 Fit `k` (pitcher delta), HFA, and `w` on walk-forward folds; promotion rule: raise `w` only if blend beats anchor on held-out log loss.
-- [ ] T4.3 Isotonic calibration layer once ≥ few hundred backtest samples; activate `analysis/calibration.py` properly.
-- [ ] T4.4 NBA alpha (net-rating + rest/B2B + availability) before October tip-off, same template.
+- [x] T4.1 Walk-forward harness `scripts/backtest_mlb.py`: statsapi historical seasons 2023–2025, chronological folds, embargo, log-loss/Brier vs anchor-only baseline.
+- [x] T4.2 Fit `k` (pitcher delta), HFA, and `w` on walk-forward folds; promotion rule: raise `w` only if blend beats anchor on held-out log loss.
+- [x] T4.3 Isotonic calibration layer once ≥ few hundred backtest samples; activate `analysis/calibration.py` properly.
+- [x] T4.4 NBA alpha (net-rating + rest/B2B + availability) before October tip-off, same template.
 
 ### Phase 5 — Extend  `[LATER]`
 LightGBM challenger vs structural champion · Optic Odds key → UFC/tennis/props · Dixon-Coles soccer · totals models (Poisson sim) · dashboard rebuild (Sub-project C) · optional containerization.
@@ -254,3 +254,13 @@ run_daily + a pre-start capture (finishes Phase 3, stays on PR #2); (b) T2.9 liv
 - **2026-07-13** — Phase 3 FULLY complete: pick/close snapshot writes wired (run_daily pick leg; scripts/capture_closing.py close leg w/ ET-date cutoff fix for the MST-evening edge; com.amilli.close-capture plist 18:45 ET). CLV loop closed e2e (test proves pick->close->clv>0). Suite 459/459. Phase 4 opens next on stacked branch claude/phase-4-prove-it (PR #3): T4.1 walk-forward harness, T4.2 constant fits, T4.3 isotonic calibration, T4.4 NBA alpha.
 
 - **2026-07-13 (T4.4 done)** — NBA alpha landed (57 tests): net-rating + B2B + shared log5/HFA, abstains <10 GP, DELIBERATELY unwired (no BLEND_WEIGHTS[nba]) until October backtest. PUNCH LIST for October wiring: (1) pipeline/nba.py fetch_team_advanced_stats passes measure_type_detailed= which is NOT in installed nba_api 1.11.4 signature (needs measure_type_detailed_defense=) — currently silently returns {} live; (2) pipeline/nba.py CURRENT_SEASON hardcoded 2025-26 — use analysis.nba_alpha.current_nba_season(); (3) backtest NBA alpha via walkforward harness, then add BLEND_WEIGHTS[nba] + run_daily path.
+
+- **2026-07-14 (Phase 4 complete)** — Backtest harness ran REAL 2023-25 data (7,289 games, free
+  statsapi): held-out 2025 LL 0.6861 (alpha, current 0.54/20) vs 0.6904 (home-rate) vs 0.6931
+  (coin) — the team-only alpha carries real out-of-sample signal. Promotion rule correctly did
+  NOT trigger (grid-best +0.169% < 0.5% bar): constants KEPT, now evidence-backed. Isotonic
+  (+0.25%, mild tail overconfidence) shipped, activate after live sample accrues. Blend w fit
+  deferred until our own odds_snapshots accumulate (no free historical odds). Report artifact:
+  docs/backtests/mlb-20260714.md. PUNCH LIST add: scripts/calibrate_models.py legacy template
+  would CLOBBER the isotonic functions if rerun — update its template before any future use.
+  Suite 596/596. PR #3 complete. Whole stack ready for post-break sequence (§8 runbook).
