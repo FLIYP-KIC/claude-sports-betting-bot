@@ -1,0 +1,112 @@
+"""Deterministic decision gate — Phase 2 (T2.3) of Anchor + Alpha + Gate.
+
+Pure math, no I/O, no LLM. Given a coherent OddsGame and the final blended
+home win probability, emit orchestrator-schema candidate dicts for any side
+whose edge clears BOTH gates at its best executable price:
+
+    EV gate:    calculate_ev(p, best_odds)        >= DECISION_MIN_EV
+    Kelly gate: kelly_fraction(p, best_odds)/4    >= MIN_UNIT_PCT
+
+The Kelly gate mirrors analysis.bankroll.size_bet's sub-floor drop rule
+(quarter-Kelly stakes under 1% of bankroll are dropped, never floored up), so
+nothing this module emits can later die as a $0 stake in the orchestrator.
+
+This replaces the LLM-invented ``model_win_prob``/``ev`` numbers that caused
+the original circularity bug — see tests/test_planted_edge_e2e.py for the
+regression test that locks the fix.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from analysis.bankroll import kelly_fraction
+from analysis.edge import calculate_ev
+from config import DECISION_MIN_EV, MIN_UNIT_PCT
+
+if TYPE_CHECKING:  # OddsGame is only needed for type hints; keep analysis
+    from pipeline.odds import OddsGame  # free of pipeline imports at runtime.
+
+# Quarter Kelly — matches the kelly_fraction_cap=0.25 default that
+# analysis.bankroll.size_bet uses when the orchestrator sizes the bet, so the
+# gate here and the sizing there agree on what "too small to bet" means.
+QUARTER_KELLY_MULT = 0.25
+
+
+def evaluate_moneyline(
+    sport: str,
+    game: "OddsGame",
+    p_home_final: float,
+    facts: str = "",
+) -> list[dict]:
+    """Gate both moneyline sides of one game at their best executable prices.
+
+    Args:
+        sport: lowercase sport key ("mlb") — passed through to the candidate.
+        game: OddsGame with coherent per-book h2h quotes. Both ``best_home``
+            and ``best_away`` must exist, else no candidates.
+        p_home_final: final blended home win probability; the away side is
+            evaluated at ``1 - p_home_final``.
+        facts: structured context prefix for the reasoning string
+            (see evaluate_game).
+
+    Returns:
+        0 or 1 orchestrator-schema candidate dicts. Never 2: a single
+        probability cannot make both sides +EV unless the books' best prices
+        imply a free arbitrage, and even then only the higher-EV side is
+        emitted (defensive rule, unit-tested).
+    """
+    best_home = game.best_home
+    best_away = game.best_away
+    if not best_home or not best_away:
+        return []
+
+    sides = (
+        (game.home_team, p_home_final, best_home),
+        (game.away_team, 1.0 - p_home_final, best_away),
+    )
+
+    candidates: list[dict] = []
+    for team, p, (book, odds) in sides:
+        ev = calculate_ev(p, odds)
+        quarter_kelly = kelly_fraction(p, odds) * QUARTER_KELLY_MULT
+        if ev >= DECISION_MIN_EV and quarter_kelly >= MIN_UNIT_PCT:
+            candidates.append({
+                "sport": sport,
+                "event": f"{game.home_team} vs {game.away_team}",
+                "bet_type": "moneyline",
+                "selection": f"{team} ML",
+                "american_odds": int(odds),
+                "model_win_prob": round(p, 4),
+                "ev": round(ev, 4),
+                "sportsbook": book,
+                "reasoning": facts + f" | EV {ev:+.1%} at {odds} ({book})",
+            })
+
+    if len(candidates) > 1:
+        # Both sides passing means the best prices across books gift a free
+        # arbitrage against our single p — a frankenmarket that Phase 1's
+        # coherence gates should make impossible. Emit only the stronger side.
+        candidates = [max(candidates, key=lambda c: c["ev"])]
+    return candidates
+
+
+def evaluate_game(
+    sport: str,
+    game: "OddsGame",
+    p_final_home: float,
+    p_anchor_home: float | None = None,
+    alpha_home: float | None = None,
+) -> list[dict]:
+    """Build the anchor/alpha/blend facts string, then gate the moneyline.
+
+    The facts land in each candidate's ``reasoning`` so every pick (and the
+    Telegram card downstream) shows exactly why the model disagreed with the
+    market: "anchor 49.1% | alpha 71.8% | blend 55.1% | EV +10.2% at 100
+    (fanduel)". An abstaining alpha renders as "alpha abstain".
+
+    Totals markets are deliberately not evaluated here — Phase 5 (plan §4).
+    """
+    anchor_txt = f"{p_anchor_home:.1%}" if p_anchor_home is not None else "n/a"
+    alpha_txt = f"{alpha_home:.1%}" if alpha_home is not None else "abstain"
+    facts = f"anchor {anchor_txt} | alpha {alpha_txt} | blend {p_final_home:.1%}"
+    return evaluate_moneyline(sport, game, p_final_home, facts)

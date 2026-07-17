@@ -1,10 +1,13 @@
 # Active Task
 
-**Last updated:** 2026-05-23
-**Phase:** 2 (Fix Daily Picks Execution) — concurrent with Sub-Project A
-**Sub-project:** A. Strategy Redesign
-**Mode:** Spec approved → Writing implementation plan
-**Skill in use:** `superpowers:writing-plans`
+**Last updated:** 2026-07-12
+**Phase:** Model Rebuild — Anchor + Alpha + Gate
+**Master plan:** `docs/superpowers/plans/2026-07-12-anchor-alpha-gate-rebuild.md` ← SINGLE SOURCE OF TRUTH
+**Mode:** Phases 0–2 approved and in flight (wave-1 subagents dispatched)
+**Branch:** `claude/sports-bet-model-diagnosis-e9bc5a`
+
+> NOTE (2026-07-12): The June-1 roadmap below (Plans 2/3/5) is superseded — absorbed into the
+> master plan above. Resume work from the master plan's first unchecked checkbox.
 
 > See [status.md](./status.md) for the full project context. This file tracks only what we're working on *right now*.
 

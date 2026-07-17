@@ -1,0 +1,232 @@
+"""Tests for analysis/decision.py — the deterministic gate (T2.3).
+
+Pure math, no network, no LLM. Games are real pipeline.odds.OddsGame objects
+built inline from coherent BookQuotes. Boundary cases pin BOTH gates:
+
+  EV gate:    emit iff EV >= DECISION_MIN_EV (0.03) at the best price
+  Kelly gate: emit iff quarter-Kelly >= MIN_UNIT_PCT (0.01)
+
+The two gates bind at different odds: at short prices (-150) the EV gate binds
+first; at even money (+100) the Kelly gate binds first. Both directions are
+pinned below so neither gate can silently rot.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from analysis.bankroll import kelly_fraction
+from analysis.decision import QUARTER_KELLY_MULT, evaluate_game, evaluate_moneyline
+from analysis.edge import calculate_ev
+from config import BLEND_WEIGHTS, DECISION_MIN_EV, MIN_UNIT_PCT
+from pipeline.odds import BookQuote, OddsGame
+
+HOME = "Detroit Tigers"
+AWAY = "Kansas City Royals"
+
+
+def make_game(quotes: list[BookQuote]) -> OddsGame:
+    return OddsGame(
+        game_id="decision-test",
+        sport_key="baseball_mlb",
+        commence_time=datetime.now(timezone.utc) + timedelta(hours=8),
+        home_team=HOME,
+        away_team=AWAY,
+        h2h=quotes,
+    )
+
+
+@pytest.fixture
+def even_game() -> OddsGame:
+    # best_home = ("fanduel", +100); best_away = ("draftkings", -108)
+    return make_game([
+        BookQuote(book="draftkings", home_odds=-102, away_odds=-108),
+        BookQuote(book="fanduel", home_odds=100, away_odds=-110),
+    ])
+
+
+# ── Config constants this gate depends on (load-bearing for wiring) ──────────
+
+def test_phase2_config_constants():
+    assert DECISION_MIN_EV == 0.03
+    assert BLEND_WEIGHTS == {"mlb": 0.25}
+    assert QUARTER_KELLY_MULT == 0.25
+
+
+# ── Emission and schema ──────────────────────────────────────────────────────
+
+def test_home_edge_emits_single_orchestrator_schema_candidate(even_game):
+    result = evaluate_moneyline("mlb", even_game, 0.5512, facts="anchor 49.1%")
+
+    assert len(result) == 1
+    c = result[0]
+    assert set(c) == {
+        "sport", "event", "bet_type", "selection", "american_odds",
+        "model_win_prob", "ev", "sportsbook", "reasoning",
+    }
+    assert c["sport"] == "mlb"
+    assert c["event"] == f"{HOME} vs {AWAY}"
+    assert c["bet_type"] == "moneyline"
+    assert c["selection"] == f"{HOME} ML"
+    assert c["american_odds"] == 100
+    assert isinstance(c["american_odds"], int)
+    assert c["model_win_prob"] == pytest.approx(0.5512)
+    assert c["ev"] == pytest.approx(calculate_ev(0.5512, 100), abs=1e-4)
+    assert c["sportsbook"] == "fanduel"  # best home price, not merely first book
+    assert c["reasoning"].startswith("anchor 49.1% | EV +")
+    assert "(fanduel)" in c["reasoning"]
+
+
+def test_away_edge_emits_away_side_at_its_own_best_book():
+    game = make_game([BookQuote(book="draftkings", home_odds=-250, away_odds=210)])
+
+    result = evaluate_moneyline("mlb", game, 0.30)
+
+    assert len(result) == 1
+    c = result[0]
+    assert c["selection"] == f"{AWAY} ML"
+    assert c["american_odds"] == 210
+    assert c["sportsbook"] == "draftkings"
+    assert c["model_win_prob"] == pytest.approx(0.70)  # 1 - p_home
+    assert c["ev"] == pytest.approx(calculate_ev(0.70, 210), abs=1e-4)
+
+
+def test_rounding_of_model_win_prob_and_ev(even_game):
+    result = evaluate_moneyline("mlb", even_game, 0.55123456)
+
+    c = result[0]
+    assert c["model_win_prob"] == round(0.55123456, 4)
+    assert c["ev"] == round(calculate_ev(0.55123456, 100), 4)
+
+
+# ── No edge / missing data ───────────────────────────────────────────────────
+
+def test_coin_flip_probability_emits_nothing(even_game):
+    # p=0.50 at +100 is exactly 0% EV; away side is negative EV at -108.
+    assert evaluate_moneyline("mlb", even_game, 0.50) == []
+
+
+def test_no_h2h_quotes_returns_empty():
+    assert evaluate_moneyline("mlb", make_game([]), 0.60) == []
+
+
+# ── EV gate boundary (binds at short odds where Kelly clears) ────────────────
+#
+# At -150 the EV gate crosses at p = (1 + DECISION_MIN_EV) / decimal_odds
+# ~ 0.618, where quarter-Kelly ~ 1.125% already clears its floor — so these
+# two tests isolate the EV gate. The crossing p is computed from the gate
+# itself (not hardcoded) so float rounding can't flip which side of the
+# boundary a literal lands on.
+
+def _ev_gate_crossing_prob(american_odds: int) -> float:
+    from analysis.edge import american_to_decimal
+    return (1.0 + DECISION_MIN_EV) / american_to_decimal(american_odds)
+
+
+def test_ev_at_gate_boundary_is_emitted():
+    game = make_game([BookQuote(book="draftkings", home_odds=-150, away_odds=130)])
+    p = _ev_gate_crossing_prob(-150) + 1e-9
+
+    quarter = kelly_fraction(p, -150) * QUARTER_KELLY_MULT
+    assert quarter >= MIN_UNIT_PCT  # precondition: isolates the EV gate
+
+    result = evaluate_moneyline("mlb", game, p)
+
+    assert len(result) == 1
+    assert result[0]["ev"] == pytest.approx(DECISION_MIN_EV, abs=1e-6)
+
+
+def test_ev_just_below_gate_is_dropped_even_when_kelly_clears():
+    game = make_game([BookQuote(book="draftkings", home_odds=-150, away_odds=130)])
+    p = _ev_gate_crossing_prob(-150) - 1e-9
+
+    ev = calculate_ev(p, -150)
+    quarter = kelly_fraction(p, -150) * QUARTER_KELLY_MULT
+    assert ev < DECISION_MIN_EV       # the EV gate is what drops it...
+    assert quarter >= MIN_UNIT_PCT    # ...not the Kelly gate
+
+    assert evaluate_moneyline("mlb", game, p) == []
+
+
+# ── Kelly gate boundary (binds at plus/even odds where EV clears) ────────────
+
+def test_quarter_kelly_exactly_at_floor_is_emitted():
+    # p=0.52 @ +100: quarter-Kelly = (2*0.52-1)/4 = 1.0% exactly; EV = 4%.
+    game = make_game([BookQuote(book="fanduel", home_odds=100, away_odds=-110)])
+
+    result = evaluate_moneyline("mlb", game, 0.52)
+
+    assert len(result) == 1
+    assert result[0]["ev"] == pytest.approx(0.04, abs=1e-9)
+
+
+def test_quarter_kelly_below_floor_is_dropped_even_when_ev_clears():
+    # p=0.5199 @ +100: EV = +3.98% (clears the EV gate) but quarter-Kelly
+    # = 0.995% < 1% floor -> dropped. This is the sub-floor drop rule the
+    # orchestrator also enforces via size_bet; the gate agrees with it.
+    game = make_game([BookQuote(book="fanduel", home_odds=100, away_odds=-110)])
+
+    ev = calculate_ev(0.5199, 100)
+    quarter = kelly_fraction(0.5199, 100) * QUARTER_KELLY_MULT
+    assert ev >= DECISION_MIN_EV      # the Kelly gate is what drops it...
+    assert quarter < MIN_UNIT_PCT     # ...not the EV gate
+
+    assert evaluate_moneyline("mlb", game, 0.5199) == []
+
+
+# ── Defensive: both sides can never be emitted together ─────────────────────
+
+def test_synthetic_arbitrage_emits_only_higher_ev_side():
+    # Books gifting +150 home (book a) and +140 away (book b) make BOTH sides
+    # +EV at p=0.5 — a free-arb frankenmarket that should be impossible after
+    # Phase 1's coherence gates. The defensive rule: emit only the higher-EV
+    # side, never both.
+    game = make_game([
+        BookQuote(book="booka", home_odds=150, away_odds=-200),
+        BookQuote(book="bookb", home_odds=-200, away_odds=140),
+    ])
+
+    result = evaluate_moneyline("mlb", game, 0.50)
+
+    assert len(result) == 1
+    assert result[0]["selection"] == f"{HOME} ML"  # +150 side has higher EV
+    assert result[0]["american_odds"] == 150
+
+
+# ── evaluate_game: facts string then delegation ──────────────────────────────
+
+def test_evaluate_game_builds_anchor_alpha_blend_facts(even_game):
+    result = evaluate_game(
+        "mlb", even_game, 0.5512, p_anchor_home=0.4907, alpha_home=0.7178,
+    )
+
+    assert len(result) == 1
+    reasoning = result[0]["reasoning"]
+    assert reasoning.startswith("anchor 49.1% | alpha 71.8% | blend 55.1% | EV +")
+    assert "(fanduel)" in reasoning
+
+
+def test_evaluate_game_marks_abstaining_alpha(even_game):
+    result = evaluate_game(
+        "mlb", even_game, 0.5512, p_anchor_home=0.4907, alpha_home=None,
+    )
+
+    assert len(result) == 1
+    assert result[0]["reasoning"].startswith("anchor 49.1% | alpha abstain | blend 55.1%")
+
+
+def test_evaluate_game_handles_missing_anchor(even_game):
+    result = evaluate_game("mlb", even_game, 0.5512)
+
+    assert len(result) == 1
+    assert result[0]["reasoning"].startswith("anchor n/a | alpha abstain | blend 55.1%")
+
+
+def test_evaluate_game_returns_empty_when_gates_fail(even_game):
+    assert evaluate_game("mlb", even_game, 0.50, p_anchor_home=0.49, alpha_home=0.51) == []
+
+
+def test_evaluate_game_sport_passthrough(even_game):
+    result = evaluate_game("mlb", even_game, 0.5512, p_anchor_home=0.49, alpha_home=0.72)
+    assert result[0]["sport"] == "mlb"

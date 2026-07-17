@@ -8,7 +8,11 @@ failed notification.
 from __future__ import annotations
 import asyncio
 from datetime import date
+from typing import TYPE_CHECKING
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+
+if TYPE_CHECKING:
+    from pipeline.run_report import RunReport
 
 
 # ── Formatters (pure functions — no I/O) ─────────────────────────────────────
@@ -79,6 +83,16 @@ def format_grade_reminder(pending: list[dict]) -> str:
         lines.append(f"• [{sport}] {b.get('selection', '?')} @ {b.get('american_odds', '?')}")
     lines.append("\nOpen dashboard → Grade Bets tab, or reply W/L to @amilli99\\_bot")
     return "\n".join(lines)
+
+
+def format_pipeline_digest(report: "RunReport") -> str:
+    """Prefix a RunReport's to_text() digest with a title for Telegram/stdout.
+
+    Emitted at the end of every `run_daily.py` run — including runs that end
+    with zero picks — so the funnel is always visible instead of silent.
+    """
+    title = f"📊 *Pipeline Digest — {report.run_date}*"
+    return f"{title}\n\n{report.to_text()}"
 
 
 # ── Async send ────────────────────────────────────────────────────────────────
