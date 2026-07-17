@@ -1,8 +1,8 @@
 from __future__ import annotations
 import sqlite3
 from pathlib import Path
-from datetime import datetime
-from tracker.models import Pick, Bet, BankrollSnapshot
+from datetime import date, datetime
+from tracker.models import Pick, Bet, BankrollSnapshot, OddsSnapshot
 
 DB_PATH = Path(__file__).parent.parent / "data" / "bets.db"
 
@@ -67,6 +67,23 @@ def init_db() -> None:
                 roi_pct REAL NOT NULL,
                 avg_clv_20 REAL
             );
+
+            CREATE TABLE IF NOT EXISTS odds_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sport TEXT NOT NULL,
+                event TEXT NOT NULL,
+                market TEXT NOT NULL,
+                selection TEXT NOT NULL,
+                sportsbook TEXT NOT NULL,
+                american_odds INTEGER NOT NULL,
+                consensus_prob REAL,
+                commence_time TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                phase TEXT NOT NULL CHECK (phase IN ('pick', 'close'))
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_odds_snapshots_lookup
+                ON odds_snapshots (event, selection, phase, fetched_at);
         """)
         _ensure_column(conn, "bets", "closing_odds", "INTEGER")
         _ensure_column(conn, "bets", "clv_points", "REAL")
@@ -179,6 +196,124 @@ def get_performance_summary() -> dict:
         d["win_rate"] = (wins / (wins + losses) * 100) if (wins + losses) > 0 else 0.0
         d["total_pl"] = pl
         return d
+
+
+def get_gradable_bets(as_of: date | None = None) -> list[dict]:
+    """Pending bets ready to grade: status='pending' AND the pick's
+    game_date <= as_of (defaults to today).
+
+    Unlike get_pending_bets(), this also joins p.bet_type and p.game_date —
+    scripts/auto_grade.py needs both to parse the selection and to know
+    which games are eligible to check. Added instead of changing
+    get_pending_bets()'s existing shape (monitor/line_monitor.py, the
+    dashboard, and notifications/bet_logger.py all consume that today).
+    """
+    cutoff = (as_of or date.today()).isoformat()
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT b.*, p.selection, p.sport, p.event, p.bet_type, p.game_date "
+            "FROM bets b JOIN picks p ON b.pick_id = p.id "
+            "WHERE b.status='pending' AND p.game_date <= ? "
+            "ORDER BY p.game_date ASC",
+            (cutoff,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# ── Odds snapshots + probability-space CLV (T3.3) ────────────────────────────
+#
+# calculate_clv_points()/update_bet_clv() above (Phase D, pre-existing) are
+# untouched — they compute CLV from a single pair of American odds. The
+# functions below are an additive, more rigorous alternative that compares
+# de-vigged (no-vig) market probabilities for the SAME selection captured at
+# two points in time (see analysis.edge.novig_power), which stays
+# comparable across differently-shaped markets and removes vig drift from
+# the signal. Both paths write the same bets.closing_odds/clv_points/
+# closing_fetched columns; whichever runs last for a given bet wins.
+
+def insert_odds_snapshot(snap: OddsSnapshot) -> int:
+    """Persist one odds_snapshots row.
+
+    ``phase`` is "pick" (captured when a pick is generated/saved) or
+    "close" (captured near commence_time, before the book pulls the
+    market) — see latest_snapshot() and update_bet_clv_from_snapshots().
+    """
+    with get_connection() as conn:
+        cur = conn.execute("""
+            INSERT INTO odds_snapshots
+                (sport, event, market, selection, sportsbook, american_odds,
+                 consensus_prob, commence_time, fetched_at, phase)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+        """, (
+            snap.sport, snap.event, snap.market, snap.selection, snap.sportsbook,
+            snap.american_odds, snap.consensus_prob,
+            snap.commence_time.isoformat(), snap.fetched_at.isoformat(), snap.phase,
+        ))
+        return cur.lastrowid
+
+
+def latest_snapshot(event: str, selection: str, phase: str) -> dict | None:
+    """Most recent odds_snapshots row for (event, selection, phase), or None."""
+    with get_connection() as conn:
+        row = conn.execute("""
+            SELECT * FROM odds_snapshots
+            WHERE event=? AND selection=? AND phase=?
+            ORDER BY fetched_at DESC LIMIT 1
+        """, (event, selection, phase)).fetchone()
+        return dict(row) if row else None
+
+
+def compute_novig_clv(pick_novig_prob: float, closing_novig_prob: float) -> float:
+    """Probability-space closing line value.
+
+        clv_points = closing_novig_prob - pick_novig_prob
+
+    Both inputs are no-vig (de-vigged) market win probabilities for the SAME
+    selection — analysis.edge.novig_power()-style output, not a raw single-
+    book implied probability and not our own model's probability.
+    ``pick_novig_prob`` is the market's fair probability for our side at the
+    moment we bet it; ``closing_novig_prob`` is the market's fair
+    probability for that same side right before the game starts.
+
+    Positive means the market moved TOWARD our side after we bet (the
+    closing price implies a higher win probability for our selection than
+    it did when we took it) — i.e. we beat the closing line, the standard
+    definition of positive CLV and the best available proxy for long-run
+    edge before enough graded bets exist to trust raw ROI (plan §3 KPI:
+    avg CLV of the last 30 picks > 0). Negative means the market drifted
+    away from us.
+    """
+    return round(closing_novig_prob - pick_novig_prob, 4)
+
+
+def update_bet_clv_from_snapshots(bet_id: int, event: str, selection: str) -> float | None:
+    """Compute and persist probability-space CLV for `bet_id` from odds_snapshots.
+
+    Looks up the latest 'pick' and 'close' phase snapshots for
+    (event, selection). Only writes anything when BOTH snapshots exist AND
+    both have a non-null consensus_prob — otherwise the bet is left
+    completely untouched and this returns None (never guess at a partial
+    CLV). On success, persists closing_odds (the close snapshot's
+    american_odds), clv_points (see compute_novig_clv), and
+    closing_fetched=1 on the bet, and returns clv_points.
+    """
+    pick_snap = latest_snapshot(event, selection, "pick")
+    close_snap = latest_snapshot(event, selection, "close")
+    if not pick_snap or not close_snap:
+        return None
+
+    pick_prob = pick_snap.get("consensus_prob")
+    close_prob = close_snap.get("consensus_prob")
+    if pick_prob is None or close_prob is None:
+        return None
+
+    clv = compute_novig_clv(pick_prob, close_prob)
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE bets SET closing_odds=?, clv_points=?, closing_fetched=1
+            WHERE id=?
+        """, (close_snap["american_odds"], clv, bet_id))
+    return clv
 
 
 def upsert_snapshot(snap: BankrollSnapshot) -> None:

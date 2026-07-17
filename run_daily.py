@@ -42,6 +42,16 @@ optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
 
 ET = ZoneInfo("America/New_York")
 
+# T3.4 — Odds API credit guard. When get_remaining_credits() reports fewer
+# than this many credits remaining, main() flips _ODDS_FETCH_DISABLED so
+# every odds_client.get_odds() call (routed through _fetch_odds() below)
+# returns [] instead of spending more credits. Payload builders still run —
+# schedules, news, and weather keep flowing — they just see zero books,
+# which drains cleanly through the existing "no coherent market" /
+# "alpha abstains" paths to zero candidates for that sport, never a crash.
+ODDS_CREDIT_GUARD_THRESHOLD = 50
+_ODDS_FETCH_DISABLED = False
+
 SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
     "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
     "mlb":    {4, 5, 6, 7, 8, 9, 10},
@@ -160,12 +170,24 @@ def maybe_add_sport_data(
             report.sport(sport).note(f"skipped: {e}")
 
 
+def _fetch_odds(sport_key: str) -> list:
+    """Route every OddsClient.get_odds() call through the T3.4 credit guard.
+
+    Returns [] without touching the network when _ODDS_FETCH_DISABLED is set
+    (main() sets it after a low remaining-credits reading); otherwise
+    delegates to the real client unchanged.
+    """
+    if _ODDS_FETCH_DISABLED:
+        return []
+    return odds_client.get_odds(sport_key)
+
+
 # ── Data payload builders ────────────────────────────────────────────────────
 
 def build_nba_payload() -> dict:
     print("  [NBA] Fetching games and odds...")
     games = filter_games_for_date(nba_games())
-    odds = filter_games_for_date(odds_client.get_odds("basketball_nba"))
+    odds = filter_games_for_date(_fetch_odds("basketball_nba"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     enriched = []
     for g in games:
@@ -190,7 +212,7 @@ def build_nba_payload() -> dict:
 def build_mlb_payload() -> dict:
     print("  [MLB] Fetching games, pitchers, and weather...")
     games = filter_games_for_date(mlb_games())
-    odds = filter_games_for_date(odds_client.get_odds("baseball_mlb"))
+    odds = filter_games_for_date(_fetch_odds("baseball_mlb"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     enriched = []
     for g in games:
@@ -238,7 +260,7 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
 
     print("  [MLB] Deterministic engine: anchor → alpha → blend → gate...")
     games = filter_games_for_date(mlb_games())
-    odds = filter_games_for_date(odds_client.get_odds("baseball_mlb"))
+    odds = filter_games_for_date(_fetch_odds("baseball_mlb"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     records = fetch_mlb_team_records()
 
@@ -261,6 +283,11 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
         if anchor is None:
             continue
         matched += 1
+        _SNAPSHOT_CTX[key] = {
+            "home_team": o.home_team,
+            "anchor_home": anchor,
+            "commence_time": o.commence_time,
+        }
         alpha = mlb_alpha_prob(
             lookup_team_record(records, g.home_team),
             lookup_team_record(records, g.away_team),
@@ -281,7 +308,7 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
 def build_nfl_payload() -> dict:
     print("  [NFL] Fetching schedule and odds...")
     schedule = filter_games_for_date(get_schedule("nfl", limit=10))
-    odds = filter_games_for_date(odds_client.get_odds("americanfootball_nfl"))
+    odds = filter_games_for_date(_fetch_odds("americanfootball_nfl"))
     weather_data = {}
     for g in schedule:
         venue = g.get("venue", "")
@@ -307,7 +334,7 @@ def build_soccer_payload() -> dict:
         return optic_client.build_sport_payload("soccer")
     # fallback: ESPN schedule + The Odds API
     schedule = filter_games_for_date(get_schedule("soccer", limit=8))
-    odds = filter_games_for_date(odds_client.get_odds("soccer_usa_mls"))
+    odds = filter_games_for_date(_fetch_odds("soccer_usa_mls"))
     return {"games": schedule, "odds": [vars(o) for o in odds]}
 
 
@@ -378,6 +405,50 @@ def save_picks(picks: list[dict], bankroll: float) -> None:
             print(f"  [WARN] Skipped malformed pick: {e}")
 
 
+# ── Odds snapshots (Phase 3 wiring — CLV 'pick' leg) ─────────────────────────
+
+# Per-run context captured by build_mlb_candidates so pick-time snapshots can
+# record the market consensus + commence time without altering candidate dicts
+# (decision.py schema stays orchestrator-exact).
+_SNAPSHOT_CTX: dict[str, dict] = {}
+
+
+def _write_pick_snapshots(final_picks: list[dict]) -> int:
+    """Persist a phase='pick' odds snapshot for each final pick (local DB).
+
+    Feeds tracker.database.update_bet_clv_from_snapshots at grade time
+    (scripts/auto_grade.py); the 'close' leg is scripts/capture_closing.py.
+    Best-effort: any failure is printed, never raised. Returns rows written.
+    """
+    from tracker.database import insert_odds_snapshot
+    from tracker.models import OddsSnapshot
+
+    written = 0
+    for p in final_picks:
+        try:
+            ctx = _SNAPSHOT_CTX.get(str(p.get("event", "")))
+            consensus = None
+            if ctx is not None:
+                is_home = str(p.get("selection", "")).startswith(ctx["home_team"])
+                consensus = ctx["anchor_home"] if is_home else 1.0 - ctx["anchor_home"]
+            insert_odds_snapshot(OddsSnapshot(
+                sport=str(p.get("sport", "")),
+                event=str(p.get("event", "")),
+                market=str(p.get("bet_type", "moneyline")),
+                selection=str(p.get("selection", "")),
+                sportsbook=str(p.get("sportsbook", "unknown")),
+                american_odds=int(p.get("american_odds", 0)),
+                consensus_prob=consensus,
+                commence_time=str(ctx["commence_time"]) if ctx else "",
+                fetched_at=datetime.now(timezone.utc).isoformat(),
+                phase="pick",
+            ))
+            written += 1
+        except Exception as e:
+            print(f"  [WARN] pick snapshot failed for {p.get('event')}: {e}")
+    return written
+
+
 # ── Pipeline digest ──────────────────────────────────────────────────────────
 
 def _emit_digest(report: RunReport) -> None:
@@ -421,6 +492,19 @@ def main():
         bankroll=current_bankroll,
         credits_remaining=credits,
     )
+
+    # T3.4 — credit guard: below the floor, skip every Odds API fetch this
+    # run rather than risk erroring out mid-slate. Builders still execute
+    # (schedules/news/weather keep flowing); they just see zero books, which
+    # drains to zero candidates through the existing abstain/no-market paths.
+    global _ODDS_FETCH_DISABLED
+    if credits is not None and credits < ODDS_CREDIT_GUARD_THRESHOLD:
+        _ODDS_FETCH_DISABLED = True
+        guard_note = f"odds fetch skipped: credits low ({credits})"
+        print(f"  [WARN] {guard_note}")
+        for guarded_sport in ("nba", "mlb", "nfl", "soccer"):
+            if is_sport_in_season(guarded_sport, run_date):
+                report.sport(guarded_sport).note(guard_note)
 
     print("[1/3] Fetching sport data...")
     data_by_sport = {}
@@ -516,6 +600,9 @@ def main():
         if not CLOUD_MODE:
             save_picks(final_picks, current_bankroll)
             print(f"  ✓ {len(final_picks)} picks saved to tracker database.")
+            snaps = _write_pick_snapshots(final_picks)
+            if snaps:
+                print(f"  ✓ {snaps} pick-time odds snapshots stored (CLV leg 1).")
             try:
                 excel_path = export_to_excel()
                 print(f"  ✓ Excel tracker updated: {excel_path}")

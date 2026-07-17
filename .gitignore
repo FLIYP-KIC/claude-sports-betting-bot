@@ -17,3 +17,4 @@ credentials/
 .DS_Store
 data/f1_cache/
 .superpowers/
+data/logs/

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from datetime import date, datetime
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -46,3 +46,34 @@ class BankrollSnapshot(BaseModel):
     loss_count: int
     roi_pct: float
     avg_clv_20: Optional[float] = None
+
+
+class OddsSnapshot(BaseModel):
+    """One market quote captured at a point in time, for CLV (T3.3).
+
+    Two snapshots of the SAME (event, selection) at different ``phase``s
+    let tracker.database.compute_novig_clv() measure how the market's own
+    no-vig probability for our side moved between the bet and the close:
+
+        phase="pick"  — captured when the pick was generated/saved.
+        phase="close" — captured near ``commence_time`` (e.g. by a
+                         line-monitor sweep), before the book pulls the
+                         market.
+
+    ``consensus_prob`` is the no-vig win probability for `selection`
+    specifically (analysis.edge.novig_power output for that side, not the
+    raw single-book implied probability) — nullable because a snapshot may
+    be captured from a single-book price with no coherent two-way consensus
+    available yet.
+    """
+    id: Optional[int] = None
+    sport: str
+    event: str
+    market: str
+    selection: str
+    sportsbook: str
+    american_odds: int
+    consensus_prob: Optional[float] = None
+    commence_time: datetime
+    fetched_at: datetime = Field(default_factory=datetime.now)
+    phase: Literal["pick", "close"]
