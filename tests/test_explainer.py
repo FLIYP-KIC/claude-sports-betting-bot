@@ -170,7 +170,7 @@ def _install_fake_llm(monkeypatch, text: str, captured: dict | None = None):
 
 def test_llm_sentence_prepended_keeping_facts(monkeypatch):
     sentence = "Cole dominates lefty-heavy lineups and the market has not adjusted."
-    _install_fake_llm(monkeypatch, json.dumps({"Yankees vs Red Sox": sentence}))
+    _install_fake_llm(monkeypatch, json.dumps([sentence]))
     picks = [pick(reasoning="anchor 52% | alpha 58% | blend 54%")]
 
     result = explain_picks(picks)
@@ -180,7 +180,7 @@ def test_llm_sentence_prepended_keeping_facts(monkeypatch):
 
 def test_llm_sentence_with_missing_facts_uses_template_as_facts(monkeypatch):
     sentence = "Sharp money moved this line overnight."
-    _install_fake_llm(monkeypatch, json.dumps({"Yankees vs Red Sox": sentence}))
+    _install_fake_llm(monkeypatch, json.dumps([sentence]))
     picks = [pick(reasoning=None)]
 
     result = explain_picks(picks)
@@ -214,8 +214,10 @@ def test_llm_payload_contains_pick_facts(monkeypatch):
     assert "0.58" in content
 
 
-def test_event_missing_from_llm_response_keeps_existing_reasoning(monkeypatch):
-    _install_fake_llm(monkeypatch, json.dumps({"Some Other Game": "irrelevant"}))
+def test_response_length_mismatch_falls_back_for_every_pick(monkeypatch):
+    # Positional matching can't safely align a response of the wrong length —
+    # treated as a parse failure for the whole batch, not a per-pick miss.
+    _install_fake_llm(monkeypatch, json.dumps(["one", "two"]))
     picks = [pick(reasoning="original facts")]
 
     result = explain_picks(picks)
@@ -224,7 +226,7 @@ def test_event_missing_from_llm_response_keeps_existing_reasoning(monkeypatch):
 
 
 def test_non_string_sentence_falls_back(monkeypatch):
-    _install_fake_llm(monkeypatch, json.dumps({"Yankees vs Red Sox": 42}))
+    _install_fake_llm(monkeypatch, json.dumps([42]))
     picks = [pick(reasoning="original facts")]
 
     result = explain_picks(picks)
@@ -232,7 +234,7 @@ def test_non_string_sentence_falls_back(monkeypatch):
     assert result[0]["reasoning"] == "original facts"
 
 
-def test_prose_without_json_object_falls_back_to_template(monkeypatch):
+def test_prose_without_json_array_falls_back_to_template(monkeypatch):
     _install_fake_llm(monkeypatch, "I could not produce JSON today, sorry.")
     picks = [pick(reasoning=None)]
 
@@ -241,8 +243,10 @@ def test_prose_without_json_object_falls_back_to_template(monkeypatch):
     assert result[0]["reasoning"] == template_reasoning(picks[0])
 
 
-def test_json_array_response_falls_back(monkeypatch):
-    _install_fake_llm(monkeypatch, '["not", "an", "object"]')
+def test_json_object_response_falls_back(monkeypatch):
+    # The old event-keyed {event: sentence} schema is no longer valid output —
+    # a bare object (not a list) must fall back like any other malformed reply.
+    _install_fake_llm(monkeypatch, json.dumps({"Yankees vs Red Sox": "not an array"}))
     picks = [pick(reasoning="original facts")]
 
     result = explain_picks(picks)
@@ -251,7 +255,7 @@ def test_json_array_response_falls_back(monkeypatch):
 
 
 def test_malformed_json_falls_back_without_raising(monkeypatch):
-    _install_fake_llm(monkeypatch, '{"Yankees vs Red Sox": "unterminated')
+    _install_fake_llm(monkeypatch, '["unterminated')
     picks = [pick(reasoning="original facts")]
 
     result = explain_picks(picks)
@@ -276,15 +280,34 @@ def test_client_exception_falls_back_with_warn(monkeypatch, capsys):
     assert "[WARN]" in capsys.readouterr().out
 
 
-def test_json_object_embedded_in_prose_is_parsed(monkeypatch):
+def test_json_array_embedded_in_prose_is_parsed(monkeypatch):
     sentence = "Value comes from the scratched opposing starter."
-    text = f'Here you go:\n{json.dumps({"Yankees vs Red Sox": sentence})}\nHope that helps.'
+    text = f'Here you go:\n{json.dumps([sentence])}\nHope that helps.'
     _install_fake_llm(monkeypatch, text)
     picks = [pick(reasoning="facts")]
 
     result = explain_picks(picks)
 
     assert result[0]["reasoning"] == f"{sentence} [facts]"
+
+
+def test_duplicate_event_picks_each_keep_their_own_sentence(monkeypatch):
+    # Regression: two picks under the same event (e.g. two F1 podium props on
+    # the same race, both event="Belgian Grand Prix 2026") must never have one
+    # pick's sentence silently applied to the other. Positional matching is
+    # the fix — dict-by-event matching collided here in production.
+    sentence_a = "Russell is the safer podium price given constructor form."
+    sentence_b = "Hamilton has historically thrived on this circuit."
+    _install_fake_llm(monkeypatch, json.dumps([sentence_a, sentence_b]))
+    picks = [
+        pick(event="Belgian Grand Prix 2026", selection="Russell Top 3", reasoning="facts A"),
+        pick(event="Belgian Grand Prix 2026", selection="Hamilton Top 3", reasoning="facts B"),
+    ]
+
+    result = explain_picks(picks)
+
+    assert result[0]["reasoning"] == f"{sentence_a} [facts A]"
+    assert result[1]["reasoning"] == f"{sentence_b} [facts B]"
 
 
 # ── invariants: never drop, never reorder, never alter numbers, no mutation ─
@@ -299,7 +322,7 @@ def _three_picks() -> list[dict]:
 
 def test_never_drops_or_reorders_picks_llm_path(monkeypatch):
     _install_fake_llm(
-        monkeypatch, json.dumps({"Game B": "sentence B", "Game C": "sentence C"})
+        monkeypatch, json.dumps(["sentence A", "sentence B", "sentence C"])
     )
     picks = _three_picks()
 
@@ -319,7 +342,7 @@ def test_never_drops_or_reorders_picks_no_key_path(monkeypatch):
 
 @pytest.mark.parametrize("field", NUMERIC_FIELDS)
 def test_numeric_fields_never_altered_llm_path(monkeypatch, field):
-    _install_fake_llm(monkeypatch, json.dumps({"Game A": "s", "Game B": "s", "Game C": "s"}))
+    _install_fake_llm(monkeypatch, json.dumps(["s", "s", "s"]))
     picks = _three_picks()
     before = [p[field] for p in picks]
 
@@ -356,7 +379,7 @@ def test_numeric_fields_never_altered_on_failure(monkeypatch, field):
 
 
 def test_input_picks_are_not_mutated(monkeypatch):
-    _install_fake_llm(monkeypatch, json.dumps({"Game A": "new sentence"}))
+    _install_fake_llm(monkeypatch, json.dumps(["new sentence", "s", "s"]))
     picks = _three_picks()
     original_reasoning_a = picks[0]["reasoning"]
 

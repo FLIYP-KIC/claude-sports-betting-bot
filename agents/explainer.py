@@ -5,6 +5,14 @@ model call turns final picks' structured facts into one human sentence each;
 it NEVER changes a number, NEVER drops or reorders picks, and NEVER raises.
 On any failure it falls back to a deterministic template built from the
 pick's own numeric facts.
+
+Sentences are matched back to picks by POSITION (a JSON array, same order and
+length as the input), not by event name. An earlier event-keyed design broke
+the first time two picks shared an event string — e.g. two F1 podium props
+under the same race both key as "Belgian Grand Prix 2026" — which silently
+clobbers one pick's sentence onto the other in any dict keyed by event.
+Positional matching can't collide, and a length mismatch is treated as a
+parse failure (template fallback for every pick) rather than guessed at.
 """
 from __future__ import annotations
 
@@ -21,13 +29,18 @@ _client: anthropic.Anthropic | None = None
 _MAX_TOKENS = 1024
 
 EXPLAINER_SYSTEM = (
-    "You are a sports betting explainer. You receive final picks with "
-    "structured numeric facts (event, selection, odds, model win probability, "
-    "EV, reasoning facts). Write ONE plain-English sentence per pick "
-    "explaining why the bet has value, grounded ONLY in the provided facts. "
-    "Never invent statistics, never change any number, never add new picks. "
-    'Output ONLY a JSON object mapping each event string to its sentence: '
-    '{"<event>": "<one sentence>"}. No prose outside the JSON.'
+    "You are a sports betting explainer. You receive a JSON array of final "
+    "picks, each with structured numeric facts (event, selection, odds, "
+    "model win probability, EV, reasoning facts). Write ONE plain-English "
+    "sentence per pick explaining why the bet has value, grounded ONLY in "
+    "the provided facts. Never invent statistics, never change any number, "
+    "never add or remove picks. Multiple picks may share the same event "
+    "(e.g. two props on the same race or game) — treat each list entry as "
+    "independent. "
+    "Output ONLY a JSON array of strings, the SAME LENGTH and SAME ORDER as "
+    "the input array — one sentence per pick, positionally matched: "
+    '["<sentence for pick 0>", "<sentence for pick 1>", ...]. '
+    "No prose outside the JSON."
 )
 
 
@@ -119,23 +132,26 @@ Write one sentence per pick. Return the JSON object only."""
             ),
         )
         text = response.content[0].text.strip()
-        start = text.find("{")
+        start = text.find("[")
         if start == -1:
             return [_ensure_reasoning(p) for p in picks]
-        end = text.rfind("}") + 1
+        end = text.rfind("]") + 1
         snippet = text[start:end] if end > start else text[start:]
         sentences = json.loads(snippet)  # malformed → JSONDecodeError → fallback
-        if not isinstance(sentences, dict):
+        # Positional match only — a dict, wrong-length, or otherwise malformed
+        # array can't be safely aligned to picks, so it's treated the same as
+        # any other parse failure: template fallback for every pick, rather
+        # than guessing at an alignment that risks misattributing reasoning.
+        if not isinstance(sentences, list) or len(sentences) != len(picks):
             return [_ensure_reasoning(p) for p in picks]
-        return [_merge_sentence(p, sentences) for p in picks]
+        return [_merge_sentence(p, s) for p, s in zip(picks, sentences)]
     except Exception as e:  # noqa: BLE001 — explainer must never break picks
         print(f"[WARN] pick explainer error: {e} — using template reasoning")
         return [_ensure_reasoning(p) for p in picks]
 
 
-def _merge_sentence(pick: dict, sentences: dict) -> dict:
+def _merge_sentence(pick: dict, sentence: object) -> dict:
     """Prepend the model's sentence to the pick's numeric facts (copy on write)."""
-    sentence = sentences.get(pick.get("event"))
     if not isinstance(sentence, str) or not sentence.strip():
         return _ensure_reasoning(pick)
     facts = str(pick.get("reasoning") or "").strip() or template_reasoning(pick)
