@@ -4,11 +4,22 @@ Telegram notification sender for the amilli sports betting bot (@amilli99_bot).
 All outbound messages go through here. Each function is fire-and-forget —
 failures are logged but never raise so the pipeline never crashes on a
 failed notification.
+
+Sends go DIRECTLY to the Telegram Bot HTTP API via `requests` — deliberately
+NOT through python-telegram-bot. PTB 20.7 passes `proxies=` to httpx's
+AsyncClient, which httpx >= 0.28 (required by the anthropic SDK) removed;
+the first unattended launchd run (2026-07-17 09:00) died on exactly that
+(`AsyncClient.__init__() got an unexpected keyword argument 'proxies'`) and
+no message was delivered. Sending a message needs one POST — no PTB, no
+asyncio, no dependency triangle. PTB remains a dependency only for the
+interactive polling features (chat agent / bet logger).
 """
 from __future__ import annotations
-import asyncio
 from datetime import date
 from typing import TYPE_CHECKING
+
+import requests
+
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 
 if TYPE_CHECKING:
@@ -137,28 +148,49 @@ def format_weekly_summary(perf: dict, clv_rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-# ── Async send ────────────────────────────────────────────────────────────────
+# ── Send (direct Bot API — see module docstring for why not PTB) ─────────────
 
-async def _send_async(text: str) -> None:
+_BOT_API_URL = "https://api.telegram.org/bot{token}/sendMessage"
+_SEND_TIMEOUT_SECONDS = 15
+_TELEGRAM_MAX_CHARS = 4096
+
+
+def send_message(text: str) -> bool:
+    """Send any text message to the configured Telegram chat.
+
+    Returns True when Telegram acknowledged the message (HTTP 200 + ok:true),
+    False otherwise. Never raises. Messages longer than Telegram's 4096-char
+    limit are truncated with a marker rather than rejected.
+
+    Markdown parse mode is attempted first (our formatters use *bold*); if
+    Telegram rejects the entity parsing (HTTP 400 — e.g. an unescaped
+    underscore in a team name), the message is retried once as plain text so
+    formatting quirks can never cost us a notification.
+    """
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         print("[Telegram] Token or Chat ID not configured — skipping notification")
-        return
-    try:
-        from telegram import Bot
-        bot = Bot(token=TELEGRAM_BOT_TOKEN)
-        async with bot:
-            await bot.send_message(
-                chat_id=int(TELEGRAM_CHAT_ID),
-                text=text,
-                parse_mode="Markdown",
-            )
-    except Exception as e:
-        print(f"[Telegram] Send failed: {e}")
+        return False
 
+    if len(text) > _TELEGRAM_MAX_CHARS:
+        text = text[: _TELEGRAM_MAX_CHARS - 15] + "\n…[truncated]"
 
-def send_message(text: str) -> None:
-    """Send any text message to the configured Telegram chat."""
-    asyncio.run(_send_async(text))
+    url = _BOT_API_URL.format(token=TELEGRAM_BOT_TOKEN)
+    for parse_mode in ("Markdown", None):
+        payload = {"chat_id": TELEGRAM_CHAT_ID, "text": text}
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        try:
+            resp = requests.post(url, json=payload, timeout=_SEND_TIMEOUT_SECONDS)
+            if resp.status_code == 200 and resp.json().get("ok"):
+                return True
+            if resp.status_code == 400 and parse_mode:
+                continue  # entity-parse rejection — retry as plain text
+            print(f"[Telegram] Send failed: HTTP {resp.status_code} {resp.text[:200]}")
+            return False
+        except Exception as e:
+            print(f"[Telegram] Send failed: {e}")
+            return False
+    return False
 
 
 # ── Convenience senders ───────────────────────────────────────────────────────

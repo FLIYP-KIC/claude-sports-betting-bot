@@ -39,7 +39,7 @@ Identify the strongest betting opportunities. Return JSON array only."""
             metadata={"sport": sport, "agent": "sport_agent"},
             call=lambda: client.messages.create(
                 model=SUBAGENT_MODEL,
-                max_tokens=1024,
+                max_tokens=2048,  # 1024 truncated F1's verbose JSON mid-array (2026-07-17 09:00 run)
                 system=system,
                 messages=messages,
             ),

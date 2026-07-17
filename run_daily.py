@@ -375,10 +375,38 @@ def get_current_bankroll() -> float:
     return round(STARTING_BANKROLL + total_pl, 2)
 
 
-def save_picks(picks: list[dict], bankroll: float) -> None:
+def save_picks(picks: list[dict], bankroll: float) -> tuple[int, int]:
+    """Persist picks + bets. Idempotent per (sport, event, selection, today).
+
+    Both scheduled jobs (picks-morning 07:00 and digest-noon 09:00 local) run
+    this live daily — without this guard the second run would re-save every
+    pick the first run already took. A pick whose (sport, event, selection)
+    already exists for today's game_date is skipped, not duplicated.
+
+    Returns (saved_count, skipped_count).
+    """
     from analysis.bankroll import BankrollState
+    from tracker.database import todays_pick_keys
+
     state_for_ref = BankrollState(current=bankroll, starting=STARTING_BANKROLL)
+    try:
+        existing = todays_pick_keys(date.today())
+    except Exception as e:
+        print(f"  [WARN] idempotency lookup failed ({e}) — saving without guard")
+        existing = set()
+
+    saved = 0
+    skipped = 0
     for p in picks:
+        key = (
+            str(p.get("sport", "")).lower(),
+            str(p.get("event", "")),
+            str(p.get("selection", "")),
+        )
+        if key in existing:
+            skipped += 1
+            print(f"  [SKIP] already saved today: {key[1]} — {key[2]}")
+            continue
         try:
             pick = Pick(
                 sport=p["sport"],
@@ -401,8 +429,11 @@ def save_picks(picks: list[dict], bankroll: float) -> None:
                 american_odds=pick.american_odds,
             )
             insert_bet(bet)
+            existing.add(key)  # guard against duplicates within this same run
+            saved += 1
         except (KeyError, ValueError) as e:
             print(f"  [WARN] Skipped malformed pick: {e}")
+    return saved, skipped
 
 
 # ── Odds snapshots (Phase 3 wiring — CLV 'pick' leg) ─────────────────────────
@@ -427,10 +458,15 @@ def _write_pick_snapshots(final_picks: list[dict]) -> int:
     for p in final_picks:
         try:
             ctx = _SNAPSHOT_CTX.get(str(p.get("event", "")))
-            consensus = None
-            if ctx is not None:
-                is_home = str(p.get("selection", "")).startswith(ctx["home_team"])
-                consensus = ctx["anchor_home"] if is_home else 1.0 - ctx["anchor_home"]
+            if ctx is None:
+                # Legacy-path picks (soccer/F1 Haiku sports) carry no coherent
+                # GameOdds context — no consensus prob, no commence_time — and
+                # OddsSnapshot.commence_time rightly rejects "". CLV's pick
+                # leg is only meaningful for engine picks; skip, don't warn-spam
+                # (first live run 2026-07-17 hit exactly this on soccer picks).
+                continue
+            is_home = str(p.get("selection", "")).startswith(ctx["home_team"])
+            consensus = ctx["anchor_home"] if is_home else 1.0 - ctx["anchor_home"]
             insert_odds_snapshot(OddsSnapshot(
                 sport=str(p.get("sport", "")),
                 event=str(p.get("event", "")),
@@ -439,7 +475,7 @@ def _write_pick_snapshots(final_picks: list[dict]) -> int:
                 sportsbook=str(p.get("sportsbook", "unknown")),
                 american_odds=int(p.get("american_odds", 0)),
                 consensus_prob=consensus,
-                commence_time=str(ctx["commence_time"]) if ctx else "",
+                commence_time=str(ctx["commence_time"]),
                 fetched_at=datetime.now(timezone.utc).isoformat(),
                 phase="pick",
             ))
@@ -464,9 +500,13 @@ def _emit_digest(report: RunReport) -> None:
         print(f"\n{digest}\n")
         return
     try:
-        send_message(digest)
-    except Exception as e:
+        delivered = send_message(digest)
+    except Exception as e:  # send_message shouldn't raise, but the digest must survive
         print(f"  [WARN] Telegram digest failed: {e}")
+        delivered = False
+    if not delivered:
+        # send_message reports failure via its return value (it never raises) —
+        # the stdout fallback keeps the digest visible in the launchd log.
         print(f"\n{digest}\n")
 
 
@@ -598,11 +638,30 @@ def main():
 
     if not DRY_RUN:
         if not CLOUD_MODE:
-            save_picks(final_picks, current_bankroll)
-            print(f"  ✓ {len(final_picks)} picks saved to tracker database.")
+            saved, skipped = save_picks(final_picks, current_bankroll)
+            print(f"  ✓ {saved} picks saved to tracker database"
+                  + (f" ({skipped} already saved earlier today)." if skipped else "."))
+            if skipped:
+                report.sport("all").note(
+                    f"{skipped} pick(s) skipped as already saved today (idempotency guard)"
+                )
             snaps = _write_pick_snapshots(final_picks)
             if snaps:
                 print(f"  ✓ {snaps} pick-time odds snapshots stored (CLV leg 1).")
+            if saved > 0:
+                # The picks card was previously cloud-mode-only — local runs
+                # sent just the counts digest, never the actual picks.
+                try:
+                    from notifications.sender import (
+                        format_picks_saved_confirmation,
+                        send_message,
+                    )
+                    if send_message(
+                        format_picks_saved_confirmation(final_picks, current_bankroll)
+                    ):
+                        print("  ✓ Telegram picks card sent.")
+                except Exception as e:
+                    print(f"  [WARN] Telegram picks card failed: {e}")
             try:
                 excel_path = export_to_excel()
                 print(f"  ✓ Excel tracker updated: {excel_path}")

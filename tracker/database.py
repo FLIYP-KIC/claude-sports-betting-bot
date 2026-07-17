@@ -198,6 +198,22 @@ def get_performance_summary() -> dict:
         return d
 
 
+def todays_pick_keys(game_date) -> set[tuple[str, str, str]]:
+    """(sport, event, selection) keys already saved for `game_date`.
+
+    Idempotency lookup for run_daily.save_picks(): both daily scheduled jobs
+    (picks-morning and digest-noon) run the live pipeline, so the second run
+    must be able to recognize picks the first already took. Sport is lowered
+    to match save_picks' key normalization.
+    """
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT sport, event, selection FROM picks WHERE game_date = ?",
+            (game_date.isoformat(),),
+        ).fetchall()
+    return {(str(r[0]).lower(), str(r[1]), str(r[2])) for r in rows}
+
+
 def get_gradable_bets(as_of: date | None = None) -> list[dict]:
     """Pending bets ready to grade: status='pending' AND the pick's
     game_date <= as_of (defaults to today).
