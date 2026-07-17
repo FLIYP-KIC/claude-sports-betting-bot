@@ -24,6 +24,7 @@ class SportReport:
     candidates: int = 0
     dropped_zero_stake: int = 0
     dropped_odds_band: int = 0
+    dropped_ev_floor: int = 0
     vetoed: int = 0
     final_picks: int = 0
     best_rejected_ev: float | None = None
@@ -83,7 +84,8 @@ def _format_sport_line(sr: SportReport) -> str:
     pick_word = "pick" if sr.final_picks == 1 else "picks"
     line = (
         f"{sr.sport.upper()}: {sr.games_found} games, {sr.odds_matched} odds, "
-        f"{sr.candidates} candidates, {sr.dropped_zero_stake} dropped $0-stake, "
+        f"{sr.candidates} candidates, {sr.dropped_ev_floor} dropped EV-floor, "
+        f"{sr.dropped_zero_stake} dropped $0-stake, "
         f"{sr.dropped_odds_band} dropped band, {sr.final_picks} {pick_word}"
     )
     if sr.vetoed:

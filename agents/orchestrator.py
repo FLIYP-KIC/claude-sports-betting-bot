@@ -18,10 +18,12 @@ from config import (
     MAX_PICKS_PER_SPORT,
     MAX_PICKS_PER_DAY,
     MAX_DAILY_EXPOSURE_PCT,
+    DECISION_MIN_EV,
 )
 from agents.prompts import ORCHESTRATOR_SYSTEM
 from agents.tracing import traced_generation
 from analysis.bankroll import BankrollState, is_drawdown_halted, size_bet
+from analysis.edge import calculate_ev
 from tracker.database import get_performance_summary
 
 if TYPE_CHECKING:
@@ -133,14 +135,36 @@ def orchestrate_daily_picks(
     for sport, picks in all_candidate_picks.items():
         for pick in picks:
             try:
+                win_prob = float(pick.get("model_win_prob", 0.5))
+                odds = int(pick.get("american_odds", -110))
+                enriched = dict(pick)
+                enriched["sport"] = sport
+
+                # RECOMPUTE EV from (win_prob, odds) — never trust a
+                # candidate's self-reported "ev". Legacy-path (Haiku) sports
+                # emit hallucinated ev fields that can contradict their own
+                # win_prob: the 2026-07-17 live run shipped an "EV -2.4%"
+                # soccer pick whose stated 48% @ +120 actually computes to
+                # +5.6%. Engine (MLB) candidates are unaffected — their ev
+                # is already this exact computation (analysis/decision.py).
+                enriched["ev"] = round(calculate_ev(win_prob, odds), 4)
+
+                # Uniform EV floor: the same DECISION_MIN_EV gate the MLB
+                # engine applies, now enforced for EVERY candidate at
+                # selection. The old Opus prompt said "never recommend
+                # negative EV"; the deterministic path must say it in code.
+                if enriched["ev"] < DECISION_MIN_EV:
+                    if report is not None:
+                        report.sport(sport).dropped_ev_floor += 1
+                    _record_rejected(report, sport, enriched)
+                    continue
+
                 dollars = size_bet(
-                    win_prob=float(pick.get("model_win_prob", 0.5)),
-                    american_odds=int(pick.get("american_odds", -110)),
+                    win_prob=win_prob,
+                    american_odds=odds,
                     state=state,
                 )
-                enriched = dict(pick)
                 enriched["recommended_dollars"] = dollars
-                enriched["sport"] = sport
                 if dollars <= 0.0:
                     # Sub-floor (or no-edge) Kelly stake — drop before selection
                     # rather than forwarding a $0 "pick" downstream.

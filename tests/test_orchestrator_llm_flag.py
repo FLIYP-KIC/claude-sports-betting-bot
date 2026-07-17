@@ -123,7 +123,7 @@ def test_flag_unset_caps_and_report_bookkeeping_still_work(monkeypatch):
     candidates = {
         "mlb": [
             candidate(event="Healthy Game", model_win_prob=0.58, ev=0.05),
-            candidate(event="Subfloor Game", model_win_prob=0.53, ev=0.01),  # $0 stake
+            candidate(event="Subfloor Game", model_win_prob=0.26, american_odds=300, ev=0.04),  # $0 stake
         ],
         "nba": [
             candidate(sport="nba", event="Longshot Game", american_odds=450, ev=0.15),  # band
@@ -137,8 +137,8 @@ def test_flag_unset_caps_and_report_bookkeeping_still_work(monkeypatch):
     assert report.sport("mlb").final_picks == 1
     assert report.sport("mlb").dropped_zero_stake == 1
     assert report.sport("nba").dropped_odds_band == 1
-    assert report.sport("mlb").best_rejected_ev == pytest.approx(0.01)
-    assert report.sport("nba").best_rejected_ev == pytest.approx(0.15)
+    assert report.sport("mlb").best_rejected_ev == pytest.approx(0.04, abs=1e-3)   # recomputed 0.26@+300
+    assert report.sport("nba").best_rejected_ev == pytest.approx(2.19, abs=1e-2)   # recomputed 0.58@+450
 
 
 def test_flag_unset_respects_pick_caps(monkeypatch):

@@ -128,8 +128,8 @@ def test_to_text_renders_full_sport_line_with_counts_and_best_rejected_ev():
     text = report.to_text()
 
     assert (
-        "MLB: 12 games, 11 odds, 3 candidates, 1 dropped $0-stake, "
-        "0 dropped band, 2 picks (best rejected EV +1.9%)"
+        "MLB: 12 games, 11 odds, 3 candidates, 0 dropped EV-floor, "
+        "1 dropped $0-stake, 0 dropped band, 2 picks (best rejected EV +1.9%)"
     ) in text
 
 
@@ -146,7 +146,10 @@ def test_to_text_zero_picks_still_conveys_why():
 
     text = report.to_text()
 
-    assert "NBA: 8 games, 8 odds, 2 candidates, 2 dropped $0-stake, 0 dropped band, 0 picks" in text
+    assert (
+        "NBA: 8 games, 8 odds, 2 candidates, 0 dropped EV-floor, "
+        "2 dropped $0-stake, 0 dropped band, 0 picks"
+    ) in text
     assert "-1.2%" in text
 
 
