@@ -31,6 +31,7 @@ LABELS=(
     com.amilli.digest-noon
     com.amilli.autograde-nightly
     com.amilli.picks-f1
+    com.amilli.close-capture
 )
 
 log() { printf '%s\n' "$*"; }

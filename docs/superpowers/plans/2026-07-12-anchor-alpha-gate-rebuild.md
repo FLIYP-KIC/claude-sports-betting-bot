@@ -125,7 +125,7 @@ Files: `pipeline/odds.py` (REWRITE, keep back-compat facade), `analysis/edge.py`
 **Acceptance:** dry-run shows coherent per-book markets, a consensus probability, real pitcher
 FIP numbers; the −10000-style placeholder cannot influence any consensus; suite green.
 
-### Phase 2 — Real probability engine, MLB first  `[CODE COMPLETE 2026-07-12 — 369 tests; only T2.9 live dry-run (≈Jul 17) open]`
+### Phase 2 — Real probability engine, MLB first  `[DONE 2026-07-17 — validated live, merged to main]`
 
 Files: `analysis/mlb_alpha.py` (NEW), `analysis/blend.py` (NEW), `analysis/decision.py` (NEW),
 `agents/veto.py` (NEW), `agents/explainer.py` (NEW), `config.py`, `run_daily.py`,
@@ -140,7 +140,7 @@ Files: `analysis/mlb_alpha.py` (NEW), `analysis/blend.py` (NEW), `analysis/decis
 - [x] T2.6 `agents/explainer.py`: one call (SUBAGENT_MODEL) rendering final picks into human reasoning strings; deterministic template fallback on any failure.
 - [x] T2.7 Orchestrator: deterministic path becomes the default (drawdown halt → $0 drop → band → caps). Opus prompt path only when `ORCHESTRATOR_LLM=1`.
 - [x] T2.8 `tests/test_planted_edge_e2e.py`: synthetic 2-book coherent odds where books price home at 50% but alpha inputs imply 58% ⇒ with w=0.25 blend ≈ 52% ⇒ EV at −102 ≈ +3.0% ⇒ **exactly one pick emerges end-to-end** (no network, no LLM). Plus: neutral-alpha scenario ⇒ zero picks (proves no-edge honesty). This is the test that would have caught the original circularity.
-- [ ] T2.9 Suite green ✅ (369). REMAINING: live `--dry-run` on a real MLB slate (post All-Star break ≈ Jul 17) — the only open Phase-2 box.
+- [x] T2.9 Live `--dry-run` executed 2026-07-17 (post All-Star break, real slate). Result: **MLB behaved correctly** — 15 games, 15 coherent odds matches, alpha computed real probabilities on 12/15 (3 abstained on missing starter data, confirmed one is a doubleheader nightcap with genuinely blank probable-pitcher fields), zero cleared the +3% EV gate → **zero MLB picks, correctly explained in the digest** (this is the intended "no forced bets" behavior, not a malfunction — the backtest already showed the alpha has real skill; a single day not clearing the bar on an efficient market is expected). Legacy LLM-driven sports (F1/soccer — untouched by this rebuild) produced real picks and, in doing so, **exposed one genuine bug**: `agents/explainer.py`'s `{event: sentence}` response schema collided when two picks shared an event string (two F1 podium props both under "Belgian Grand Prix 2026"), silently misattributing one pick's reasoning onto another. Numeric fields (odds/EV/win_prob/stake) were never affected — reasoning text only. Fixed same-day (commit `ad74c64`): explainer now matches sentences by array position, which cannot collide; added a permanent regression test; re-ran the dry run against the same live slate and confirmed each pick now carries its own correct reasoning. 597/597 tests.
 
 **Acceptance:** on a real slate the digest shows per-game anchor/alpha/blend/EV and either
 justified picks or "closest miss +X%"; planted-edge e2e test locks the property forever.
@@ -264,3 +264,39 @@ run_daily + a pre-start capture (finishes Phase 3, stays on PR #2); (b) T2.9 liv
   docs/backtests/mlb-20260714.md. PUNCH LIST add: scripts/calibrate_models.py legacy template
   would CLOBBER the isotonic functions if rerun — update its template before any future use.
   Suite 596/596. PR #3 complete. Whole stack ready for post-break sequence (§8 runbook).
+
+---
+
+## 9. DEPLOYED — 2026-07-17
+
+All three PRs merged to `main` in order and launchd installed on the Mac mini. The system is
+now live and autonomous.
+
+| Step | Result |
+|---|---|
+| T2.9 live dry-run | PASS (see Phase 2 note above) — 1 real bug found (explainer event-collision) and fixed same-day, commit `ad74c64` |
+| PR #1 merge | `60661e1` — 2026-07-17 14:51 UTC |
+| PR #2 merge | (retargeted to main) — 2026-07-17 14:52 UTC |
+| PR #3 merge | (retargeted to main) — 2026-07-17 14:52 UTC |
+| main suite (real checkout, real .venv) | 597/597 green |
+| launchd install | 5/5 jobs bootstrapped — **fixed a gap found during deploy**: `install_launchd.sh`'s `LABELS` array (used by `--uninstall`/status) predated `com.amilli.close-capture.plist` and would have orphaned it on a future uninstall; added before running |
+
+**Live schedule (this Mac, fixed-MST clock, EDT-period mapping active through ~Nov):**
+
+| Job | Local time | ET target | Fires |
+|---|---|---|---|
+| com.amilli.picks-morning | 07:00 daily | 10:00 | run_daily.py |
+| com.amilli.digest-noon | 09:00 daily | 12:00 | run_daily.py (safety-net digest) |
+| com.amilli.autograde-nightly | 22:30 daily | 01:30 | scripts/auto_grade.py |
+| com.amilli.close-capture | 15:45 daily | 18:45 | scripts/capture_closing.py |
+| com.amilli.picks-f1 | Sat 13:00 | Sat 16:00 | run_daily.py (race weekends) |
+
+Today's 07:00 window had already passed when installed (07:54 at install time) — first fully
+unattended run is picks-morning tomorrow; digest-noon (09:00) and close-capture (15:45) both
+fire later TODAY, giving same-day unattended validation. Reminder for ~early November: EST
+period begins, add +1h to every Hour value per each plist's own header, re-run the installer.
+
+**What's next:** watch the digest for a few days (≥95% of scheduled runs should produce one),
+confirm first CLV rows once a pick both saves and closes, then Phase 5 (Optic Odds key →
+UFC/tennis/props, soccer/totals models, NBA activation after October backtest, dashboard
+rebuild) whenever there's appetite — nothing in Phase 5 blocks daily operation.
