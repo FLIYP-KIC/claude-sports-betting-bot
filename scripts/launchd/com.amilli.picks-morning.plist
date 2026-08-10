@@ -30,6 +30,17 @@
   this file's assumption) and adjust Hour below if wrong, then re-run
   scripts/install_launchd.sh to reload.
   ────────────────────────────────────────────────────────────────────────
+  ── Why the logs live in ~/Library/Logs/amilli, not in the project ────────
+  launchd's xpcproxy opens StandardOutPath/StandardErrorPath BEFORE exec'ing
+  the program. The project tree is under ~/Documents, which macOS protects
+  with TCC; once a log file there carries a stale com.apple.macl grant,
+  xpcproxy is denied file-read-data on it, posix_spawn fails with EPERM, and
+  the job dies in ~20ms having produced NO output anywhere except the unified
+  system log. That silently killed every scheduled run between 2026-07-17 and
+  2026-07-22. ~/Library/Logs is not TCC-protected, so it cannot recur.
+  To diagnose a repeat, run "log show" over the last day filtering the
+  predicate on eventMessage CONTAINS "amilli" (see docs/ops runbook).
+  ────────────────────────────────────────────────────────────────────────
 -->
 <plist version="1.0">
 <dict>
@@ -54,10 +65,10 @@
 	</dict>
 
 	<key>StandardOutPath</key>
-	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/data/logs/picks-morning.out.log</string>
+	<string>/Users/foleyfamily/Library/Logs/amilli/picks-morning.out.log</string>
 
 	<key>StandardErrorPath</key>
-	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/data/logs/picks-morning.err.log</string>
+	<string>/Users/foleyfamily/Library/Logs/amilli/picks-morning.err.log</string>
 
 	<key>RunAtLoad</key>
 	<false/>

@@ -21,6 +21,11 @@
 set -euo pipefail
 
 PROJECT_ROOT="/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot"
+# Logs deliberately live OUTSIDE the project tree. ~/Documents is TCC-protected;
+# launchd's xpcproxy opens StandardOutPath before exec, and a stale
+# com.apple.macl grant on a log file there makes posix_spawn fail with EPERM,
+# killing the job in ~20ms with no output. See any scripts/launchd/*.plist header.
+LOG_DIR="$HOME/Library/Logs/amilli"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLIST_SRC_DIR="$SCRIPT_DIR/launchd"
 PLIST_DEST_DIR="$HOME/Library/LaunchAgents"
@@ -80,8 +85,8 @@ install_all() {
     fi
 
     mkdir -p "$PLIST_DEST_DIR"
-    mkdir -p "$PROJECT_ROOT/data/logs"
-    log "Log directory ready: $PROJECT_ROOT/data/logs"
+    mkdir -p "$LOG_DIR"
+    log "Log directory ready: $LOG_DIR"
 
     shopt -s nullglob
     plists=("$PLIST_SRC_DIR"/*.plist)
