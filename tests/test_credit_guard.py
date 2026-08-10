@@ -115,15 +115,21 @@ def test_low_credits_skips_every_odds_fetch(monkeypatch):
     assert run_daily._ODDS_FETCH_DISABLED is True
 
 
-def test_low_credits_notes_every_in_season_odds_dependent_sport(monkeypatch):
+def test_low_credits_notes_every_enabled_in_season_odds_dependent_sport(monkeypatch):
     _, captured = _wire_common(monkeypatch, credits=10)
 
     run_daily.main()
 
     report = captured["report"]
     expected_note = "odds fetch skipped: credits low (10)"
-    for sport in ("nba", "mlb", "nfl", "soccer"):
-        assert expected_note in report.sport(sport).notes, f"{sport} missing guard note"
+    # Only ENABLED sports (config.ENABLED_SPORTS) reach the report at all now.
+    # mlb is enabled + in-season in October, so it carries the guard note.
+    assert expected_note in report.sport("mlb").notes, "mlb missing guard note"
+    # Disabled sports are fully suppressed — no report entry, so no guard note.
+    for sport in ("nba", "nfl", "soccer"):
+        assert expected_note not in report.sport(sport).notes, (
+            f"{sport} is disabled and must not appear in the digest"
+        )
 
 
 def test_healthy_credits_do_not_skip_odds_fetch(monkeypatch):

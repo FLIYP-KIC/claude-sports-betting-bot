@@ -16,6 +16,7 @@ from config import (
     OPTIC_ODDS_API_KEY,
     MAX_DAILY_EXPOSURE_PCT,
     TELEGRAM_BOT_TOKEN,
+    is_sport_enabled,
 )
 from pipeline.odds import OddsClient
 from pipeline.run_report import RunReport
@@ -153,6 +154,9 @@ def maybe_add_sport_data(
     target_date: date,
     report: RunReport | None = None,
 ) -> None:
+    if not is_sport_enabled(sport):
+        # Fully suppressed: no fetch, no report entry, no digest line.
+        return
     if not is_sport_in_season(sport, target_date):
         print(f"  [{sport.upper()}] skipped: off-season")
         if report is not None:
@@ -543,7 +547,7 @@ def main():
         guard_note = f"odds fetch skipped: credits low ({credits})"
         print(f"  [WARN] {guard_note}")
         for guarded_sport in ("nba", "mlb", "nfl", "soccer"):
-            if is_sport_in_season(guarded_sport, run_date):
+            if is_sport_enabled(guarded_sport) and is_sport_in_season(guarded_sport, run_date):
                 report.sport(guarded_sport).note(guard_note)
 
     print("[1/3] Fetching sport data...")
@@ -556,23 +560,29 @@ def main():
     if optic_client:
         maybe_add_sport_data(data_by_sport, "ufc", build_ufc_payload, run_date, report)
         maybe_add_sport_data(data_by_sport, "tennis", build_tennis_payload, run_date, report)
-    else:
-        report.sport("ufc").note("skipped: OPTIC_ODDS_API_KEY not set")
-        report.sport("tennis").note("skipped: OPTIC_ODDS_API_KEY not set")
+    elif is_sport_enabled("ufc") or is_sport_enabled("tennis"):
+        # Only surface the missing-key notice for sports we actually want to run.
+        if is_sport_enabled("ufc"):
+            report.sport("ufc").note("skipped: OPTIC_ODDS_API_KEY not set")
+        if is_sport_enabled("tennis"):
+            report.sport("tennis").note("skipped: OPTIC_ODDS_API_KEY not set")
 
     # F1 — active on race weekends only (FastF1 detects this automatically)
-    try:
-        f1 = build_f1_payload()
-        if f1.get("event"):          # F1 payload keyed by event, not games
-            data_by_sport["f1"] = f1
-            report.sport("f1").note(f"race weekend: {f1.get('event')} (event payload, no games list)")
-    except Exception as e:
-        print(f"  [F1] skipped: {e}")
-        report.sport("f1").note(f"skipped: {e}")
+    if is_sport_enabled("f1"):
+        try:
+            f1 = build_f1_payload()
+            if f1.get("event"):          # F1 payload keyed by event, not games
+                data_by_sport["f1"] = f1
+                report.sport("f1").note(f"race weekend: {f1.get('event')} (event payload, no games list)")
+        except Exception as e:
+            print(f"  [F1] skipped: {e}")
+            report.sport("f1").note(f"skipped: {e}")
 
     # MLB: deterministic engine, no LLM in the probability path (T2.4)
     mlb_candidates: list[dict] = []
-    if is_sport_in_season("mlb", run_date):
+    if not is_sport_enabled("mlb"):
+        pass  # fully suppressed — no fetch, no report entry
+    elif is_sport_in_season("mlb", run_date):
         try:
             mlb_candidates = build_mlb_candidates(report)
         except Exception as e:
@@ -601,7 +611,8 @@ def main():
 
     print(f"\n[2/3] Running Claude sub-agents ({len(data_by_sport)} sports)...")
     candidates = run_all_sport_agents(data_by_sport)
-    candidates["mlb"] = mlb_candidates
+    if is_sport_enabled("mlb"):
+        candidates["mlb"] = mlb_candidates
     total = sum(len(v) for v in candidates.values())
     print(f"  Total candidates: {total}")
     for sport, picks in candidates.items():

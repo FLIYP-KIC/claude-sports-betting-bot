@@ -47,6 +47,24 @@ def odds_band_for(sport: str) -> tuple[int, int]:
     """Return the (min, max) american-odds band for a sport, honoring overrides."""
     return SPORT_ODDS_OVERRIDES.get(sport.lower(), (ODDS_MIN_AMERICAN, ODDS_MAX_AMERICAN))
 
+# Which sports the local runner actually fetches, prices, and reports.
+# A sport NOT in this set is fully suppressed: never fetched, never scored, and
+# never shown in the Telegram digest (not even a "skipped: off-season" line).
+# This is the single knob for "which sports are we betting right now" — edit it
+# as seasons change or as new real models come online. Names are lowercase and
+# must match the keys used throughout run_daily.py / RunReport.
+#   mlb — real Anchor+Alpha+Gate probability engine (in season)
+#   f1  — legacy LLM path, active on race weekends only
+# Off / parked until their season or a real model/API key lands:
+#   nba (off-season; alpha built but unwired), nfl (off-season),
+#   soccer (legacy LLM, no real model), ufc + tennis (need OPTIC_ODDS_API_KEY).
+ENABLED_SPORTS: set[str] = {"mlb", "f1"}
+
+
+def is_sport_enabled(sport: str) -> bool:
+    return sport.lower() in ENABLED_SPORTS
+
+
 # The Odds API sport keys
 SPORT_KEYS = {
     "nba":    "basketball_nba",
