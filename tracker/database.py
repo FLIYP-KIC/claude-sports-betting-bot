@@ -176,8 +176,35 @@ def get_all_bets(limit: int = 200) -> list[dict]:
         return [dict(r) for r in rows]
 
 
+def void_bet(bet_id: int, reason: str) -> bool:
+    """Retire a bet that can never be graded, without touching the bankroll.
+
+    Used for picks on sports the grader cannot resolve (F1 — auto_grade.py
+    reports "ESPN grading not supported for this sport"), which would otherwise
+    sit status='pending' forever and be rescanned nightly by close-capture and
+    auto-grade.
+
+    Voided rows stay in the table for history but are excluded from
+    get_performance_summary() — see the WHERE clause there. profit_loss is
+    forced to 0.0 so a void can never move P/L.
+
+    Returns True when a row transitioned to void, False when the id is unknown
+    or already void (idempotent — safe to re-run).
+    """
+    with get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE bets SET status='void', profit_loss=0.0, graded_at=?, "
+            "actual_result=? WHERE id=? AND status != 'void'",
+            (datetime.now().isoformat(), f"VOID: {reason}", bet_id),
+        )
+        return cur.rowcount > 0
+
+
 def get_performance_summary() -> dict:
     with get_connection() as conn:
+        # 'void' is excluded alongside 'pending': a voided bet never settled, so
+        # counting it would inflate total_bets and add its stake to
+        # total_wagered, silently deflating ROI.
         row = conn.execute("""
             SELECT
                 COUNT(*) as total_bets,
@@ -185,7 +212,7 @@ def get_performance_summary() -> dict:
                 SUM(CASE WHEN status='lost' THEN 1 ELSE 0 END) as losses,
                 SUM(amount_wagered) as total_wagered,
                 SUM(profit_loss) as total_pl
-            FROM bets WHERE status != 'pending'
+            FROM bets WHERE status NOT IN ('pending', 'void')
         """).fetchone()
         d = dict(row)
         wagered = d["total_wagered"] or 0

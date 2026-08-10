@@ -54,11 +54,17 @@ def odds_band_for(sport: str) -> tuple[int, int]:
 # as seasons change or as new real models come online. Names are lowercase and
 # must match the keys used throughout run_daily.py / RunReport.
 #   mlb — real Anchor+Alpha+Gate probability engine (in season)
-#   f1  — legacy LLM path, active on race weekends only
 # Off / parked until their season or a real model/API key lands:
 #   nba (off-season; alpha built but unwired), nfl (off-season),
 #   soccer (legacy LLM, no real model), ufc + tennis (need OPTIC_ODDS_API_KEY).
-ENABLED_SPORTS: set[str] = {"mlb", "f1"}
+#   f1  — dropped 2026-08-09. Legacy LLM path with no real model, and BOTH
+#         feedback legs are missing: auto_grade.py cannot grade F1 ("ESPN
+#         grading not supported for this sport") and the legacy path emits no
+#         coherent GameOdds context, so no 'pick' snapshot and therefore no
+#         CLV. It produced picks that could never be scored, graded, or
+#         learned from — 26 permanently-pending bets by the time it was cut.
+#         Re-enable only alongside real grading + snapshot support.
+ENABLED_SPORTS: set[str] = {"mlb"}
 
 
 def is_sport_enabled(sport: str) -> bool:
