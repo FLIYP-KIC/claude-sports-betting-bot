@@ -31,12 +31,15 @@ PLIST_SRC_DIR="$SCRIPT_DIR/launchd"
 PLIST_DEST_DIR="$HOME/Library/LaunchAgents"
 UID_DOMAIN="gui/$(id -u)"
 
+# Keep in sync with scripts/launchd/*.plist. Used by --uninstall and status;
+# a label missing here is silently orphaned on uninstall (that is exactly what
+# happened to close-capture before 2026-07-17).
 LABELS=(
     com.amilli.picks-morning
     com.amilli.digest-noon
     com.amilli.autograde-nightly
-    com.amilli.picks-f1
     com.amilli.close-capture
+    com.amilli.weekly-summary
 )
 
 log() { printf '%s\n' "$*"; }

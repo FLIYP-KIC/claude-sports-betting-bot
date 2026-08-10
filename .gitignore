@@ -18,3 +18,6 @@ credentials/
 data/f1_cache/
 .superpowers/
 data/logs/
+
+# SQLite backups taken before destructive migrations
+data/*.backup-*

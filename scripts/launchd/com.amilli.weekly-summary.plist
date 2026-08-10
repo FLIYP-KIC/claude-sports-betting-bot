@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.amilli.weekly-summary (T3.3 leg 3)
+
+  Weekly CLV/ROI digest -> Telegram. Reports the plan's headline KPI (avg CLV
+  of the last 30 picks > 0) plus graded volume and ROI. Mondays, so the window
+  covers a complete Sun-Sat slate.
+
+  ── ET-vs-local caveat (read before editing Hour/Minute) ──────────────────
+  TARGET: Monday 10:30 AM US Eastern. StartCalendarInterval fires by THIS
+  MAC'S LOCAL CLOCK — launchd has no timezone field. This Mac runs a FIXED
+  MST clock (UTC-7, no DST), so the ET offset is seasonal:
+
+    EDT months (~mid-Mar .. early-Nov, i.e. NOW):  offset 3h -> 10:30 ET = 07:30 local  [ACTIVE BELOW]
+    EST months (~early-Nov .. mid-Mar):            offset 2h -> 10:30 ET = 08:30 local  [set Hour to 8 around the Nov switch]
+
+  Weekday 1 = Monday (launchd: 0 and 7 both mean Sunday). Offset 30 minutes
+  from com.amilli.picks-morning (07:00) so the two never contend for the
+  Odds API or the SQLite write lock.
+
+  ── Why the logs live in ~/Library/Logs/amilli, not in the project ────────
+  launchd's xpcproxy opens StandardOutPath/StandardErrorPath BEFORE exec'ing
+  the program. The project tree is under ~/Documents, which macOS protects
+  with TCC; once a log file there carries a stale com.apple.macl grant,
+  xpcproxy is denied file-read-data, posix_spawn fails with EPERM, and the
+  job dies in ~20ms having produced NO output anywhere except the unified
+  system log. That silently killed every scheduled run between 2026-07-17 and
+  2026-07-22. ~/Library/Logs is not TCC-protected, so it cannot recur.
+  To diagnose a repeat, run "log show" over the last day filtering the
+  predicate on eventMessage CONTAINS "amilli".
+  ────────────────────────────────────────────────────────────────────────
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amilli.weekly-summary</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv/bin/python</string>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/scripts/weekly_summary.py</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot</string>
+
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Weekday</key>
+		<integer>1</integer>
+		<key>Hour</key>
+		<integer>7</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+
+	<key>StandardOutPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/weekly-summary.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/weekly-summary.err.log</string>
+
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>
