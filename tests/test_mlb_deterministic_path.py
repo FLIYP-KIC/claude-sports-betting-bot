@@ -11,6 +11,18 @@ from pipeline.odds import BookQuote, OddsGame
 from pipeline.run_report import RunReport
 
 
+# Both the game stub and the odds stub must land on the SAME ET calendar day,
+# because build_mlb_candidates() runs each list through filter_games_for_date().
+# These used to be wall-clock derived (game_date=today_et(), commence=now+6h),
+# which silently broke after ~18:00 ET: now+6h rolled past ET midnight, the
+# odds game was filtered to "tomorrow", no game matched, and the tests failed
+# with an empty candidate list. Pinning both to one fixed instant makes the
+# suite deterministic at any hour. 23:00 UTC = 19:00 EDT, safely mid-evening
+# on FIXED_ET_DATE. Nothing downstream gates on commence_time being future.
+FIXED_ET_DATE = date(2026, 8, 9)
+FIXED_COMMENCE_UTC = datetime(2026, 8, 9, 23, 0, tzinfo=timezone.utc)
+
+
 def _mlb_game_stub() -> SimpleNamespace:
     return SimpleNamespace(
         home_team="Detroit Tigers",
@@ -18,7 +30,7 @@ def _mlb_game_stub() -> SimpleNamespace:
         home_pitcher="Ace Starter",
         away_pitcher="Weak Starter",
         venue="Comerica Park",
-        game_date=run_daily.today_et(),
+        game_date=FIXED_ET_DATE,
     )
 
 
@@ -26,7 +38,7 @@ def _odds_game() -> OddsGame:
     return OddsGame(
         game_id="t24-1",
         sport_key="baseball_mlb",
-        commence_time=datetime.now(timezone.utc) + timedelta(hours=6),
+        commence_time=FIXED_COMMENCE_UTC,
         home_team="Detroit Tigers",
         away_team="Kansas City Royals",
         h2h=[
@@ -47,6 +59,9 @@ PITCHERS = {
 
 
 def _wire(monkeypatch, records, pitchers):
+    # Pin "today" so filter_games_for_date() agrees with the pinned stubs above
+    # no matter what hour the suite runs at.
+    monkeypatch.setattr(run_daily, "today_et", lambda: FIXED_ET_DATE)
     monkeypatch.setattr(run_daily, "mlb_games", lambda: [_mlb_game_stub()])
     monkeypatch.setattr(
         run_daily.odds_client, "get_odds", lambda sport_key: [_odds_game()]
