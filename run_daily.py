@@ -246,6 +246,50 @@ def build_mlb_payload() -> dict:
     return {"games": enriched}
 
 
+def _collect_mlb_weather(games: list) -> int:
+    """Record weather for every MLB game on the slate. Returns rows written.
+
+    Runs unconditionally on every MLB run. The moneyline engine does not read
+    weather — a totals model will, and Open-Meteo serves CURRENT conditions
+    only, so a day not captured is a day lost forever. Collecting now means
+    the totals model arrives with real history instead of an empty table.
+
+    Entirely best-effort: any failure is logged and skipped. Weather must
+    never be able to block a pick.
+    """
+    from pipeline.weather import get_venue_coordinates, get_weather_by_venue_id
+    from tracker.database import insert_game_weather
+
+    written = 0
+    for g in games:
+        venue_id = getattr(g, "venue_id", 0) or 0
+        if not venue_id:
+            continue
+        try:
+            w = get_weather_by_venue_id(venue_id)
+            if w is None:
+                continue
+            coords = get_venue_coordinates(venue_id) or {}
+            written += 1 if insert_game_weather({
+                "game_date": getattr(g, "game_date", ""),
+                "event": f"{g.home_team} vs {g.away_team}",
+                "venue": g.venue,
+                "venue_id": venue_id,
+                "temperature_f": w.temperature_f,
+                "wind_speed_mph": w.wind_speed_mph,
+                "wind_direction_deg": w.wind_direction_deg,
+                "azimuth_deg": coords.get("azimuth"),
+                "elevation_ft": coords.get("elevation"),
+                "precipitation_mm": w.precipitation_mm,
+                "description": w.description,
+            }) else 0
+        except Exception as e:
+            print(f"  [weather] skipped {getattr(g, 'venue', '?')}: {e}")
+    if written:
+        print(f"  [weather] recorded {written} venue observation(s)")
+    return written
+
+
 def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     """MLB candidates via the deterministic engine (Phase 2, T2.4).
 
@@ -267,6 +311,8 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     odds = filter_games_for_date(_fetch_odds("baseball_mlb"))
     odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
     records = fetch_mlb_team_records()
+
+    _collect_mlb_weather(games)
 
     sr = report.sport("mlb") if report is not None else None
     if sr is not None:

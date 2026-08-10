@@ -14,6 +14,7 @@ class MLBGame:
     home_pitcher: str
     away_pitcher: str
     venue: str
+    venue_id: int = 0
 
 
 def get_todays_games() -> list[MLBGame]:
@@ -32,6 +33,7 @@ def get_todays_games() -> list[MLBGame]:
                 home_pitcher=g.get("home_probable_pitcher", "TBD"),
                 away_pitcher=g.get("away_probable_pitcher", "TBD"),
                 venue=g.get("venue_name", ""),
+                venue_id=g.get("venue_id", 0) or 0,
             ))
         return games
     except Exception:

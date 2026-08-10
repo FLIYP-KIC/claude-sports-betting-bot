@@ -84,6 +84,32 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_odds_snapshots_lookup
                 ON odds_snapshots (event, selection, phase, fetched_at);
+
+            -- Per-game weather, collected on every MLB run whether or not a
+            -- model consumes it yet. The moneyline engine ignores weather;
+            -- a totals model will need it, and Open-Meteo serves current
+            -- conditions only -- history cannot be backfilled later. So we
+            -- start banking it now. azimuth is the plate-to-centerfield
+            -- bearing, which combined with wind_direction_deg yields
+            -- "blowing out to left" rather than a raw compass number.
+            CREATE TABLE IF NOT EXISTS game_weather (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_date TEXT NOT NULL,
+                event TEXT NOT NULL,
+                venue TEXT NOT NULL,
+                venue_id INTEGER,
+                temperature_f REAL,
+                wind_speed_mph REAL,
+                wind_direction_deg REAL,
+                azimuth_deg REAL,
+                elevation_ft REAL,
+                precipitation_mm REAL,
+                description TEXT,
+                fetched_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_game_weather_lookup
+                ON game_weather (game_date, event);
         """)
         _ensure_column(conn, "bets", "closing_odds", "INTEGER")
         _ensure_column(conn, "bets", "clv_points", "REAL")
@@ -174,6 +200,42 @@ def get_all_bets(limit: int = 200) -> list[dict]:
             "ORDER BY b.placed_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def insert_game_weather(row: dict) -> int:
+    """Store one game's weather observation. Best-effort; returns 0 on failure.
+
+    Idempotent per (game_date, event, description+temp) is deliberately NOT
+    enforced: multiple observations per day are useful — conditions at the
+    07:00 run and the 09:00 run differ, and a totals model wants the reading
+    nearest first pitch.
+    """
+    try:
+        with get_connection() as conn:
+            cur = conn.execute(
+                """INSERT INTO game_weather
+                   (game_date, event, venue, venue_id, temperature_f,
+                    wind_speed_mph, wind_direction_deg, azimuth_deg,
+                    elevation_ft, precipitation_mm, description, fetched_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    str(row.get("game_date", "")),
+                    str(row.get("event", "")),
+                    str(row.get("venue", "")),
+                    row.get("venue_id"),
+                    row.get("temperature_f"),
+                    row.get("wind_speed_mph"),
+                    row.get("wind_direction_deg"),
+                    row.get("azimuth_deg"),
+                    row.get("elevation_ft"),
+                    row.get("precipitation_mm"),
+                    str(row.get("description", "")),
+                    datetime.now().isoformat(),
+                ),
+            )
+            return cur.lastrowid or 0
+    except Exception:
+        return 0
 
 
 def void_bet(bet_id: int, reason: str) -> bool:

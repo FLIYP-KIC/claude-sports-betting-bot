@@ -2,8 +2,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 import requests
+import statsapi
 
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
+
+# Venue coordinates resolved from statsapi by venue_id, memoized per process.
+# The STADIUMS dict below is NFL-first and covers barely half the MLB parks
+# (a 15-game slate had 10 unmapped), so MLB resolves by id instead — that is
+# authoritative, complete, and needs no hand-maintenance as parks are renamed.
+_VENUE_COORD_CACHE: dict[int, dict | None] = {}
 
 STADIUMS: dict[str, tuple[float, float]] = {
     # NFL outdoor
@@ -53,11 +60,68 @@ class GameWeather:
         return self.precipitation_mm > 0.5
 
 
+def get_venue_coordinates(venue_id: int) -> Optional[dict]:
+    """Resolve an MLB venue_id to coordinates via statsapi. None on any failure.
+
+    Returns ``{"lat", "lon", "elevation", "azimuth", "name"}``. `azimuth` is the
+    home-plate-to-center-field bearing, which is what turns a raw wind
+    direction into "blowing out to left" — the form a totals model needs.
+
+    Memoized per process: venue coordinates are static, so one lookup per park
+    per run is plenty and keeps this off the critical path.
+    """
+    if venue_id in _VENUE_COORD_CACHE:
+        return _VENUE_COORD_CACHE[venue_id]
+    result: Optional[dict] = None
+    try:
+        payload = statsapi.get("venue", {"venueIds": venue_id, "hydrate": "location"})
+        venues = (payload or {}).get("venues") or []
+        if venues:
+            loc = (venues[0] or {}).get("location") or {}
+            coords = loc.get("defaultCoordinates") or {}
+            lat, lon = coords.get("latitude"), coords.get("longitude")
+            if lat is not None and lon is not None:
+                result = {
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "elevation": loc.get("elevation"),
+                    "azimuth": loc.get("azimuthAngle"),
+                    "name": venues[0].get("name", ""),
+                }
+    except Exception:
+        result = None
+    _VENUE_COORD_CACHE[venue_id] = result
+    return result
+
+
+def get_weather_by_venue_id(venue_id: int) -> Optional[GameWeather]:
+    """Current weather for an MLB venue, resolved by id. None on any failure."""
+    coords = get_venue_coordinates(venue_id)
+    if not coords:
+        return None
+    w = _fetch_open_meteo(coords["lat"], coords["lon"])
+    if w is not None and not w.venue:
+        w.venue = coords.get("name", "")
+    return w
+
+
 def get_game_weather(venue: str) -> Optional[GameWeather]:
+    """Weather by venue NAME (legacy path, NFL-oriented STADIUMS dict).
+
+    Prefer get_weather_by_venue_id() for MLB — see the note on STADIUMS.
+    """
     coords = STADIUMS.get(venue)
     if not coords:
         return None
     lat, lon = coords
+    w = _fetch_open_meteo(lat, lon)
+    if w is not None:
+        w.venue = venue
+    return w
+
+
+def _fetch_open_meteo(lat: float, lon: float) -> Optional[GameWeather]:
+    """Open-Meteo current conditions for a lat/lon. None on any failure."""
     try:
         resp = requests.get(BASE_URL, params={
             "latitude": lat,
@@ -80,7 +144,7 @@ def get_game_weather(venue: str) -> Optional[GameWeather]:
         if precip > 0.5:
             desc_parts.append(f"Precipitation {precip:.1f}mm")
         return GameWeather(
-            venue=venue,
+            venue="",
             temperature_f=current["temperature_2m"],
             wind_speed_mph=wind,
             wind_direction_deg=current["wind_direction_10m"],
