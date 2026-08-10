@@ -152,9 +152,22 @@ _RECORDS_CACHE: dict[str, dict] | None = None
 
 
 def _clear_records_cache() -> None:
-    """Empty the standings memo cache (test hook)."""
+    """Force the next fetch to go upstream (test/ops hook).
+
+    Standings are cached at two levels — the in-process memo below and the
+    cross-process disk cache in fetch_mlb_team_records(). Both must be dropped
+    or "force a refetch" silently wouldn't.
+    """
     global _RECORDS_CACHE
     _RECORDS_CACHE = None
+    try:
+        from datetime import date as _date
+
+        from pipeline.cache import _path_for
+
+        _path_for(f"mlb_standings:{_date.today().isoformat()}").unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def _parse_standings(data: object) -> dict[str, dict]:
@@ -198,8 +211,22 @@ def fetch_mlb_team_records() -> dict[str, dict]:
     if _RECORDS_CACHE is not None:
         return {name: dict(record) for name, record in _RECORDS_CACHE.items()}
     try:
-        records = _parse_standings(statsapi.standings_data())
+        # Disk TTL cache on top of the in-process memo: picks-morning,
+        # digest-noon, and close-capture are separate processes that would
+        # otherwise each re-pull the same standings on the same day. Standings
+        # move at most once a day, so a 6h TTL is conservative. Any cache
+        # failure degrades to the live statsapi call (see pipeline/cache.py).
+        from pipeline.cache import TTL_STANDINGS, cached_call
+        from datetime import date as _date
+
+        records = cached_call(
+            f"mlb_standings:{_date.today().isoformat()}",
+            TTL_STANDINGS,
+            lambda: _parse_standings(statsapi.standings_data()),
+        )
     except Exception:
+        return {}
+    if not records:
         return {}
     _RECORDS_CACHE = records
     return {name: dict(record) for name, record in records.items()}

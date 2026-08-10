@@ -21,3 +21,6 @@ data/logs/
 
 # SQLite backups taken before destructive migrations
 data/*.backup-*
+
+# HTTP/upstream TTL cache (pipeline/cache.py)
+data/cache/
