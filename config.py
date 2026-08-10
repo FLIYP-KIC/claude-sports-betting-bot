@@ -82,7 +82,32 @@ SPORT_KEYS = {
 }
 
 ODDS_REGIONS = "us"
-ODDS_BOOKMAKERS = "draftkings,fanduel,betmgm,caesars,pointsbet"
+
+# ── Sharp anchor vs executable price ──────────────────────────────────────────
+# The whole architecture rests on the market anchor being the best available
+# estimate of true probability, with the alpha nudging it (BLEND_WEIGHTS). An
+# anchor built only from retail books measures our edge against the SOFT line
+# and measures CLV against a soft close. Pinnacle is the reference sharp book:
+# low margin, high limits, and it moves on money rather than on public flow.
+#
+# SHARP_BOOKS price the anchor. EXECUTABLE_BOOKS are where a bet can actually
+# be placed — Pinnacle does not serve US retail customers, so it must NEVER be
+# offered as the executable price or the pipeline would recommend a number
+# that cannot be taken.
+SHARP_BOOKS = ("pinnacle", "lowvig", "betonlineag")
+EXECUTABLE_BOOKS = ("draftkings", "fanduel", "betmgm", "caesars", "pointsbet")
+
+# Requested markets. 'spreads' was dropped 2026-08-09: it was fetched on every
+# call but no decision path ever read it (analysis/decision.py evaluates the
+# moneyline only), and The Odds API bills per market. Dropping it more than
+# funds adding Pinnacle — measured live: this config costs 2 credits/call
+# against the previous 3, while gaining the sharp book.
+ODDS_MARKETS = "h2h,totals"
+
+# The bookmakers param takes precedence over regions and does not multiply
+# cost by region count, so listing Pinnacle here reaches it without paying for
+# the 'eu' region.
+ODDS_BOOKMAKERS = ",".join(EXECUTABLE_BOOKS + SHARP_BOOKS)
 
 # Claude models
 ORCHESTRATOR_MODEL = "claude-opus-4-7"

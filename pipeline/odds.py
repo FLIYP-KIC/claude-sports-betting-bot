@@ -8,7 +8,14 @@ from typing import Optional
 import requests
 
 from analysis.edge import consensus_probs, implied_prob_from_american, novig_power
-from config import ODDS_API_KEY, ODDS_BOOKMAKERS, ODDS_REGIONS
+from config import (
+    EXECUTABLE_BOOKS,
+    ODDS_API_KEY,
+    ODDS_BOOKMAKERS,
+    ODDS_MARKETS,
+    ODDS_REGIONS,
+    SHARP_BOOKS,
+)
 
 BASE_URL = "https://api.the-odds-api.com/v4"
 
@@ -72,28 +79,62 @@ class OddsGame:
     # they make explicit that the best home price and best away price can
     # come from different books.
 
+    def _executable_quotes(self) -> list["BookQuote"]:
+        """h2h quotes from books a US bettor can actually place at.
+
+        Sharp books (Pinnacle et al.) price the anchor but do not serve US
+        retail, so they must never supply the quoted price — otherwise the
+        pipeline recommends a number that cannot be taken. If only sharp books
+        priced this game there is no executable price, and callers get None
+        rather than an unplaceable one.
+
+        This is a denylist, not an allowlist: we already control exactly which
+        books are requested (config.ODDS_BOOKMAKERS), so anything returned
+        that is not explicitly sharp is assumed placeable. An allowlist would
+        silently drop a book's prices the moment it was added to the fetch
+        list but forgotten here.
+        """
+        return [q for q in self.h2h if q.book not in SHARP_BOOKS]
+
     @property
     def best_home(self) -> Optional[tuple[str, int]]:
-        """(book, odds) with the numerically largest home price.
+        """(book, odds) with the numerically largest home price, among books
+        that can actually be bet.
 
         American odds compare correctly as plain numbers for "best for the
         bettor": -105 > -110, and any positive price beats any negative one
         (e.g. +100 > -110), and +150 > +120.
         """
-        if not self.h2h:
+        quotes = self._executable_quotes()
+        if not quotes:
             return None
-        q = max(self.h2h, key=lambda bq: bq.home_odds)
+        q = max(quotes, key=lambda bq: bq.home_odds)
         return (q.book, q.home_odds)
 
     @property
     def best_away(self) -> Optional[tuple[str, int]]:
-        """(book, odds) with the numerically largest away price."""
-        if not self.h2h:
+        """(book, odds) with the numerically largest away price, among books
+        that can actually be bet."""
+        quotes = self._executable_quotes()
+        if not quotes:
             return None
-        q = max(self.h2h, key=lambda bq: bq.away_odds)
+        q = max(quotes, key=lambda bq: bq.away_odds)
         return (q.book, q.away_odds)
 
     # ── Consensus no-vig probabilities ──────────────────────────────────────
+
+    def _anchor_quotes(self) -> list["BookQuote"]:
+        """Quotes that price the anchor: sharp books alone when any are
+        present, otherwise every coherent book.
+
+        A retail-only median measures our edge against the soft line and
+        measures CLV against a soft close. When Pinnacle (or another sharp
+        book) has priced the game its number IS the market estimate, so
+        averaging it back into retail noise would throw away the signal we
+        added it for.
+        """
+        sharp = [q for q in self.h2h if q.book in SHARP_BOOKS]
+        return sharp or self.h2h
 
     def _consensus_pair(self) -> Optional[tuple[float, float]]:
         pairs = [
@@ -101,15 +142,15 @@ class OddsGame:
                 implied_prob_from_american(q.home_odds),
                 implied_prob_from_american(q.away_odds),
             )
-            for q in self.h2h
+            for q in self._anchor_quotes()
         ]
         return consensus_probs(pairs)
 
     @property
     def consensus_home_prob(self) -> Optional[float]:
-        """Median power-devigged home win probability across all coherent
-        h2h books, renormalized to sum to 1.0 with consensus_away_prob.
-        None when there are no h2h quotes."""
+        """Median power-devigged home win probability across the anchor books
+        (sharp when available, else all), renormalized to sum to 1.0 with
+        consensus_away_prob. None when there are no h2h quotes."""
         pair = self._consensus_pair()
         return pair[0] if pair else None
 
@@ -209,7 +250,7 @@ class OddsClient:
                 params={
                     "apiKey": self.api_key,
                     "regions": ODDS_REGIONS,
-                    "markets": "h2h,spreads,totals",
+                    "markets": ODDS_MARKETS,
                     "bookmakers": ODDS_BOOKMAKERS,
                     "oddsFormat": "american",
                 },
