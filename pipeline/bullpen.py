@@ -71,7 +71,14 @@ BR_TEAM_TO_FULL: dict[tuple[str, str], str] = {
     ("Minnesota", "Maj-AL"):     "Minnesota Twins",
     ("New York", "Maj-AL"):      "New York Yankees",
     ("New York", "Maj-NL"):      "New York Mets",
+    # The A's have no stable city label: Oakland through 2024, Sacramento from
+    # 2025, and statsapi now reports name "Athletics" with locationName
+    # "Sacramento". Baseball Reference's label varies by season, and an
+    # unmapped label silently drops the whole team's bullpen — so every known
+    # form maps to the one name the rest of the pipeline uses.
     ("Oakland", "Maj-AL"):       "Athletics",
+    ("Athletics", "Maj-AL"):     "Athletics",
+    ("Sacramento", "Maj-AL"):    "Athletics",
     ("Philadelphia", "Maj-NL"):  "Philadelphia Phillies",
     ("Pittsburgh", "Maj-NL"):    "Pittsburgh Pirates",
     ("San Diego", "Maj-NL"):     "San Diego Padres",
@@ -87,11 +94,42 @@ BR_TEAM_TO_FULL: dict[tuple[str, str], str] = {
 # Populated on every compute so callers (and the RunReport) can see how much
 # data the guards discarded. Module-level rather than returned so the happy
 # path signature stays a plain {team: stats} mapping.
-LAST_DROP_STATS: dict[str, float] = {"multi_team_rows": 0, "multi_team_innings": 0.0}
+LAST_DROP_STATS: dict[str, Any] = {
+    "multi_team_rows": 0,
+    "multi_team_innings": 0.0,
+    "unmapped_rows": 0,
+    "unmapped_names": set(),
+}
 
 
 def _is_multi(value: Any) -> bool:
     return "," in str(value)
+
+
+def _parse_innings(raw: Any) -> float:
+    """Convert baseball innings-pitched notation to true innings.
+
+    IP is NOT decimal: ".1" is one THIRD of an inning and ".2" is two thirds,
+    so 27.1 means 27 1/3. Summing the raw floats understates innings, and FIP
+    divides by innings, so the error lands directly in the feature. This was
+    caught in review by a team total of 178.6 IP appearing in real output —
+    .6 cannot exist in thirds notation, which proved the sum was wrong.
+
+    Relievers take far more 1/3- and 2/3-inning appearances than starters, so
+    the bias is systematic rather than noise, and it varies by bullpen usage
+    pattern — exactly the kind of error that survives a plausibility check.
+    """
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    whole = int(value)
+    thirds = round((value - whole) * 10)
+    if thirds not in (0, 1, 2):
+        # Not thirds notation (already-converted decimals, or bad data).
+        # Trust the value as-is rather than corrupting it further.
+        return value
+    return whole + thirds / 3.0
 
 
 def compute_bullpen_from_frame(df, min_ip: float = MIN_TEAM_BULLPEN_IP) -> dict[str, dict]:
@@ -103,6 +141,8 @@ def compute_bullpen_from_frame(df, min_ip: float = MIN_TEAM_BULLPEN_IP) -> dict[
     """
     LAST_DROP_STATS["multi_team_rows"] = 0
     LAST_DROP_STATS["multi_team_innings"] = 0.0
+    LAST_DROP_STATS["unmapped_rows"] = 0
+    LAST_DROP_STATS["unmapped_names"] = set()
 
     totals: dict[str, dict] = {}
     for row in df.itertuples():
@@ -111,13 +151,18 @@ def compute_bullpen_from_frame(df, min_ip: float = MIN_TEAM_BULLPEN_IP) -> dict[
         team, lev = getattr(row, "Tm", ""), getattr(row, "Lev", "")
         if _is_multi(team) or _is_multi(lev):
             LAST_DROP_STATS["multi_team_rows"] += 1
-            LAST_DROP_STATS["multi_team_innings"] += float(getattr(row, "IP", 0.0) or 0.0)
+            LAST_DROP_STATS["multi_team_innings"] += _parse_innings(getattr(row, "IP", 0.0))
             continue
         full = BR_TEAM_TO_FULL.get((str(team), str(lev)))
         if full is None:
-            continue                      # unmapped -> drop, never guess
+            # Drop, never guess — but COUNT it. A silent drop is how a
+            # franchise rename (see the A's) becomes an invisible missing
+            # bullpen instead of a visible problem.
+            LAST_DROP_STATS["unmapped_rows"] += 1
+            LAST_DROP_STATS["unmapped_names"].add(str(team))
+            continue
         acc = totals.setdefault(full, {"ip": 0.0, "bb": 0.0, "so": 0.0, "hr": 0.0, "n": 0})
-        acc["ip"] += float(getattr(row, "IP", 0.0) or 0.0)
+        acc["ip"] += _parse_innings(getattr(row, "IP", 0.0))
         acc["bb"] += float(getattr(row, "BB", 0.0) or 0.0)
         acc["so"] += float(getattr(row, "SO", 0.0) or 0.0)
         acc["hr"] += float(getattr(row, "HR", 0.0) or 0.0)

@@ -138,10 +138,15 @@ def test_fetch_returns_empty_on_upstream_failure(monkeypatch):
     assert bp.fetch_bullpen_stats("2024-04-01", "2024-06-01") == {}
 
 
-def test_all_thirty_teams_are_mappable():
-    """The map must cover the league; a gap silently drops a team's bullpen."""
-    assert len(bp.BR_TEAM_TO_FULL) == 30
+def test_all_thirty_franchises_are_mappable():
+    """The map must cover the league; a gap silently drops a team's bullpen.
+
+    Keys may exceed 30 because a franchise can have several Baseball Reference
+    labels across seasons (the A's: Oakland / Athletics / Sacramento). The
+    invariant is on the VALUES — exactly 30 distinct franchises.
+    """
     assert len(set(bp.BR_TEAM_TO_FULL.values())) == 30
+    assert len(bp.BR_TEAM_TO_FULL) >= 30
 
 
 def test_rate_limit_indexerror_is_explained_not_echoed(monkeypatch, capsys):
@@ -155,3 +160,59 @@ def test_rate_limit_indexerror_is_explained_not_echoed(monkeypatch, capsys):
 
     assert bp.fetch_bullpen_stats("2026-03-01", "2026-08-11") == {}
     assert "rate limiting" in capsys.readouterr().out
+
+
+# ── Review findings (PR #4 self-review) ──────────────────────────────────────
+
+def test_innings_use_baseball_thirds_notation_not_decimals():
+    """IP ".1" is ONE THIRD of an inning, not one tenth.
+
+    Summing raw floats understates innings, and FIP divides by innings, so the
+    error propagates straight into the feature. Caught in review by noticing a
+    team total of 178.6 IP in real output — .6 cannot exist in thirds notation.
+    Relievers take disproportionately many 1/3-inning appearances, so the bias
+    is systematic rather than noise.
+    """
+    # 27.1 + 23.0 + 17.2 = 68 true innings, but 67.3 read as decimals.
+    df = _frame([
+        {"Name": "A", "IP": 27.1}, {"Name": "B", "IP": 23.0}, {"Name": "C", "IP": 17.2},
+    ])
+
+    out = bp.compute_bullpen_from_frame(df, min_ip=10.0)
+
+    assert out["Boston Red Sox"]["innings"] == pytest.approx(68.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (0.0, 0.0),
+    (1.0, 1.0),
+    (0.1, 1 / 3),
+    (0.2, 2 / 3),
+    (27.1, 27 + 1 / 3),
+    (17.2, 17 + 2 / 3),
+])
+def test_innings_parser_handles_every_third(raw, expected):
+    assert bp._parse_innings(raw) == pytest.approx(expected, abs=1e-9)
+
+
+def test_athletics_resolve_under_every_known_name():
+    """The A's moved Oakland -> Sacramento; statsapi reports name 'Athletics'
+    with locationName 'Sacramento' in 2026. Baseball Reference's city label
+    changes across seasons, and an unmapped label silently drops the whole
+    team's bullpen."""
+    for city in ("Oakland", "Athletics", "Sacramento"):
+        out = bp.compute_bullpen_from_frame(
+            _frame([{"Tm": city, "Lev": "Maj-AL"}]), min_ip=10.0
+        )
+        assert "Athletics" in out, f"BR label {city!r} must resolve to the A's"
+
+
+def test_unmapped_team_is_counted_so_a_rename_is_visible():
+    """Silently dropping an unknown team is how a franchise rename becomes an
+    invisible missing bullpen. The drop must be observable."""
+    bp.compute_bullpen_from_frame(
+        _frame([{"Tm": "Montreal", "Lev": "Maj-NL", "IP": 60.0}]), min_ip=10.0
+    )
+
+    assert bp.LAST_DROP_STATS["unmapped_rows"] == 1
+    assert "Montreal" in bp.LAST_DROP_STATS["unmapped_names"]
