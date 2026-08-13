@@ -120,9 +120,30 @@ def cached_call(key: str, ttl: int, producer: Callable[[], Any]) -> Any:
     if hit:
         return value
     value = producer()
-    if value:
+    if _is_nonempty(value):
         put(key, value, ttl)
     return value
+
+
+def _is_nonempty(value: Any) -> bool:
+    """Truthiness that is safe for values which refuse bool().
+
+    A pandas DataFrame raises "The truth value of a DataFrame is ambiguous"
+    on bool(), so a bare `if value:` here crashed the caller rather than
+    declining to cache. Anything whose emptiness cannot be determined is
+    treated as non-empty — put() is best-effort and will decline it anyway if
+    it is not JSON-serializable.
+    """
+    if value is None:
+        return False
+    try:
+        return len(value) > 0
+    except TypeError:
+        pass
+    try:
+        return bool(value)
+    except Exception:
+        return True
 
 
 def clear() -> int:

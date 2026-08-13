@@ -127,3 +127,29 @@ def test_write_is_atomic_no_tmp_left_behind():
     # And the stored file is valid JSON with the expected envelope.
     entry = json.loads(cache._path_for("k").read_text())
     assert "expires_at" in entry and entry["value"] == {"big": "value"}
+
+
+def test_dataframe_like_value_does_not_crash_cached_call():
+    """A pandas DataFrame raises on bool(), so a bare `if value:` in
+    cached_call crashed the caller instead of declining to cache. Caught by
+    live-testing the bullpen fetch, not by the earlier unit tests."""
+    class Unboolable:
+        def __bool__(self):
+            raise ValueError("The truth value of a DataFrame is ambiguous.")
+        def __len__(self):
+            return 3
+
+    value = Unboolable()
+
+    assert cache.cached_call("k", 60, lambda: value) is value
+
+
+def test_value_that_refuses_both_len_and_bool_is_treated_as_nonempty():
+    class Hostile:
+        def __bool__(self):
+            raise ValueError("no")
+        def __len__(self):
+            raise TypeError("no")
+
+    v = Hostile()
+    assert cache.cached_call("k", 60, lambda: v) is v

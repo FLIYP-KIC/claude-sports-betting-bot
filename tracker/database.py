@@ -110,6 +110,28 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_game_weather_lookup
                 ON game_weather (game_date, event);
+
+            -- Per-team bullpen quality as of a capture date. Unlike weather,
+            -- this IS reconstructable later (pitching_stats_range accepts any
+            -- date range), so daily capture is for provenance, resilience, and
+            -- speed rather than correctness: an immutable record of what the
+            -- model saw, a local source if Baseball Reference goes down, and
+            -- no re-scrape on the second run of the day.
+            CREATE TABLE IF NOT EXISTS bullpen_stats (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                as_of_date TEXT NOT NULL,
+                season INTEGER NOT NULL,
+                team TEXT NOT NULL,
+                bullpen_fip REAL NOT NULL,
+                innings REAL NOT NULL,
+                pitchers INTEGER,
+                window_start TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                UNIQUE (as_of_date, team)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_bullpen_stats_lookup
+                ON bullpen_stats (as_of_date, team);
         """)
         _ensure_column(conn, "bets", "closing_odds", "INTEGER")
         _ensure_column(conn, "bets", "clv_points", "REAL")
@@ -200,6 +222,82 @@ def get_all_bets(limit: int = 200) -> list[dict]:
             "ORDER BY b.placed_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def upsert_bullpen_stats(as_of_date: str, season: int, window_start: str,
+                         stats: dict[str, dict]) -> int:
+    """Store one capture of per-team bullpen quality. Returns rows written.
+
+    Upsert on (as_of_date, team): re-running the same day refreshes rather
+    than duplicating, so picks-morning and digest-noon both writing is
+    harmless. Best-effort — returns 0 on failure, never raises.
+    """
+    if not stats:
+        return 0
+    try:
+        now = datetime.now().isoformat()
+        with get_connection() as conn:
+            conn.executemany(
+                """INSERT INTO bullpen_stats
+                   (as_of_date, season, team, bullpen_fip, innings, pitchers,
+                    window_start, fetched_at)
+                   VALUES (?,?,?,?,?,?,?,?)
+                   ON CONFLICT(as_of_date, team) DO UPDATE SET
+                     bullpen_fip=excluded.bullpen_fip,
+                     innings=excluded.innings,
+                     pitchers=excluded.pitchers,
+                     window_start=excluded.window_start,
+                     fetched_at=excluded.fetched_at""",
+                [
+                    (as_of_date, season, team, s["fip"], s["innings"],
+                     s.get("pitchers"), window_start, now)
+                    for team, s in stats.items()
+                ],
+            )
+        return len(stats)
+    except Exception:
+        return 0
+
+
+def get_latest_bullpen_stats(max_age_days: int = 7) -> tuple[str, dict[str, dict]]:
+    """Most recent stored capture within `max_age_days`. ``("", {})`` if none.
+
+    This is the resilience path: Baseball Reference rate-limits (HTTP 429) and
+    has broken outright before, so when today's fetch fails the model uses the
+    last good capture rather than dropping the bullpen term entirely. Bounded
+    by age because a month-old bullpen is worse than no bullpen — a team's
+    relief corps turns over at the deadline.
+    """
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT as_of_date FROM bullpen_stats "
+                "WHERE julianday('now') - julianday(as_of_date) <= ? "
+                "ORDER BY as_of_date DESC LIMIT 1", (max_age_days,)
+            ).fetchone()
+            if row is None:
+                return "", {}
+            as_of = row["as_of_date"]
+        return as_of, get_bullpen_stats(as_of)
+    except Exception:
+        return "", {}
+
+
+def get_bullpen_stats(as_of_date: str) -> dict[str, dict]:
+    """Read back a capture. ``{}`` when that date was never captured."""
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                "SELECT team, bullpen_fip, innings, pitchers FROM bullpen_stats "
+                "WHERE as_of_date = ?", (as_of_date,)
+            ).fetchall()
+        return {
+            r["team"]: {"fip": r["bullpen_fip"], "innings": r["innings"],
+                        "pitchers": r["pitchers"]}
+            for r in rows
+        }
+    except Exception:
+        return {}
 
 
 def insert_game_weather(row: dict) -> int:
