@@ -26,9 +26,10 @@ is real: the schedule endpoint's probable-pitcher hydration is only populated
 near game time, so historical starters cannot be read back out of it.
 
 **Consequence for sequencing:** park factors are fittable with the data the
-harness already assembles. Bullpen is not — it needs a historical source built
-first, and that same source is what would finally let `k` be fitted instead of
-guessed.
+harness already assembles. Bullpen was assumed blocked for the same reason —
+until `pitching_stats_range` turned out to supply as-of-date reliever lines
+directly (§B1). That source also carries historical starters, which is what
+finally lets `k` be fitted instead of guessed (§B3).
 
 ---
 
@@ -55,9 +56,9 @@ rule — promote only on held-out improvement.
 
 ---
 
-## 3. Phase A — Park factors (do first; unblocked)
+## 3. Phase A — Park factors (unblocked; runs second, after bullpen)
 
-**Why first:** `venue_id` is present in historical schedule data, and run totals
+**Why unblocked:** `venue_id` is present in historical schedule data, and run totals
 are already parsed for the finals filter. No new upstream source is required.
 
 ### A1. Extend `build_season_rows()`
