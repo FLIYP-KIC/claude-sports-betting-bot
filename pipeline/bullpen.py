@@ -200,12 +200,36 @@ def fetch_bullpen_stats(
             df = pitching_stats_range(start_date, end_date)
         if df is None or len(df) == 0:
             return {}
-        return compute_bullpen_from_frame(df, min_ip=min_ip)
+        teams = compute_bullpen_from_frame(df, min_ip=min_ip)
+        # Carry the drop counters INTO the cached value. They are produced by
+        # compute_bullpen_from_frame, which only runs on a cache miss, so a
+        # cached fetch used to report zeros — defeating the whole point of
+        # counting unmapped teams and traded-player drops. Found by measuring
+        # the traded-innings bias after a backfill and getting 0 from a run
+        # whose own log had recorded 76. Sets are not JSON-serializable, so
+        # the unmapped names travel as a sorted list.
+        return {
+            "teams": teams,
+            "drops": {
+                "multi_team_rows": LAST_DROP_STATS["multi_team_rows"],
+                "multi_team_innings": LAST_DROP_STATS["multi_team_innings"],
+                "unmapped_rows": LAST_DROP_STATS["unmapped_rows"],
+                "unmapped_names": sorted(LAST_DROP_STATS["unmapped_names"]),
+            },
+        }
 
     try:
-        return cache.cached_call(
-            f"bullpen:{start_date}:{end_date}:{min_ip}", TTL_BULLPEN, _produce
+        payload = cache.cached_call(
+            f"bullpen:v2:{start_date}:{end_date}:{min_ip}", TTL_BULLPEN, _produce
         ) or {}
+        if not payload:
+            return {}
+        drops = payload.get("drops") or {}
+        LAST_DROP_STATS["multi_team_rows"] = drops.get("multi_team_rows", 0)
+        LAST_DROP_STATS["multi_team_innings"] = drops.get("multi_team_innings", 0.0)
+        LAST_DROP_STATS["unmapped_rows"] = drops.get("unmapped_rows", 0)
+        LAST_DROP_STATS["unmapped_names"] = set(drops.get("unmapped_names") or [])
+        return payload.get("teams") or {}
     except Exception as e:
         print(f"  [bullpen] fetch failed ({start_date}..{end_date}): {_explain(e)}")
         return {}

@@ -25,6 +25,11 @@ import pytest
 
 import pipeline.bullpen as bp
 
+# Captured at import, BEFORE the autouse fixture below replaces it. bp.cache is
+# the pipeline.cache module itself, so re-importing inside a test would just
+# hand back the stub.
+_REAL_CACHED_CALL = bp.cache.cached_call
+
 
 def _frame(rows: list[dict]) -> pd.DataFrame:
     base = {"Name": "X", "Tm": "Boston", "Lev": "Maj-AL", "GS": 0,
@@ -214,5 +219,41 @@ def test_unmapped_team_is_counted_so_a_rename_is_visible():
         _frame([{"Tm": "Montreal", "Lev": "Maj-NL", "IP": 60.0}]), min_ip=10.0
     )
 
+    assert bp.LAST_DROP_STATS["unmapped_rows"] == 1
+    assert "Montreal" in bp.LAST_DROP_STATS["unmapped_names"]
+
+
+def test_drop_stats_survive_a_cache_hit(monkeypatch, tmp_path):
+    """LAST_DROP_STATS must reflect the data being returned, cached or not.
+
+    compute_bullpen_from_frame only runs on a cache MISS, so a cached fetch
+    left the counters at zero — which silently defeats the whole point of
+    counting unmapped teams (the A's rename) and traded-player drops. Found by
+    measuring the traded-innings bias after a backfill and getting 0 dropped
+    from a run whose log had recorded 76.
+    """
+    # This module's autouse fixture bypasses the cache so the other tests
+    # exercise the compute path; restore the real one, since caching IS the
+    # behaviour under test here.
+    monkeypatch.setattr(bp.cache, "cached_call", _REAL_CACHED_CALL)
+    monkeypatch.setattr(bp.cache, "CACHE_DIR", tmp_path / "c")
+    frame = _frame([
+        {"Name": "Kept", "Tm": "Boston", "IP": 60.0},
+        {"Name": "Traded", "Tm": "Minnesota,New York", "Lev": "Maj-AL,Maj-NL", "IP": 30.0},
+        {"Name": "Unmapped", "Tm": "Montreal", "Lev": "Maj-NL", "IP": 20.0},
+    ])
+    monkeypatch.setattr(bp, "pitching_stats_range", lambda *a, **k: frame)
+
+    first = bp.fetch_bullpen_stats("2025-03-01", "2025-09-30")
+    cold = dict(bp.LAST_DROP_STATS)
+
+    # Second call is served from cache; the producer must not re-run.
+    monkeypatch.setattr(bp, "pitching_stats_range",
+                        lambda *a, **k: pytest.fail("should have hit cache"))
+    second = bp.fetch_bullpen_stats("2025-03-01", "2025-09-30")
+
+    assert second == first
+    assert bp.LAST_DROP_STATS["multi_team_rows"] == cold["multi_team_rows"] == 1
+    assert bp.LAST_DROP_STATS["multi_team_innings"] == pytest.approx(30.0)
     assert bp.LAST_DROP_STATS["unmapped_rows"] == 1
     assert "Montreal" in bp.LAST_DROP_STATS["unmapped_names"]
