@@ -119,3 +119,50 @@ def test_bulk_loader_returns_every_team():
     out = all_bullpen_fip_as_of("2024-06-01", min_ip=10.0)
 
     assert set(out) == {"Boston Red Sox", "New York Yankees"}
+
+
+# ── H4 validation finding ───────────────────────────────────────────────────
+
+def test_only_counts_the_current_season():
+    """Bullpen quality is a WITHIN-season concept — rosters turn over between
+    years, so 2023 innings say little about a 2026 bullpen.
+
+    The first H3 implementation had no season filter, so it summed every prior
+    season: 1,911.7 IP instead of 65.3 IP for one team in April 2026. The H4
+    comparison caught it as a 0.323-run pre-deadline disagreement with the
+    Baseball Reference path, which is season-scoped.
+    """
+    db.insert_appearances([
+        _appear(1, "2023-05-01", "Boston Red Sox", 10, ip=200.0, so=300),
+        _appear(2, "2024-04-05", "Boston Red Sox", 11, ip=60.0, so=10, hr=15),
+    ])
+
+    fip = bullpen_fip_as_of("Boston Red Sox", "2024-05-01", min_ip=10.0)
+
+    expected = (13 * 15 + 3 * 1 - 2 * 10) / 60.0 + 3.15
+    assert fip == pytest.approx(expected), "2023 innings must not leak into 2024"
+
+
+def test_starter_fip_is_also_season_scoped():
+    db.insert_appearances([
+        _appear(1, "2023-05-01", "Boston Red Sox", 10, starter=1, ip=200.0, so=300),
+        _appear(2, "2024-04-05", "Boston Red Sox", 10, starter=1, ip=40.0, so=10, hr=8),
+    ])
+
+    fip = starter_fip_as_of(10, "2024-05-01", min_ip=10.0)
+
+    expected = (13 * 8 + 3 * 1 - 2 * 10) / 40.0 + 3.15
+    assert fip == pytest.approx(expected)
+
+
+def test_bulk_loader_is_also_season_scoped():
+    from analysis.bullpen_history import all_bullpen_fip_as_of
+
+    db.insert_appearances([
+        _appear(1, "2023-05-01", "Boston Red Sox", 10, ip=200.0),
+        _appear(2, "2024-04-05", "Boston Red Sox", 11, ip=60.0),
+    ])
+
+    out = all_bullpen_fip_as_of("2024-05-01", min_ip=100.0)
+
+    assert out == {}, "only 60 IP exist in 2024; the 2023 innings must not count"

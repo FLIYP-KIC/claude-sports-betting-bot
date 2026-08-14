@@ -11,6 +11,13 @@ outcome being predicted into the feature — the failure mode §2 of
 docs/superpowers/plans/2026-08-09-mlb-park-bullpen-totals.md exists to prevent,
 and one that produces a flattering backtest rather than an obvious error.
 
+SEASON-SCOPED, always. Bullpen quality is a WITHIN-season concept: rosters turn
+over between years through free agency, trades and injuries, so 2023 innings say
+almost nothing about a 2026 bullpen. The first implementation omitted this and
+summed every prior season — 1,911.7 IP instead of 65.3 IP for one team in April
+2026. The H4 source comparison caught it as a 0.323-run pre-deadline
+disagreement with Baseball Reference, which is season-scoped by construction.
+
 Unlike the Baseball Reference path in pipeline/bullpen.py, a traded reliever
 contributes to BOTH teams here, for exactly the innings he threw for each. That
 is the whole point: BR collapses him into an unsplittable "Minnesota,New York"
@@ -26,6 +33,12 @@ FIP_CONSTANT = 3.15
 
 MIN_TEAM_BULLPEN_IP = 50.0
 MIN_STARTER_IP = 20.0
+
+
+def _season_of(as_of_date: str) -> int:
+    """Season a date belongs to. MLB seasons do not span calendar years, so the
+    year is the season."""
+    return int(as_of_date[:4])
 
 
 def _fip(innings: float, walks: float, strikeouts: float, home_runs: float) -> float:
@@ -46,8 +59,9 @@ def bullpen_fip_as_of(team: str, as_of_date: str,
                 """SELECT SUM(innings) ip, SUM(walks) bb,
                           SUM(strikeouts) so, SUM(home_runs) hr
                    FROM reliever_appearances
-                   WHERE team = ? AND is_starter = 0 AND game_date < ?""",
-                (team, as_of_date),
+                   WHERE team = ? AND is_starter = 0
+                     AND season = ? AND game_date < ?""",
+                (team, _season_of(as_of_date), as_of_date),
             ).fetchone()
     except Exception:
         return None
@@ -70,8 +84,9 @@ def starter_fip_as_of(pitcher_id: int, as_of_date: str,
                 """SELECT SUM(innings) ip, SUM(walks) bb,
                           SUM(strikeouts) so, SUM(home_runs) hr
                    FROM reliever_appearances
-                   WHERE pitcher_id = ? AND is_starter = 1 AND game_date < ?""",
-                (pitcher_id, as_of_date),
+                   WHERE pitcher_id = ? AND is_starter = 1
+                     AND season = ? AND game_date < ?""",
+                (pitcher_id, _season_of(as_of_date), as_of_date),
             ).fetchone()
     except Exception:
         return None
@@ -95,9 +110,9 @@ def all_bullpen_fip_as_of(as_of_date: str,
                 """SELECT team, SUM(innings) ip, SUM(walks) bb,
                           SUM(strikeouts) so, SUM(home_runs) hr
                    FROM reliever_appearances
-                   WHERE is_starter = 0 AND game_date < ?
+                   WHERE is_starter = 0 AND season = ? AND game_date < ?
                    GROUP BY team""",
-                (as_of_date,),
+                (_season_of(as_of_date), as_of_date),
             ).fetchall()
     except Exception:
         return {}
