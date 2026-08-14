@@ -132,6 +132,35 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_bullpen_stats_lookup
                 ON bullpen_stats (as_of_date, team);
+
+            -- One row per pitcher per game, harvested from MLB boxscores.
+            -- RAW appearances rather than aggregated FIP on purpose: the
+            -- aggregation window, the innings floor, and any future leverage
+            -- weighting then become local re-derivations instead of a 90-minute
+            -- re-harvest. Exists because the Baseball Reference path drops 18.6%
+            -- of relief innings as unsplittable multi-team rows (traded players)
+            -- -- boxscores attribute every appearance to the team the pitcher
+            -- actually threw for, so that bias does not exist here.
+            -- Starters are stored too (is_starter=1): they cost nothing extra
+            -- and are what finally makes k_starter fittable.
+            CREATE TABLE IF NOT EXISTS reliever_appearances (
+                game_id      INTEGER NOT NULL,
+                game_date    TEXT    NOT NULL,
+                season       INTEGER NOT NULL,
+                team         TEXT    NOT NULL,
+                pitcher_id   INTEGER NOT NULL,
+                pitcher_name TEXT,
+                is_starter   INTEGER NOT NULL,
+                innings      REAL    NOT NULL,
+                earned_runs  REAL,
+                walks        REAL,
+                strikeouts   REAL,
+                home_runs    REAL,
+                PRIMARY KEY (game_id, pitcher_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_reliever_appearances_lookup
+                ON reliever_appearances (team, game_date, is_starter);
         """)
         _ensure_column(conn, "bets", "closing_odds", "INTEGER")
         _ensure_column(conn, "bets", "clv_points", "REAL")
@@ -222,6 +251,51 @@ def get_all_bets(limit: int = 200) -> list[dict]:
             "ORDER BY b.placed_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def insert_appearances(rows: list[dict]) -> int:
+    """Store pitcher appearances. Idempotent on (game_id, pitcher_id).
+
+    Returns rows written. Best-effort — 0 on failure, never raises.
+    """
+    if not rows:
+        return 0
+    try:
+        with get_connection() as conn:
+            conn.executemany(
+                """INSERT INTO reliever_appearances
+                   (game_id, game_date, season, team, pitcher_id, pitcher_name,
+                    is_starter, innings, earned_runs, walks, strikeouts, home_runs)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(game_id, pitcher_id) DO UPDATE SET
+                     innings=excluded.innings, earned_runs=excluded.earned_runs,
+                     walks=excluded.walks, strikeouts=excluded.strikeouts,
+                     home_runs=excluded.home_runs, is_starter=excluded.is_starter""",
+                [
+                    (r["game_id"], r["game_date"], r["season"], r["team"],
+                     r["pitcher_id"], r.get("pitcher_name"), int(r["is_starter"]),
+                     r["innings"], r.get("earned_runs"), r.get("walks"),
+                     r.get("strikeouts"), r.get("home_runs"))
+                    for r in rows
+                ],
+            )
+        return len(rows)
+    except Exception:
+        return 0
+
+
+def harvested_game_ids(season: int) -> set[int]:
+    """game_ids already stored for a season — the harvest's resume marker."""
+    try:
+        with get_connection() as conn:
+            return {
+                r[0] for r in conn.execute(
+                    "SELECT DISTINCT game_id FROM reliever_appearances WHERE season = ?",
+                    (season,),
+                )
+            }
+    except Exception:
+        return set()
 
 
 def upsert_bullpen_stats(as_of_date: str, season: int, window_start: str,
