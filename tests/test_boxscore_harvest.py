@@ -128,3 +128,52 @@ def test_missing_pitching_stats_are_skipped():
     rows = hb.parse_boxscore(bs, GAME)
 
     assert [r["pitcher_name"] for r in rows] == ["Good"]
+
+
+# ── Failures found by the first full run ────────────────────────────────────
+
+def test_schedule_is_chunked_not_one_giant_request(monkeypatch):
+    """A whole-season schedule query with statsapi's default hydration is a
+    large, slow request. The first full harvest died on a 503 'first byte
+    timeout' fetching 2024 in one shot. Chunking keeps each request small."""
+    calls = []
+
+    def fake_schedule(start_date, end_date, **kw):
+        calls.append((start_date, end_date))
+        return []
+
+    monkeypatch.setattr(hb.statsapi, "schedule", fake_schedule)
+
+    hb.season_games(2024)
+
+    assert len(calls) >= 6, f"expected monthly chunks, got {len(calls)} request(s)"
+
+
+def test_one_failing_chunk_does_not_lose_the_others(monkeypatch):
+    """A transient 503 on one month must not discard the whole season."""
+    def flaky(start_date, end_date, **kw):
+        if start_date.startswith("05"):
+            raise RuntimeError("503 first byte timeout")
+        return [{"game_id": int(start_date[:2]), "game_date": "2024-06-01",
+                 "game_type": "R", "status": "Final",
+                 "home_name": "A", "away_name": "B"}]
+
+    monkeypatch.setattr(hb.statsapi, "schedule", flaky)
+
+    games = hb.season_games(2024, retries=1)
+
+    assert len(games) >= 5, "surviving chunks must still be returned"
+
+
+def test_enumeration_failure_does_not_kill_remaining_seasons(monkeypatch):
+    """The real crash: season_games raised, the exception escaped
+    harvest_season, and seasons 2025/2026 were never attempted at all."""
+    def boom(*a, **k):
+        raise RuntimeError("503 first byte timeout")
+
+    monkeypatch.setattr(hb, "season_games", boom)
+
+    out = hb.harvest_season(2024, delay=0)
+
+    assert out["games"] == 0
+    assert out.get("enumeration_failed") is True

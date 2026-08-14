@@ -106,19 +106,56 @@ def parse_boxscore(boxscore: dict, game: dict) -> list[dict]:
     return rows
 
 
-def season_games(season: int) -> list[dict]:
-    """Completed regular-season games, oldest first."""
-    sched = statsapi.schedule(start_date=SEASON_START.format(season=season),
-                              end_date=SEASON_END.format(season=season))
-    games = [
-        {"game_id": g["game_id"],
-         "game_date": str(g.get("game_date") or "")[:10],
-         "season": season,
-         "home_name": g.get("home_name", ""),
-         "away_name": g.get("away_name", "")}
-        for g in sched
-        if g.get("game_type") == "R" and g.get("status") in ("Final", "Game Over")
-    ]
+def season_games(season: int, retries: int = 2) -> list[dict]:
+    """Completed regular-season games, oldest first.
+
+    Fetched MONTH BY MONTH rather than in one request. statsapi.schedule
+    applies heavy default hydration (decisions, probablePitcher, linescore,
+    broadcasts, media, seriesStatus) that we do not use, and a whole-season
+    query is large enough to time out: the first full harvest died on
+    "503 Server Error: first byte timeout" enumerating 2024, after 2023 had
+    completed fine. Monthly chunks keep each request small, and one bad month
+    costs a month rather than the season.
+    """
+    games: list[dict] = []
+    seen: set[int] = set()
+
+    for month in range(3, 12):                      # March..November
+        last_day = 31 if month in (3, 5, 7, 8, 10) else 30
+        start = f"{month:02d}/01/{season}"
+        end = f"{month:02d}/{last_day}/{season}"
+
+        chunk = None
+        for attempt in range(retries + 1):
+            try:
+                chunk = statsapi.schedule(start_date=start, end_date=end)
+                break
+            except Exception as e:
+                if attempt == retries:
+                    print(f"  [warn] schedule {start}..{end} failed after "
+                          f"{retries + 1} tries ({type(e).__name__}) — skipping month")
+                else:
+                    time.sleep(2 * (attempt + 1))   # brief backoff
+        if not chunk:
+            continue
+
+        for g in chunk:
+            if g.get("game_type") != "R":
+                continue
+            if g.get("status") not in ("Final", "Game Over"):
+                continue
+            gid = g.get("game_id")
+            if gid in seen:                          # month boundaries can overlap
+                continue
+            seen.add(gid)
+            games.append({
+                "game_id": gid,
+                "game_date": str(g.get("game_date") or "")[:10],
+                "season": season,
+                "home_name": g.get("home_name", ""),
+                "away_name": g.get("away_name", ""),
+            })
+
     games.sort(key=lambda g: (g["game_date"], g["game_id"]))
     return games
 
@@ -129,7 +166,17 @@ def harvest_season(season: int, delay: float = DEFAULT_DELAY_SECONDS,
     LAST_HARVEST_STATS["position_players_excluded"] = 0
     LAST_HARVEST_STATS["malformed"] = 0
 
-    games = season_games(season)
+    # Enumeration is a network call and can fail on its own. It escaping here
+    # is what turned one transient 503 into "seasons 2025 and 2026 were never
+    # attempted" on the first full run.
+    try:
+        games = season_games(season)
+    except Exception as e:
+        print(f"[{season}] enumeration failed ({type(e).__name__}: {str(e)[:80]}) "
+              f"— skipping season, others continue")
+        return {"season": season, "games": 0, "rows": 0, "failures": 0,
+                "enumeration_failed": True}
+
     done = harvested_game_ids(season)
     todo = [g for g in games if g["game_id"] not in done]
     if limit:
