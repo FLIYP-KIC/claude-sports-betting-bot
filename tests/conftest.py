@@ -22,6 +22,35 @@ def isolate_disk_cache(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolate_calibration_maps(tmp_path, monkeypatch):
+    """Run the suite against an EMPTY calibration-map directory by default.
+
+    Same hazard as the disk cache above, one layer over: the shipped map in
+    analysis/calibration_maps/ is committed production data that the live
+    pricing path reads off disk. Without this, every test that reaches
+    calibrate_alpha() silently depends on it, so re-fitting the map — which
+    scripts/fit_calibration.py is meant to do at every season end — would move
+    the numbers in engine tests that are not about calibration at all. That is
+    exactly what happened when the first map was installed: two tests that had
+    never opted into calibration started failing.
+
+    CALIBRATION_MAP_DIR is redirected rather than load_isotonic being stubbed,
+    so the real load-and-validate path still runs; it just finds nothing.
+    Tests that want a map install one explicitly, and
+    test_mlb_deterministic_path.py::test_shipped_map_is_loadable_and_shrinking
+    points this back at the repo to check the committed artifact.
+    """
+    import analysis.calibration as calibration
+
+    calibration._clear_isotonic_cache()
+    monkeypatch.setattr(
+        calibration, "CALIBRATION_MAP_DIR", tmp_path / "calibration-maps"
+    )
+    yield
+    calibration._clear_isotonic_cache()
+
+
+@pytest.fixture(autouse=True)
 def no_network_side_collections(monkeypatch):
     """Stub the unconditional per-run data collections.
 

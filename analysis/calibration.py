@@ -182,10 +182,20 @@ CALIBRATION_MAP_DIR = Path(__file__).resolve().parent / "calibration_maps"
 # is pure waste.
 _ISOTONIC_CACHE: dict[str, list[tuple[float, float]]] = {}
 
+# sport key -> human-readable description of what is live, for the run digest.
+_STATUS_CACHE: dict[str, str] = {}
+
+UNCALIBRATED = "UNCALIBRATED"
+
+
+def _uncalibrated(reason: str) -> str:
+    return f"{UNCALIBRATED} ({reason}) — prices carry the raw model"
+
 
 def _clear_isotonic_cache() -> None:
     """Drop the loaded-map cache (test/ops hook)."""
     _ISOTONIC_CACHE.clear()
+    _STATUS_CACHE.clear()
 
 
 def _validate_breakpoints(raw: object) -> list[tuple[float, float]]:
@@ -223,6 +233,30 @@ def _validate_breakpoints(raw: object) -> list[tuple[float, float]]:
     return pairs
 
 
+def _provenance(payload: dict) -> str:
+    """One-line description of which curve is live and what produced it.
+
+    A missing map is NOT a neutral failure — the alpha is systematically
+    over-confident, so running uncalibrated by accident pushes prices away
+    from the market and produces MORE picks. Fail-open is right; fail-open and
+    silent is not, so a successful load says what it loaded rather than only
+    failures speaking up.
+    """
+    bits = [str(payload.get("method") or "map")]
+    params = payload.get("params")
+    if isinstance(params, dict) and isinstance(params.get("a"), (int, float)):
+        bits.append(f"a={float(params['a']):.4f}")
+        if isinstance(params.get("b"), (int, float)):
+            bits.append(f"b={float(params['b']):+.5f}")
+    n_games = payload.get("n_games")
+    if isinstance(n_games, int):
+        bits.append(f"fitted on {n_games:,} games")
+    generated = payload.get("generated")
+    if generated:
+        bits.append(f"generated {generated}")
+    return " · ".join(bits)
+
+
 def load_isotonic(sport: str) -> list[tuple[float, float]]:
     """Breakpoints for ``sport`` from CALIBRATION_MAP_DIR, or [] (identity).
 
@@ -241,17 +275,37 @@ def load_isotonic(sport: str) -> list[tuple[float, float]]:
         payload = json.loads((CALIBRATION_MAP_DIR / f"{key}.json").read_text())
         if isinstance(payload, dict):
             breakpoints = _validate_breakpoints(payload.get("breakpoints"))
-            if not breakpoints:
-                print(f"  [calibration] {key}: map present but invalid — "
-                      f"running UNCALIBRATED")
+            status = (
+                _provenance(payload) if breakpoints
+                else _uncalibrated("map present but INVALID")
+            )
+        else:
+            status = _uncalibrated("map is not an object")
     except FileNotFoundError:
-        pass
+        status = _uncalibrated("no map shipped")
     except Exception as e:
-        print(f"  [calibration] {key}: could not load map ({e}) — "
-              f"running UNCALIBRATED")
+        status = _uncalibrated(f"could not load map: {e}")
 
+    print(f"  [calibration] {key}: {status}")
+
+    # Cached, so this announcement happens once per process rather than once
+    # per game — build_mlb_candidates calls calibrate_alpha in a loop.
     _ISOTONIC_CACHE[key] = breakpoints
+    _STATUS_CACHE[key] = status
     return breakpoints
+
+
+def calibration_status(sport: str) -> str:
+    """Human-readable description of the calibration live for ``sport``.
+
+    For the run digest (pipeline/run_report.py), which is what actually gets
+    read — the stdout line above only reaches a log file, and this repo has
+    already lost five days to a failure nobody could see.
+    """
+    key = str(sport or "").strip().lower()
+    if key not in _STATUS_CACHE:
+        load_isotonic(key)
+    return _STATUS_CACHE.get(key, _uncalibrated("not loaded"))
 
 
 def calibrate_alpha(sport: str, alpha: float | None) -> float | None:

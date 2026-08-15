@@ -180,10 +180,63 @@ Verified end-to-end, not just in tests:
   fails if the map is removed (confirmed by hiding the file), so a lost or
   identity map cannot pass silently.
 
-Note for anyone editing `tests/test_mlb_deterministic_path.py`: an autouse
-fixture neutralises the shipped map for every test in that module. Engine tests
-must not move when the map is re-fitted; the map's own sanity is checked by the
-one test that opts out.
+## The map is ambient state — two consequences, both handled
+
+Installing the map exposed a hazard worth naming: it is **production data read
+off disk at runtime**, so anything downstream of `calibrate_alpha` silently
+depends on a committed file. Two distinct failure modes fall out.
+
+### 1. Tests silently re-baselining (fixed in conftest)
+
+Installing the first map broke two engine tests that had never opted into
+calibration, and would have quietly moved others. Re-fitting at every season
+end would do it again.
+
+`tests/conftest.py` now redirects `CALIBRATION_MAP_DIR` to a tmp directory for
+the whole suite, so **every test prices uncalibrated unless it installs a map
+itself**. This is the same treatment `isolate_disk_cache` already gives the
+disk TTL cache, for the reason its docstring states: process-external state
+otherwise makes tests pass or fail depending on what ran on this machine
+recently. `CALIBRATION_MAP_DIR` is redirected rather than `load_isotonic` being
+stubbed, so the real load-and-validate path still runs — it just finds nothing.
+
+Verified by hiding the map and by corrupting it: in both cases **exactly one**
+test fails (`test_shipped_map_is_loadable_and_shrinking`) and the other 771
+pass, which is the proof that the rest are genuinely map-independent.
+
+A related trap this caught: the first version of the test helper stubbed
+`load_isotonic`, which let `calibration_status()` and the live breakpoints
+disagree — the digest said UNCALIBRATED while pricing was calibrated. Tests now
+write real artifacts into the isolated directory instead of stubbing.
+
+### 2. Silently uncalibrated production (fixed by narrating it)
+
+`load_isotonic` originally printed **only on failure**, so a successful load
+and a missing file were indistinguishable in the logs. That is the wrong
+default here, because **running uncalibrated by accident is not a neutral
+failure**: the raw alpha is over-confident, so an unnoticed missing map widens
+every divergence from the market, clears the EV gate more often, and produces
+MORE picks — some spurious. Exactly the asymmetric error the `k_starter` note
+in `analysis/mlb_alpha.py` warns about.
+
+Fail-open is still right — a calibration problem must never become a betting
+outage — but fail-open *and silent* is not. So:
+
+- Every load announces itself: `[calibration] mlb: platt · a=0.5737 ·
+  b=+0.02465 · fitted on 9,004 games · generated 2026-08-14`, or
+  `UNCALIBRATED (no map shipped) — prices carry the raw model`. Once per
+  process, not per game.
+- `calibration_status(sport)` puts the same line in the **run digest**, which
+  is what actually gets read — stdout only reaches a log file, and this repo
+  has already lost five days to a failure nobody could see.
+
+`pipeline/run_report.py` exists on exactly this principle: "a silent
+zero-picks run is a bug; a narrated zero-picks run is just Tuesday."
+
+**Considered and rejected: failing closed.** Refusing to price without a map
+would make a missing artifact impossible to miss, but "no map" is a legitimate
+state — no sport had one before today, and NBA still doesn't. Visibility is the
+proportionate fix; a hard failure would turn a data gap into an outage.
 
 ## Open items
 

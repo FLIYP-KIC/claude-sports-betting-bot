@@ -174,3 +174,49 @@ def test_calibration_shrinks_an_overconfident_alpha(tmp_path, monkeypatch):
 def test_never_raises_on_a_broken_map(tmp_path, monkeypatch):
     _write_map(tmp_path, monkeypatch, "}}}garbage")
     assert calibrate_alpha("mlb", 0.61) == 0.61
+
+
+# ── Visibility: a silent fallback to uncalibrated is the dangerous case ──────
+#
+# Running uncalibrated by ACCIDENT is not a neutral failure. The alpha is
+# systematically over-confident, so an unnoticed missing map pushes prices
+# further from the market, clears the EV gate more often, and produces MORE
+# picks — the same asymmetric error the k_starter note in analysis/mlb_alpha.py
+# warns about. Fail-open is right; fail-open AND silent is not.
+
+def test_loading_a_map_announces_its_provenance(tmp_path, monkeypatch, capsys):
+    _write_map(tmp_path, monkeypatch, {
+        "breakpoints": VALID,
+        "method": "platt",
+        "params": {"a": 0.5737, "b": 0.02465},
+        "n_games": 9004,
+        "generated": "2026-08-14",
+    })
+
+    load_isotonic("mlb")
+
+    out = capsys.readouterr().out
+    assert "calibration" in out and "mlb" in out
+    assert "platt" in out and "0.57" in out       # which curve is actually live
+    assert "9,004" in out or "9004" in out        # what it was fitted on
+    assert "2026-08-14" in out                    # how stale it is
+
+
+def test_a_missing_map_says_so_out_loud(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(calibration, "CALIBRATION_MAP_DIR", tmp_path)
+
+    load_isotonic("mlb")
+
+    assert "UNCALIBRATED" in capsys.readouterr().out
+
+
+def test_provenance_is_announced_once_not_per_game(tmp_path, monkeypatch, capsys):
+    """build_mlb_candidates calls this per game; the log must not repeat."""
+    _write_map(tmp_path, monkeypatch, {"breakpoints": VALID})
+    load_isotonic("mlb")
+    capsys.readouterr()
+
+    for _ in range(15):
+        load_isotonic("mlb")
+
+    assert capsys.readouterr().out == ""

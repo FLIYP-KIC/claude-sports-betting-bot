@@ -349,7 +349,7 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     exact identity and pricing is unchanged.
     """
     from analysis.blend import logit_blend
-    from analysis.calibration import calibrate_alpha
+    from analysis.calibration import calibrate_alpha, calibration_status
     from analysis.decision import evaluate_game
     from analysis.mlb_alpha import (
         fetch_mlb_team_records,
@@ -377,6 +377,10 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     sr = report.sport("mlb") if report is not None else None
     if sr is not None:
         sr.games_found = len(games)
+        # Always narrated, calibrated or not. An unnoticed missing map is not a
+        # neutral failure — the raw alpha is over-confident, so it would widen
+        # every divergence from the market and produce MORE picks.
+        sr.note(f"calibration: {calibration_status('mlb')}")
         if not games:
             sr.note("no games today")
         if not records:
