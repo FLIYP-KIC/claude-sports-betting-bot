@@ -130,3 +130,65 @@ H1 harvest ──► H3 derive ──► H4 validate ──► H5 fit
 Production is unaffected throughout: `pipeline/bullpen.py` and the daily
 `bullpen_stats` capture keep running on the BR path, whose pre-deadline bias is
 small. This is a fitting-data project, not a production change.
+
+---
+
+## OUTCOME — 2026-08-14
+
+**H1–H5 complete. Phase B ships NO constant change.**
+
+| Step | Result |
+|---|---|
+| H1 harvest | 9,100 games, 77,408 appearances, 2023–2026, 0 failures |
+| H2 guards | 211 position-player innings excluded across four seasons |
+| H3 derive | as-of-date bullpen + starter FIP, season-scoped, strictly `< date` |
+| H4 validate | **CONFIRMED** — pre-deadline 0.085 vs post-deadline 0.150 runs (1.8×) |
+| H5 fit | **KEEP CURRENT** — nothing promoted |
+
+### The fit
+```
+k_starter  fitted [0.025, 0.015, 0.015]   shipped 0.035
+k_bullpen  fitted [0.010, 0.000, 0.000]   shipped 0.020
+held-out relative gains: 0.076%, 0.135%, 0.324%  (threshold 0.5%)
+```
+Every fold preferred the fitted values; none cleared the noise floor.
+
+### What this phase actually bought
+
+It did **not** achieve its stated goal. Read honestly:
+
+- **Gained:** a reusable 77k-appearance dataset; starter FIP history that never
+  existed; three real production bug fixes (cache crashing on DataFrames, drop
+  counters lying on cache hits, whole-season 503 timeouts — which bit twice);
+  and a definitive answer that bullpen signal is unmeasurable at 9,000 games.
+- **Gained, unexpectedly:** first evidence on `k_starter`, live since Phase 2
+  and never validated. All three folds want it LOWER than 0.035.
+- **Not gained:** any improvement to live pricing. `bullpen_delta` is wired,
+  tested, and deliberately dormant.
+
+### Two bugs H4 caught that would have poisoned the fit
+
+1. **No season filter** in H3 — summed every prior season (1,911.7 IP instead
+   of 65.3 for one team in April 2026).
+2. **A false alarm in the validator itself** — it compared two legitimately
+   different methodologies and called the difference a bug. BR's `GS == 0`
+   excludes swingmen's relief innings entirely; the harvest classifies each
+   appearance by role. Neutralising that alone took disagreement 0.166 → 0.076.
+
+The lesson worth keeping: the falsifiable prediction earned its cost. A smoke
+test would have passed silently on leaked cross-season data.
+
+### Open items this leaves
+
+- **`k_starter` is probably too high.** Not promoted, but the error is
+  asymmetric — too high produces MORE picks, some spurious. Re-fit as the
+  sample grows.
+- **Calibration is not wired into live pricing.** `fit_isotonic`/
+  `apply_isotonic` exist from Phase 4 T4.3 but nothing calls them. The
+  research report (docs/research/) treats calibration as mandatory for binary
+  market models and cites evidence it beats accuracy-based selection for
+  betting. This is the largest divergence from prescribed practice, and it is
+  the principled fix for over-confidence rather than tuning `k` by hand.
+- **`pipeline/bullpen.py` (the BR path) is now redundant** for accuracy —
+  boxscores have no traded-player bias and no rate-limit exposure. Retire it
+  in a focused follow-up; it currently still feeds the daily capture.

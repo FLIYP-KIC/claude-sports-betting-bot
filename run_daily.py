@@ -357,6 +357,13 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     records = fetch_mlb_team_records()
 
     _collect_mlb_weather(games)
+    # Bullpen stats are COLLECTED but deliberately NOT priced. The return value
+    # is discarded and mlb_alpha_prob is called below without bullpen args, so
+    # bullpen_delta stays dormant. That is intentional: the H5 fit
+    # (2026-08-14) put k_bullpen at or near zero on every fold and the
+    # promotion rule refused to move it, so wiring the term in would ship an
+    # unjustified coefficient. Collection continues because history cannot be
+    # backfilled cheaply and the totals model will need it.
     _collect_bullpen_stats(today_et())
 
     sr = report.sport("mlb") if report is not None else None

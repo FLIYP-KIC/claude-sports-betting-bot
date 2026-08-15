@@ -30,6 +30,24 @@ from analysis.blend import logit, sigmoid
 
 HFA_HOME_PROB = 0.54            # baseline home-field advantage as a win prob
 SHRINK_PRIOR_GAMES = 20         # pseudo-games of .500 ball mixed into W%
+# UNFITTED HEURISTICS — both, still. Introduced in Phase 2 T2.1 explicitly as
+# "v1 pending Phase-4 fit"; neither has ever been promoted by evidence.
+#
+# The H5 walk-forward fit (2026-08-14, 9,000 games, 3 folds) measured:
+#     k_starter fitted [0.025, 0.015, 0.015]   vs 0.035 shipped
+#     k_bullpen fitted [0.010, 0.000, 0.000]   vs 0.020 shipped
+# Every fold preferred a SMALLER starter weight, but the held-out gains
+# (0.076%, 0.135%, 0.324%) all sat inside the 0.5% noise floor, so
+# should_promote_all_folds refused and nothing changed. Best estimate is
+# ~0.02 +/- 0.01, which puts 0.035 just outside the plausible band rather
+# than clearly refuted.
+#
+# Why this is not simply left alone: the error is ASYMMETRIC. Too high a k
+# pushes the alpha further from the market, clearing the EV gate more often
+# and producing MORE picks — some spurious. Under-weighting only costs missed
+# bets. Do not hand-tune it; the fix the research report prescribes for
+# systematic over-confidence is a calibration layer, not a tweaked
+# coefficient (docs/research/README.md).
 PITCHER_K_PER_FIP_RUN = 0.035   # win-prob shift per run of starter FIP gap
 BULLPEN_K_PER_FIP_RUN = 0.020   # same, for the relief corps (see bullpen_delta)
 BULLPEN_DELTA_CLAMP = 0.04      # tighter than the starter clamp
