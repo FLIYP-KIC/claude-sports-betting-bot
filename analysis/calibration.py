@@ -177,13 +177,16 @@ def apply_isotonic(p: float, breakpoints: Sequence[Sequence[float]]) -> float:
 
 CALIBRATION_MAP_DIR = Path(__file__).resolve().parent / "calibration_maps"
 
-# sport key -> breakpoints. Absence is cached as [] too: build_mlb_candidates
-# calls this once per game, and a stat() per game for a file that is not there
-# is pure waste.
-_ISOTONIC_CACHE: dict[str, list[tuple[float, float]]] = {}
-
-# sport key -> human-readable description of what is live, for the run digest.
-_STATUS_CACHE: dict[str, str] = {}
+# sport key -> (breakpoints, status). ONE cache holding both, deliberately:
+# what prices bets and what the digest reports must not be able to drift
+# apart. As two dicts the invariant held only by convention — load_isotonic's
+# early return on a cache hit touched just one of them, so any code path that
+# populated breakpoints without status would make the digest report
+# UNCALIBRATED over calibrated pricing. A single entry makes that unsayable.
+#
+# Absence is cached as ([], reason) too: build_mlb_candidates calls this once
+# per game, and a stat() per game for a file that is not there is pure waste.
+_MAP_CACHE: dict[str, tuple[list[tuple[float, float]], str]] = {}
 
 UNCALIBRATED = "UNCALIBRATED"
 
@@ -194,8 +197,7 @@ def _uncalibrated(reason: str) -> str:
 
 def _clear_isotonic_cache() -> None:
     """Drop the loaded-map cache (test/ops hook)."""
-    _ISOTONIC_CACHE.clear()
-    _STATUS_CACHE.clear()
+    _MAP_CACHE.clear()
 
 
 def _validate_breakpoints(raw: object) -> list[tuple[float, float]]:
@@ -267,8 +269,8 @@ def load_isotonic(sport: str) -> list[tuple[float, float]]:
     "uncalibrated", never to "no picks".
     """
     key = str(sport or "").strip().lower()
-    if key in _ISOTONIC_CACHE:
-        return _ISOTONIC_CACHE[key]
+    if key in _MAP_CACHE:
+        return _MAP_CACHE[key][0]
 
     breakpoints: list[tuple[float, float]] = []
     try:
@@ -290,8 +292,7 @@ def load_isotonic(sport: str) -> list[tuple[float, float]]:
 
     # Cached, so this announcement happens once per process rather than once
     # per game — build_mlb_candidates calls calibrate_alpha in a loop.
-    _ISOTONIC_CACHE[key] = breakpoints
-    _STATUS_CACHE[key] = status
+    _MAP_CACHE[key] = (breakpoints, status)
     return breakpoints
 
 
@@ -301,11 +302,13 @@ def calibration_status(sport: str) -> str:
     For the run digest (pipeline/run_report.py), which is what actually gets
     read — the stdout line above only reaches a log file, and this repo has
     already lost five days to a failure nobody could see.
+
+    Reads the SAME cache entry load_isotonic prices from, so this can never
+    describe a calibration other than the one actually in force.
     """
     key = str(sport or "").strip().lower()
-    if key not in _STATUS_CACHE:
-        load_isotonic(key)
-    return _STATUS_CACHE.get(key, _uncalibrated("not loaded"))
+    load_isotonic(key)
+    return _MAP_CACHE[key][1]
 
 
 def calibrate_alpha(sport: str, alpha: float | None) -> float | None:

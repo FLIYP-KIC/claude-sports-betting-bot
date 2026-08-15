@@ -51,8 +51,8 @@ SHRINK_PRIOR_GAMES = 20         # pseudo-games of .500 ball mixed into W%
 #
 # RESOLVED 2026-08-14 — leave this constant alone. The calibration fit
 # (docs/superpowers/plans/2026-08-14-calibration-live-pricing.md) measured the
-# alpha's log-odds as ~43% too extreme overall (Platt slope a≈0.57, stable at
-# 0.54-0.66 across four seasons, clearing the promotion floor on every fold).
+# alpha's log-odds as ~49% too extreme (Platt slope a≈0.51, stable at
+# 0.45-0.60 across four seasons, clearing the promotion floor on every fold).
 # That is the same over-confidence H5 saw as "every fold wants a smaller k",
 # and the calibration map corrects all of it at once. Lowering k_starter on
 # top of a shipped map would double-correct.

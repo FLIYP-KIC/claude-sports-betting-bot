@@ -92,6 +92,36 @@ def live_alpha(row: dict) -> float:
     )
 
 
+def priceable(rows: list[dict]) -> list[dict]:
+    """Keep only the games production would actually price.
+
+    ``mlb_alpha_prob`` ABSTAINS unless BOTH starters carry a usable FIP, so a
+    game missing either one never reaches the blend, the gate, or a bet. The
+    calibration map must therefore be fitted on that subpopulation alone.
+
+    This is not a technicality. Measured on 2023-2026, the two populations
+    calibrate materially differently:
+
+        both starters known (priced)     n=5,240   a=0.5097
+        missing a starter  (abstained)   n=3,764   a=0.6911
+        all rows together                n=9,004   a=0.5737
+
+    Coherent, and it corroborates the k_starter finding: the pitcher delta is
+    what pushes the alpha further from 0.5, so the games carrying that term
+    are the over-confident ones and need MORE shrinking. Fitting on all rows
+    mixes in a less-extreme population production never sees and lands on a
+    map that UNDER-corrects exactly where real money is at stake.
+
+    The enrichment applies the same 20-IP floor (MIN_STARTER_IP) that
+    ``_pitcher_usable`` enforces live, so "FIP present" here means the same
+    thing it means in production.
+    """
+    return [
+        r for r in rows
+        if r.get("home_sp_fip") is not None and r.get("away_sp_fip") is not None
+    ]
+
+
 def clamp_breakpoints(
     breakpoints: list[tuple[float, float]],
     lo: float = _ALPHA_LO,
@@ -313,6 +343,12 @@ def main() -> int:
     print(f"\n  enriched {stats['rows']:,} rows — {stats['with_starter']:,} "
           f"with both starters "
           f"({stats['with_starter'] / max(1, stats['rows']):.0%})")
+
+    # Restrict to what production would actually price. See priceable().
+    all_rows, rows = rows, priceable(rows)
+    print(f"  fitting on {len(rows):,} PRICEABLE games "
+          f"({len(all_rows) - len(rows):,} dropped — production abstains on "
+          f"them for want of a starter FIP)")
 
     folds = season_folds(rows, train_seasons=TRAIN_SEASONS, embargo_days=0)
     if not folds:

@@ -341,7 +341,7 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     calibration -> logit blend -> EV/Kelly gate. No LLM anywhere in this path;
     Haiku no longer sees MLB data (plan decision D3).
 
-    The calibration stage maps the raw alpha through a shipped isotonic map
+    The calibration stage maps the raw alpha through a shipped calibration map
     (analysis/calibration_maps/mlb.json) before it reaches the blend. Alpha is
     the only place the map can be honestly fitted — calibrating the blended
     price would need historical market anchors, which no free source gives us

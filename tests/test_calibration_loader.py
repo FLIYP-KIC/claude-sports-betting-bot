@@ -220,3 +220,41 @@ def test_provenance_is_announced_once_not_per_game(tmp_path, monkeypatch, capsys
         load_isotonic("mlb")
 
     assert capsys.readouterr().out == ""
+
+
+def test_status_and_breakpoints_share_one_cache_entry(tmp_path, monkeypatch):
+    """The digest must not be able to describe a calibration that isn't live.
+
+    Status and breakpoints were once two separate dicts, and load_isotonic's
+    early return on a cache hit touched only one. Nothing reached that state
+    through the public API, but the invariant held by convention rather than
+    construction: populate breakpoints without status and the run digest
+    reports UNCALIBRATED over calibrated pricing — a lie about real money, in
+    the one place added specifically to stop silent miscalibration.
+
+    Asserted structurally because that is the actual fix. A behavioural test
+    cannot tell one cache from two consistently-updated ones, which is exactly
+    why the first version of this test passed against the fragile design.
+    """
+    _write_map(tmp_path, monkeypatch, {"breakpoints": VALID})
+    load_isotonic("mlb")
+
+    holders = [
+        name for name in dir(calibration)
+        if name.endswith("_CACHE")
+        and isinstance(getattr(calibration, name), dict)
+        and "mlb" in getattr(calibration, name)
+    ]
+    assert holders == ["_MAP_CACHE"], (
+        f"calibration state is split across {holders}; a single entry is what "
+        f"keeps the digest from disagreeing with live pricing"
+    )
+
+
+def test_status_survives_a_cache_hit(tmp_path, monkeypatch):
+    """Second call goes through the early return — status must still be right."""
+    _write_map(tmp_path, monkeypatch, {"breakpoints": VALID, "method": "platt"})
+    load_isotonic("mlb")
+
+    assert "platt" in calibration.calibration_status("mlb")
+    assert "UNCALIBRATED" not in calibration.calibration_status("mlb")

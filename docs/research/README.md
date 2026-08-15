@@ -37,5 +37,5 @@ Points where it directly confirms or contradicts choices already made:
   FIP-to-win-probability conversion factor, so it cannot validate or refute
   `PITCHER_K_PER_FIP_RUN`. What it prescribes instead is that systematic
   over/under-confidence be corrected by a calibration layer rather than by
-  hand-tuning coefficients — which is what the fitted slope `a ≈ 0.57` now
+  hand-tuning coefficients — which is what the fitted slope `a ≈ 0.51` now
   does, and why `k_starter` should be left alone rather than lowered.

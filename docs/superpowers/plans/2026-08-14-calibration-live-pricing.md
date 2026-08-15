@@ -24,47 +24,74 @@ starter FIP, `k_bullpen=0` — because `bullpen_delta` is deliberately dormant i
 production. Calibrating a configuration production does not run would correct
 the wrong error.
 
+## Fit only what production actually prices
+
+`mlb_alpha_prob` **abstains** unless BOTH starters carry a usable FIP, so a
+game missing either one never reaches the blend, the gate, or a bet. The
+calibration map must be fitted on that subpopulation alone.
+
+The first version of this fit ignored that and used all 9,004 rows. The two
+populations calibrate materially differently:
+
+| population | n | fitted `a` |
+|---|---|---|
+| both starters known — **the only games production prices** | 5,240 | **0.5097** |
+| missing a starter — production abstains | 3,764 | 0.6911 |
+| all rows together (the wrong answer) | 9,004 | 0.5737 |
+
+Coherent, and it corroborates the `k_starter` finding: the pitcher delta is
+what pushes the alpha further from 0.5, so games carrying that term are the
+over-confident ones and need MORE shrinking. Fitting on everything mixes in a
+less-extreme population we never see and lands on a map that **under-corrects
+exactly where real money is at stake**.
+
+Fixed by `priceable()` in `scripts/fit_calibration.py`. It roughly doubled the
+measured gain.
+
 ## What the walk-forward says
 
-`scripts/fit_calibration.py`, 9,004 games across 2023-2026, held-out relative
-log-loss gain vs the raw alpha. Promotion needs **> 0.5% on every fold** — the
-same rule that refused `k_starter` and `k_bullpen` in H5.
+`scripts/fit_calibration.py`, 5,240 priceable games across 2023-2026, held-out
+relative log-loss gain vs the raw alpha. Promotion needs **> 0.5% on every
+fold** — the same rule that refused `k_starter` and `k_bullpen` in H5.
 
 **1 training season per fold:**
 
 | calibrator | 2024 | 2025 | 2026 | verdict |
 |---|---|---|---|---|
-| isotonic (raw PAV) | −0.113% | +0.226% | +0.725% | no |
-| isotonic (10 bins) | −2.359% | −0.001% | +0.741% | no |
-| isotonic (20 bins) | −0.003% | −0.007% | +0.504% | no |
-| **platt (2-param)** | **+0.513%** | **+0.559%** | **+0.857%** | **PROMOTE** |
+| isotonic (raw PAV) | −0.485% | +0.448% | +1.111% | no |
+| isotonic (10 bins) | +0.273% | +0.379% | +1.294% | no |
+| isotonic (20 bins) | −0.005% | +0.535% | +0.688% | no |
+| **platt (2-param)** | **+0.596%** | **+1.008%** | **+1.274%** | **PROMOTE** |
 
 **2 training seasons per fold:**
 
 | calibrator | 2025 | 2026 | verdict |
 |---|---|---|---|
-| isotonic (raw PAV) | +0.351% | +0.790% | no |
-| isotonic (10 bins) | −0.190% | +0.562% | no |
-| isotonic (20 bins) | +0.125% | +0.628% | no |
-| **platt (2-param)** | **+0.533%** | **+0.870%** | **PROMOTE** |
+| isotonic (raw PAV) | +0.771% | +1.042% | PROMOTE |
+| isotonic (10 bins) | +0.182% | +0.552% | no |
+| isotonic (20 bins) | +0.524% | +0.878% | PROMOTE |
+| **platt (2-param)** | **+1.037%** | **+1.211%** | **PROMOTE** |
 
-### The headline: isotonic is the wrong calibrator here
+### The headline: isotonic is the wrong calibrator *at this sample size*
 
 The task was "wire isotonic calibration", and the measurement refused it.
-Isotonic went **backwards** on a held-out fold and never cleared the floor
-under any binning. At ~2,400 training games PAV fits 16-22 blocks to noise —
-textbook isotonic overfit, which is a known small-sample weakness, not a
-verdict on calibration itself.
+Raw PAV went **backwards** on the one-season folds (−0.485%) — at ~1,400
+training games it fits 12-17 blocks to noise, a known small-sample weakness of
+isotonic rather than a verdict on calibration itself.
 
-Platt scaling — two parameters, `sigmoid(a·logit(p) + b)` — cleared the floor
-on **every fold at both training widths**, 5 out of 5 fold-evaluations. That
-is a stronger result than it first looks: the 0.5% floor was designed for a
-4-D grid search with high overfit risk, and a 2-parameter fit on thousands of
-games carries far less.
+Platt — two parameters, `sigmoid(a·logit(p) + b)` — cleared the floor on
+**every fold at both training widths**, 5 of 5 fold-evaluations. That is
+stronger than it looks: the 0.5% floor was designed for a 4-D grid search with
+high overfit risk, and a 2-parameter fit carries far less.
+
+Worth noting isotonic is closing the gap: on the cleaner population with two
+training seasons it now promotes (+0.771%, +1.042%). It still loses to Platt
+on every column, but it is no longer hopeless — re-check it as seasons
+accumulate.
 
 ### It is purely an over-confidence correction
 
-Decomposing the gain (slope-only vs intercept-only):
+Decomposing the gain on the all-rows fit (slope-only vs intercept-only):
 
 | fold | a | b | slope-only | intercept-only | both |
 |---|---|---|---|---|---|
@@ -75,17 +102,21 @@ Decomposing the gain (slope-only vs intercept-only):
 | 2026 (2s) | 0.588 | +0.041 | +0.880% | −0.100% | +0.870% |
 
 The entire gain is the slope. The intercept contributes nothing — there is no
-home-side bias to fix, only over-confidence. `a` sits in **0.54-0.66 on every
-fold**: the alpha's log-odds run roughly 40% too extreme, consistently, across
-four seasons.
+home-side bias to fix, only over-confidence.
 
-Full-sample fit (n=9,004): **a = 0.5737, b = +0.0247**.
+On the priceable population `a` sits at **0.581 / 0.601 / 0.454** (one-season
+folds) and **0.591 / 0.526** (two-season): the alpha's log-odds run roughly
+half again too extreme. Note the spread is WIDER than the all-rows fit's
+0.54-0.66, because each fold now trains on ~1,400 games instead of ~2,400.
+The direction is stable across every fold; the magnitude is not pinned.
+
+Full-sample fit (n=5,240): **a = 0.5097, b = +0.0364**.
 
 ### This subsumes the k_starter finding
 
 H5 found all three folds wanted `k_starter` below the shipped 0.035, but the
 gains sat inside the noise floor so nothing moved. That now reads as a symptom:
-if the alpha's log-odds are ~43% too extreme overall, of course every fold
+if the alpha's log-odds are ~49% too extreme overall, of course every fold
 wanted a smaller pitcher coefficient. Calibration corrects the whole
 over-confidence at once, on evidence that *did* clear the bar, instead of
 chasing one coefficient that could not.
@@ -94,9 +125,9 @@ chasing one coefficient that could not.
 
 ## The honest caveat: calibration and blend weight are entangled
 
-With `w = 0.25` and `a = 0.574`, the alpha's log-odds contribution is scaled by
-`a`, so the **effective blend weight falls from 0.25 to ~0.143**. To first
-order, shipping this map does what lowering `w` to ~0.14 would do.
+With `w = 0.25` and `a = 0.510`, the alpha's log-odds contribution is scaled by
+`a`, so the **effective blend weight falls from 0.25 to ~0.127**. To first
+order, shipping this map does what lowering `w` to ~0.13 would do.
 
 They are not identical — Platt's intercept can correct a bias that `w` cannot
 (here it doesn't need to) — but the practical warning stands:
@@ -107,6 +138,38 @@ They are not identical — Platt's intercept can correct a bias that `w` cannot
 The reason to prefer the calibration route: `w` has never been fitted and
 cannot be, for want of historical anchors. `a` *is* fitted, on held-out data,
 because it only needs alpha and outcomes.
+
+### The open question this creates, stated plainly
+
+**Nobody decided that 0.127 is the right weight.** It is the product of a
+fitted `a` and a `w` that was picked by judgement and explicitly deferred.
+
+Two readings, and the evidence does not separate them:
+
+1. The alpha's excess confidence was noise. Shrinking it is right, and `w=0.25`
+   on a now-trustworthy alpha means the blend finally reflects real signal.
+2. `w=0.25` was ALREADY conservative because the alpha was known to be rough.
+   In that case the map shrinks a second time and we now under-use the model.
+
+There is a real argument that `w` should now be **raised**: the entire point of
+calibrating is that a calibrated probability can be trusted at face value, so
+holding `w` fixed while shrinking `a` extracts *less* signal from the model
+than before, not more.
+
+What settles it is fitting `a` and `w` **jointly against blended outcomes**,
+which needs historical market anchors. The `odds_snapshots` table is the path
+(Phase 3 loop) and currently holds 23 rows. Until then this is an argument, not
+a finding, and the safer of the two directions is the one shipped: a smaller
+effective weight bets less on an unproven model.
+
+### What was NOT measured
+
+The gains above are for the alpha **standalone**. Production blends it with the
+market at `w=0.25`, so the alpha carries only a quarter of the final log-odds.
+The improvement to the actual blended price is therefore materially smaller
+than +0.6-1.3%, and it has not been measured because the blend cannot be
+backtested without historical anchors. Nothing here should be read as "picks
+got 1% better".
 
 ## Effect on pricing
 
@@ -165,7 +228,7 @@ through the real loader.
 ## Status
 
 **LIVE.** `analysis/calibration_maps/mlb.json` is installed (779 breakpoints,
-Platt a=0.5737 b=+0.02465, fitted on 9,004 games). MLB prices are calibrated
+Platt a=0.5097 b=+0.03640, fitted on 5,240 priceable games). MLB prices are
 from this commit forward.
 
 Verified end-to-end, not just in tests:
@@ -222,8 +285,8 @@ in `analysis/mlb_alpha.py` warns about.
 Fail-open is still right — a calibration problem must never become a betting
 outage — but fail-open *and silent* is not. So:
 
-- Every load announces itself: `[calibration] mlb: platt · a=0.5737 ·
-  b=+0.02465 · fitted on 9,004 games · generated 2026-08-14`, or
+- Every load announces itself: `[calibration] mlb: platt · a=0.5097 ·
+  b=+0.03640 · fitted on 5,240 games · generated 2026-08-15`, or
   `UNCALIBRATED (no map shipped) — prices carry the raw model`. Once per
   process, not per game.
 - `calibration_status(sport)` puts the same line in the **run digest**, which

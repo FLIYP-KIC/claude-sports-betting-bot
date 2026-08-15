@@ -189,7 +189,7 @@ test would have passed silently on leaked cross-season data.
   carrying forward: isotonic was REFUSED by the walk-forward (raw PAV went
   backwards on a held-out fold; ~2,400 training games is too few for a step
   function), and the Platt fit that replaced it measured the alpha's log-odds
-  at ~43% too extreme — which is exactly the `k_starter` symptom below, now
+  at ~49% too extreme — which is exactly the `k_starter` symptom below, now
   explained and corrected in one place. Do not also lower `k_starter`.
 - **`pipeline/bullpen.py` (the BR path) is now redundant** for accuracy —
   boxscores have no traded-player bias and no rate-limit exposure. Retire it
