@@ -120,3 +120,78 @@ def all_bullpen_fip_as_of(as_of_date: str,
         if r["ip"] and r["ip"] >= min_ip:
             out[r["team"]] = _fip(r["ip"], r["bb"] or 0, r["so"] or 0, r["hr"] or 0)
     return out
+
+
+def enrich_rows_with_fips(rows: list[dict],
+                          min_bp_ip: float = MIN_TEAM_BULLPEN_IP,
+                          min_sp_ip: float = MIN_STARTER_IP) -> dict:
+    """Add home/away starter and bullpen FIPs to backtest rows, in place.
+
+    One chronological pass over every appearance rather than a query per row:
+    the fit scores ~9,700 games and a per-team-per-game lookup would be
+    millions of round trips. Accumulators hold state STRICTLY BEFORE the date
+    being written, which is what keeps the feature free of its own outcome.
+
+    Rows without enough history keep their FIP keys absent, so alpha_prob_full
+    falls back to team-strength for them rather than inventing a number.
+    """
+    with get_connection() as conn:
+        apps = conn.execute(
+            """SELECT season, game_date, team, pitcher_id, is_starter,
+                      innings, walks, strikeouts, home_runs
+               FROM reliever_appearances ORDER BY season, game_date"""
+        ).fetchall()
+
+    by_date: dict[tuple[int, str], list] = {}
+    starter_of: dict[tuple[str, str], int] = {}
+    for a in apps:
+        by_date.setdefault((a["season"], a["game_date"]), []).append(a)
+        if a["is_starter"]:
+            starter_of[(a["game_date"], a["team"])] = a["pitcher_id"]
+
+    # season -> team -> [ip, bb, so, hr]; reset per season (rosters turn over)
+    bp: dict[int, dict[str, list[float]]] = {}
+    sp: dict[int, dict[int, list[float]]] = {}
+
+    def _agg(store, key, season):
+        return store.setdefault(season, {}).setdefault(key, [0.0, 0.0, 0.0, 0.0])
+
+    def _fip_or_none(v, floor):
+        return _fip(v[0], v[1], v[2], v[3]) if v[0] >= floor else None
+
+    rows_by_date: dict[tuple[int, str], list[dict]] = {}
+    for r in rows:
+        rows_by_date.setdefault((r["season"], r["date"][:10]), []).append(r)
+
+    stats = {"rows": len(rows), "with_bullpen": 0, "with_starter": 0}
+
+    for key in sorted(set(by_date) | set(rows_by_date)):
+        season, date = key
+        # Write features FIRST — accumulators still hold only prior dates.
+        for r in rows_by_date.get(key, []):
+            for side in ("home", "away"):
+                team = r[f"{side}_team"]
+                v = bp.get(season, {}).get(team)
+                f = _fip_or_none(v, min_bp_ip) if v else None
+                if f is not None:
+                    r[f"{side}_bp_fip"] = f
+                pid = starter_of.get((date, team))
+                if pid is not None:
+                    v = sp.get(season, {}).get(pid)
+                    f = _fip_or_none(v, min_sp_ip) if v else None
+                    if f is not None:
+                        r[f"{side}_sp_fip"] = f
+            stats["with_bullpen"] += int("home_bp_fip" in r and "away_bp_fip" in r)
+            stats["with_starter"] += int("home_sp_fip" in r and "away_sp_fip" in r)
+
+        # THEN fold this date's appearances in, for subsequent dates.
+        for a in by_date.get(key, []):
+            store = sp if a["is_starter"] else bp
+            k = a["pitcher_id"] if a["is_starter"] else a["team"]
+            acc = _agg(store, k, season)
+            acc[0] += a["innings"] or 0.0
+            acc[1] += a["walks"] or 0.0
+            acc[2] += a["strikeouts"] or 0.0
+            acc[3] += a["home_runs"] or 0.0
+
+    return stats

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from datetime import date
 from pathlib import Path
 from typing import Callable
@@ -125,10 +126,36 @@ def fetch_season_schedule(season: int) -> list[dict]:
     March 1 - November 30 covers every regular-season game (international
     openers start mid-March; the World Series ends early November). Returns
     raw statsapi game dicts; build_season_rows does all filtering.
+
+    Fetched MONTH BY MONTH. statsapi.schedule applies heavy default hydration
+    (decisions, probablePitcher, linescore, broadcasts, media, seriesStatus)
+    that none of this uses, and a whole-season request is large enough to time
+    out — "503 Server Error: first byte timeout" killed both the boxscore
+    harvest and the first fit run. Small requests, and one bad month costs a
+    month rather than the season.
     """
-    return statsapi.schedule(
-        start_date=f"03/01/{season}", end_date=f"11/30/{season}"
-    ) or []
+    games: list[dict] = []
+    seen: set = set()
+    for month in range(3, 12):
+        last = 31 if month in (3, 5, 7, 8, 10, 12) else 30
+        chunk = None
+        for attempt in range(3):
+            try:
+                chunk = statsapi.schedule(
+                    start_date=f"{month:02d}/01/{season}",
+                    end_date=f"{month:02d}/{last}/{season}",
+                ) or []
+                break
+            except Exception:
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+        for g in chunk or []:
+            gid = g.get("game_id")
+            if gid in seen:                       # month boundaries can overlap
+                continue
+            seen.add(gid)
+            games.append(g)
+    return games
 
 
 # ── Row construction: pre-game inputs only ───────────────────────────────────
