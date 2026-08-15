@@ -258,3 +258,26 @@ def test_status_survives_a_cache_hit(tmp_path, monkeypatch):
 
     assert "platt" in calibration.calibration_status("mlb")
     assert "UNCALIBRATED" not in calibration.calibration_status("mlb")
+
+
+def test_status_never_raises_when_the_cache_is_not_populated(monkeypatch):
+    """calibration_status runs inside the daily pick loop — it must not raise.
+
+    Collapsing the two caches into one briefly made this index the cache
+    directly, so anything that returned from load_isotonic without populating
+    it (a stub, a future refactor) turned a calibration detail into a KeyError
+    that killed the whole MLB run. This module's contract is the opposite:
+    every failure degrades to "uncalibrated", never to "no picks".
+    """
+    monkeypatch.setattr(calibration, "load_isotonic", lambda sport: [])
+
+    assert "UNCALIBRATED" in calibration.calibration_status("mlb")
+
+
+def test_status_never_raises_when_loading_explodes(monkeypatch):
+    def boom(sport):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(calibration, "load_isotonic", boom)
+
+    assert "UNCALIBRATED" in calibration.calibration_status("mlb")

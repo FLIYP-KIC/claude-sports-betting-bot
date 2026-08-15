@@ -305,10 +305,19 @@ def calibration_status(sport: str) -> str:
 
     Reads the SAME cache entry load_isotonic prices from, so this can never
     describe a calibration other than the one actually in force.
+
+    Never raises, for the same reason load_isotonic never raises: this runs
+    inside the daily pick loop, and a calibration detail must not be able to
+    take the run down. Indexing _MAP_CACHE directly here once turned an
+    unpopulated cache into a KeyError that killed the whole MLB path.
     """
     key = str(sport or "").strip().lower()
-    load_isotonic(key)
-    return _MAP_CACHE[key][1]
+    try:
+        load_isotonic(key)
+    except Exception as e:                       # pragma: no cover - defensive
+        return _uncalibrated(f"status unavailable: {e}")
+    entry = _MAP_CACHE.get(key)
+    return entry[1] if entry else _uncalibrated("status unavailable")
 
 
 def calibrate_alpha(sport: str, alpha: float | None) -> float | None:
