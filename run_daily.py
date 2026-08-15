@@ -8,7 +8,7 @@ Usage:
 from __future__ import annotations
 import sys
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from config import (
@@ -290,6 +290,50 @@ def _collect_mlb_weather(games: list) -> int:
     return written
 
 
+def _collect_bullpen_stats(run_date: date) -> dict[str, dict]:
+    """Capture and store today's as-of-date team bullpen quality.
+
+    The window runs from opening day to YESTERDAY — strictly before today's
+    games, which is what keeps the feature free of the outcomes it will be
+    used to predict (plan 2026-08-09 §2).
+
+    Stored on every run for provenance (an immutable record of what the model
+    saw), resilience (Baseball Reference has broken before; a local row keeps
+    the model running), and speed. Returns the stats so a caller can use them
+    directly. Best-effort — never blocks a pick.
+    """
+    from pipeline.bullpen import LAST_DROP_STATS, fetch_bullpen_stats
+    from tracker.database import get_latest_bullpen_stats, upsert_bullpen_stats
+
+    season = run_date.year
+    window_start = f"{season}-03-01"          # before any opening day
+    as_of = (run_date - timedelta(days=1)).isoformat()
+    try:
+        stats = fetch_bullpen_stats(window_start, as_of)
+        if stats:
+            written = upsert_bullpen_stats(as_of, season, window_start, stats)
+            dropped = LAST_DROP_STATS.get("multi_team_rows", 0)
+            print(f"  [bullpen] {written} teams as of {as_of}"
+                  + (f" ({dropped} traded-player rows dropped)" if dropped else ""))
+            return stats
+
+        # Upstream unavailable (BR rate-limits with a 429 that pybaseball
+        # surfaces as an IndexError). Fall back to the last good capture
+        # rather than silently dropping the bullpen term — this is the whole
+        # reason the daily table exists (plan §5b, "resilience").
+        stale_date, stale = get_latest_bullpen_stats()
+        if stale:
+            print(f"  [bullpen] upstream unavailable — using stored capture "
+                  f"from {stale_date} ({len(stale)} teams)")
+            return stale
+        print("  [bullpen] upstream unavailable and no stored capture — "
+              "alpha will run without a bullpen term")
+        return {}
+    except Exception as e:
+        print(f"  [bullpen] skipped: {e}")
+        return {}
+
+
 def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     """MLB candidates via the deterministic engine (Phase 2, T2.4).
 
@@ -313,6 +357,14 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     records = fetch_mlb_team_records()
 
     _collect_mlb_weather(games)
+    # Bullpen stats are COLLECTED but deliberately NOT priced. The return value
+    # is discarded and mlb_alpha_prob is called below without bullpen args, so
+    # bullpen_delta stays dormant. That is intentional: the H5 fit
+    # (2026-08-14) put k_bullpen at or near zero on every fold and the
+    # promotion rule refused to move it, so wiring the term in would ship an
+    # unjustified coefficient. Collection continues because history cannot be
+    # backfilled cheaply and the totals model will need it.
+    _collect_bullpen_stats(today_et())
 
     sr = report.sport("mlb") if report is not None else None
     if sr is not None:

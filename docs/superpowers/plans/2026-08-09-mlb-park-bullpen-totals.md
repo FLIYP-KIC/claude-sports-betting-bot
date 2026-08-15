@@ -137,6 +137,35 @@ function — `pitching_stats_range` is unaffected.
   early-June date. Below the minimum, abstain rather than emit noise — the same
   posture as `mlb_alpha_prob` abstaining on a sub-20-IP starter.
 
+### B1b. MEASURED 2026-08-13: the traded-player loss is 18.6%, not ~2%
+
+The backfill made the real number visible, and it is much worse than the
+early-season sample suggested. Across 2025, **2,292 of 12,295 relief innings
+(18.6%)** are dropped as unsplittable multi-team rows. It compounds through the
+season — 2 dropped rows in April 2026, 52 by August — and it is **not random**:
+deadline moves concentrate on good relievers going to contenders and salary
+dumps leaving sellers, so the innings that vanish are systematically different
+from the ones that remain.
+
+Nearly a fifth of the signal missing, in a biased direction, on the feature
+that motivated this whole phase.
+
+**This promotes the boxscore path from cross-check to likely primary for
+historical fitting.** Boxscores attribute each appearance to the team the
+pitcher actually threw for, so they do not have this failure at all. The
+trade-off flips: ~7,300 one-time cached calls (throttled, resumable — the
+backfill script already demonstrates the pattern) against an 18.6% biased hole.
+
+Do NOT fit `k_bullpen` on the current data and treat the result as meaningful.
+Either build the boxscore harvest first, or fit and report the result as
+provisional with this bias stated. Given the power analysis in §B3 already
+expects the promotion rule to refuse `k_bullpen`, the honest sequencing is:
+harvest boxscores, then fit once on data worth fitting.
+
+The live daily path is far less affected — mid-season captures before the
+deadline lose only a few percent — so `bullpen_stats` collection continues as
+is. This is a *fitting* problem, not a production one.
+
 ### B1a. Why boxscores stay in the plan — but NOT as a weighted blend
 
 The instinct to use both sources and weight them is right about redundancy and

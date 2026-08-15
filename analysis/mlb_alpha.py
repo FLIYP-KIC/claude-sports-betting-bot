@@ -30,7 +30,27 @@ from analysis.blend import logit, sigmoid
 
 HFA_HOME_PROB = 0.54            # baseline home-field advantage as a win prob
 SHRINK_PRIOR_GAMES = 20         # pseudo-games of .500 ball mixed into W%
+# UNFITTED HEURISTICS — both, still. Introduced in Phase 2 T2.1 explicitly as
+# "v1 pending Phase-4 fit"; neither has ever been promoted by evidence.
+#
+# The H5 walk-forward fit (2026-08-14, 9,000 games, 3 folds) measured:
+#     k_starter fitted [0.025, 0.015, 0.015]   vs 0.035 shipped
+#     k_bullpen fitted [0.010, 0.000, 0.000]   vs 0.020 shipped
+# Every fold preferred a SMALLER starter weight, but the held-out gains
+# (0.076%, 0.135%, 0.324%) all sat inside the 0.5% noise floor, so
+# should_promote_all_folds refused and nothing changed. Best estimate is
+# ~0.02 +/- 0.01, which puts 0.035 just outside the plausible band rather
+# than clearly refuted.
+#
+# Why this is not simply left alone: the error is ASYMMETRIC. Too high a k
+# pushes the alpha further from the market, clearing the EV gate more often
+# and producing MORE picks — some spurious. Under-weighting only costs missed
+# bets. Do not hand-tune it; the fix the research report prescribes for
+# systematic over-confidence is a calibration layer, not a tweaked
+# coefficient (docs/research/README.md).
 PITCHER_K_PER_FIP_RUN = 0.035   # win-prob shift per run of starter FIP gap
+BULLPEN_K_PER_FIP_RUN = 0.020   # same, for the relief corps (see bullpen_delta)
+BULLPEN_DELTA_CLAMP = 0.04      # tighter than the starter clamp
 PITCHER_DELTA_CLAMP = 0.06      # max |shift| the starter matchup may apply
 MIN_STARTER_INNINGS = 20.0      # below this IP, season FIP is noise -> abstain
 
@@ -89,6 +109,36 @@ def pitcher_delta(home_fip: float, away_fip: float) -> float:
     return max(-PITCHER_DELTA_CLAMP, min(PITCHER_DELTA_CLAMP, delta))
 
 
+def bullpen_delta(home_fip: float, away_fip: float) -> float:
+    """Win-probability shift from the relief-corps matchup.
+
+    Same shape as pitcher_delta — a clamped, k-scaled difference — so a single
+    fitting procedure covers both terms (plan §B3). Starters average ~5 1/3
+    innings, so this covers roughly the other 40% of the game.
+
+    BULLPEN_K_PER_FIP_RUN is initialised BELOW the starter's k because a
+    bullpen's innings are split across many arms and leverage states, so a
+    given FIP gap moves a game less than the same gap between starters. Both
+    k values are placeholders until the walk-forward fit in §B3 — see the
+    warning on PITCHER_K_PER_FIP_RUN.
+    """
+    delta = BULLPEN_K_PER_FIP_RUN * (away_fip - home_fip)
+    return max(-BULLPEN_DELTA_CLAMP, min(BULLPEN_DELTA_CLAMP, delta))
+
+
+def _bullpen_fip(bullpen: dict | None) -> float | None:
+    """Extract a usable FIP, or None. Never raises on malformed input."""
+    if not bullpen:
+        return None
+    value = bullpen.get("fip")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _pitcher_usable(pitcher: dict | None) -> bool:
     """True when a pitcher dict carries a trustworthy season FIP.
 
@@ -112,6 +162,8 @@ def mlb_alpha_prob(
     away_record: dict | None,
     home_pitcher: dict | None,
     away_pitcher: dict | None,
+    home_bullpen: dict | None = None,
+    away_bullpen: dict | None = None,
 ) -> float | None:
     """Home win probability from team records + starter FIPs, or None (abstain).
 
@@ -139,6 +191,18 @@ def mlb_alpha_prob(
     away_strength = shrink_w_pct(float(away_w), int(away_gp))
     p = apply_hfa(team_strength_log5(home_strength, away_strength))
     p = p + pitcher_delta(float(home_pitcher["fip"]), float(away_pitcher["fip"]))
+
+    # Bullpen degrades to zero rather than abstaining — deliberately ASYMMETRIC
+    # with the starter rule above. An unknown starter means an unknown matchup;
+    # an unknown bullpen just means the model is back to what it was shipping
+    # before this term existed. Abstaining here would turn a Baseball Reference
+    # outage into a betting outage. Both sides are required, because a
+    # DIFFERENCE term with one side missing would silently assume the other is
+    # league-average.
+    home_bp, away_bp = _bullpen_fip(home_bullpen), _bullpen_fip(away_bullpen)
+    if home_bp is not None and away_bp is not None:
+        p = p + bullpen_delta(home_bp, away_bp)
+
     return max(_ALPHA_LO, min(_ALPHA_HI, p))
 
 

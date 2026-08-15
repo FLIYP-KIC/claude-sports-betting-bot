@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from datetime import date
 from pathlib import Path
 from typing import Callable
@@ -57,7 +58,9 @@ import statsapi
 
 from analysis.calibration import apply_isotonic, fit_isotonic
 from analysis.mlb_alpha import (
+    BULLPEN_DELTA_CLAMP,
     HFA_HOME_PROB,
+    PITCHER_DELTA_CLAMP,
     SHRINK_PRIOR_GAMES,
     apply_hfa,
     team_strength_log5,
@@ -69,6 +72,28 @@ from analysis.walkforward import Fold, brier, log_loss, season_folds
 # Grid per the Phase-4 plan: HFA 0.50..0.60 step 0.01, shrink {10, 20, 40}.
 HFA_GRID: list[float] = [round(0.50 + 0.01 * i, 2) for i in range(11)]
 SHRINK_GRID: list[int] = [10, 20, 40]
+
+# Phase B (§B3): k grids for the starter and bullpen FIP terms. Both include
+# 0.0 so "this term does not help" is a candidate the search can actually
+# return, and both bracket the current hand-set values (starter 0.035, bullpen
+# 0.020) so the fit can move them in either direction.
+#
+# STATISTICAL POWER — measured, read before trusting a fitted k.
+# Recovery test on synthetic games with a KNOWN planted k (0.045 / 0.030),
+# three seeds each:
+#     n= 4,000  k_starter [0.055, 0.045, 0.055]   k_bullpen [0.02, 0.03, 0.04]
+#     n=12,000  k_starter [0.045, 0.045, 0.055]   k_bullpen [0.04, 0.03, 0.03]
+#     n=40,000  k_starter [0.045, 0.045, 0.045]   k_bullpen [0.04, 0.03, 0.03]
+# The search is correct — it converges on the truth — but binary outcomes make
+# the log-loss surface flat in k, so it takes a LOT of games. 2023-2025 is
+# ~7,300 regular-season games and 2026-to-date adds ~2,000, which puts the real
+# fit in the noisiest band above: k_starter recoverable to roughly +/-0.01,
+# k_bullpen barely separable from its neighbours.
+# Expect should_promote_all_folds to REFUSE to move k_bullpen off its default.
+# That is the guard working, not a failure — a k fitted from noise would look
+# exactly like a k fitted from signal in the digest.
+K_STARTER_GRID: list[float] = [0.0, 0.015, 0.025, 0.035, 0.045, 0.055]
+K_BULLPEN_GRID: list[float] = [0.0, 0.010, 0.020, 0.030, 0.040]
 
 # Promotion rule (report-only): recommend changing the live constants iff the
 # grid-fit combo beats the current constants by MORE than 0.5% relative
@@ -101,10 +126,36 @@ def fetch_season_schedule(season: int) -> list[dict]:
     March 1 - November 30 covers every regular-season game (international
     openers start mid-March; the World Series ends early November). Returns
     raw statsapi game dicts; build_season_rows does all filtering.
+
+    Fetched MONTH BY MONTH. statsapi.schedule applies heavy default hydration
+    (decisions, probablePitcher, linescore, broadcasts, media, seriesStatus)
+    that none of this uses, and a whole-season request is large enough to time
+    out — "503 Server Error: first byte timeout" killed both the boxscore
+    harvest and the first fit run. Small requests, and one bad month costs a
+    month rather than the season.
     """
-    return statsapi.schedule(
-        start_date=f"03/01/{season}", end_date=f"11/30/{season}"
-    ) or []
+    games: list[dict] = []
+    seen: set = set()
+    for month in range(3, 12):
+        last = 31 if month in (3, 5, 7, 8, 10, 12) else 30
+        chunk = None
+        for attempt in range(3):
+            try:
+                chunk = statsapi.schedule(
+                    start_date=f"{month:02d}/01/{season}",
+                    end_date=f"{month:02d}/{last}/{season}",
+                ) or []
+                break
+            except Exception:
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+        for g in chunk or []:
+            gid = g.get("game_id")
+            if gid in seen:                       # month boundaries can overlap
+                continue
+            seen.add(gid)
+            games.append(g)
+    return games
 
 
 # ── Row construction: pre-game inputs only ───────────────────────────────────
@@ -229,6 +280,42 @@ def alpha_prob_team_only(
     return max(ALPHA_CLAMP_LO, min(ALPHA_CLAMP_HI, p))
 
 
+def alpha_prob_full(
+    row: dict,
+    hfa: float = HFA_HOME_PROB,
+    shrink_prior: float = SHRINK_PRIOR_GAMES,
+    k_starter: float = 0.0,
+    k_bullpen: float = 0.0,
+) -> float:
+    """Team strength plus optional starter and bullpen FIP terms.
+
+    Extends alpha_prob_team_only rather than replacing it: rows built before
+    Phase B carry no FIP fields, and those must keep scoring exactly as they
+    did — otherwise the 2023-2025 baseline the promotion rule compares against
+    would silently shift under it.
+
+    A term contributes only when BOTH sides are present. A difference term with
+    one side missing would quietly treat the unknown side as league-average,
+    which is an assumption the caller never made.
+
+    Deltas are applied in probability space and clamped identically to
+    analysis.mlb_alpha, so a promoted k transfers to production unchanged.
+    """
+    p = alpha_prob_team_only(row, hfa, shrink_prior)
+
+    home_sp, away_sp = row.get("home_sp_fip"), row.get("away_sp_fip")
+    if k_starter and home_sp is not None and away_sp is not None:
+        delta = k_starter * (float(away_sp) - float(home_sp))
+        p += max(-PITCHER_DELTA_CLAMP, min(PITCHER_DELTA_CLAMP, delta))
+
+    home_bp, away_bp = row.get("home_bp_fip"), row.get("away_bp_fip")
+    if k_bullpen and home_bp is not None and away_bp is not None:
+        delta = k_bullpen * (float(away_bp) - float(home_bp))
+        p += max(-BULLPEN_DELTA_CLAMP, min(BULLPEN_DELTA_CLAMP, delta))
+
+    return max(ALPHA_CLAMP_LO, min(ALPHA_CLAMP_HI, p))
+
+
 # ── Scoring ──────────────────────────────────────────────────────────────────
 
 def _outcomes(rows: list[dict]) -> list[int]:
@@ -272,6 +359,70 @@ def grid_search(
     if best is None:  # empty grids are a programming error, not a data state
         raise ValueError("grid_search requires non-empty hfa/shrink grids")
     return best
+
+
+def score_alpha_full(rows: list[dict], hfa: float, shrink_prior: float,
+                     k_starter: float, k_bullpen: float) -> dict:
+    """log loss + Brier of the FIP-aware alpha over ``rows``."""
+    probs = [alpha_prob_full(r, hfa, shrink_prior, k_starter, k_bullpen) for r in rows]
+    outcomes = _outcomes(rows)
+    return {"n": len(rows), "log_loss": log_loss(probs, outcomes),
+            "brier": brier(probs, outcomes)}
+
+
+def grid_search_full(
+    train_rows: list[dict],
+    hfa_grid: list[float] = HFA_GRID,
+    shrink_grid: list[int] = SHRINK_GRID,
+    k_starter_grid: list[float] = K_STARTER_GRID,
+    k_bullpen_grid: list[float] = K_BULLPEN_GRID,
+) -> dict:
+    """Best (hfa, shrink_prior, k_starter, k_bullpen) by TRAIN log loss.
+
+    Deterministic: first-found wins ties, iterating hfa -> shrink -> k_starter
+    -> k_bullpen. Both k grids lead with 0.0, so when a term cannot help — or
+    the rows carry no FIPs at all — the search returns the term switched OFF
+    rather than an arbitrary value that merely ties.
+
+    This is a 4-D search over three seasons of folds and it WILL find
+    something. Nothing here promotes anything; see should_promote_all_folds.
+    """
+    if not hfa_grid or not shrink_grid or not k_starter_grid or not k_bullpen_grid:
+        raise ValueError("grid_search_full requires non-empty grids")
+
+    best: dict | None = None
+    for hfa in hfa_grid:
+        for shrink_prior in shrink_grid:
+            for k_sp in k_starter_grid:
+                for k_bp in k_bullpen_grid:
+                    ll = score_alpha_full(train_rows, hfa, shrink_prior, k_sp, k_bp)["log_loss"]
+                    if best is None or ll < best["train_log_loss"]:
+                        best = {"hfa": hfa, "shrink_prior": shrink_prior,
+                                "k_starter": k_sp, "k_bullpen": k_bp,
+                                "train_log_loss": ll}
+    return best  # type: ignore[return-value]
+
+
+def should_promote_all_folds(
+    per_fold: list[dict],
+    min_rel_improvement: float = PROMOTION_MIN_REL_IMPROVEMENT,
+) -> bool:
+    """Promote only if the candidate beats the incumbent on EVERY held-out fold.
+
+    The plan's guard against 4-D overfit (§B3). Averaging held-out log loss
+    lets one lucky fold carry a candidate that is worse everywhere else, which
+    is exactly the failure a 4-D grid over ~7,000 games invites. Requiring
+    every fold makes a spurious win far less likely to survive.
+
+    Empty input is False, not vacuously True: "no folds were evaluated" must
+    never read as "the candidate passed".
+    """
+    if not per_fold:
+        return False
+    return all(
+        should_promote(f["current_ll"], f["candidate_ll"], min_rel_improvement)
+        for f in per_fold
+    )
 
 
 def should_promote(
