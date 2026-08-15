@@ -230,3 +230,41 @@ def test_evaluate_game_returns_empty_when_gates_fail(even_game):
 def test_evaluate_game_sport_passthrough(even_game):
     result = evaluate_game("mlb", even_game, 0.5512, p_anchor_home=0.49, alpha_home=0.72)
     assert result[0]["sport"] == "mlb"
+
+
+# ── evaluate_game: calibration is visible in the reasoning ───────────────────
+#
+# A calibrated alpha that silently replaced the raw one would make every pick
+# unauditable after the fact — "why did the model say 64%?" has no answer if
+# the reasoning only ever shows the post-calibration number.
+
+def test_evaluate_game_shows_calibration_when_it_moves_alpha(even_game):
+    result = evaluate_game(
+        "mlb", even_game, 0.5512,
+        p_anchor_home=0.4907, alpha_home=0.6421, alpha_raw_home=0.7178,
+    )
+
+    assert len(result) == 1
+    assert result[0]["reasoning"].startswith(
+        "anchor 49.1% | alpha 71.8%->64.2% | blend 55.1%"
+    )
+
+
+def test_evaluate_game_omits_arrow_when_calibration_is_identity(even_game):
+    """No shipped map means alpha_raw == alpha; don't clutter every pick."""
+    result = evaluate_game(
+        "mlb", even_game, 0.5512,
+        p_anchor_home=0.4907, alpha_home=0.7178, alpha_raw_home=0.7178,
+    )
+
+    assert result[0]["reasoning"].startswith("anchor 49.1% | alpha 71.8% | blend 55.1%")
+
+
+def test_evaluate_game_abstention_ignores_raw_alpha(even_game):
+    """An abstaining alpha stays 'abstain' — there is nothing to calibrate."""
+    result = evaluate_game(
+        "mlb", even_game, 0.5512,
+        p_anchor_home=0.4907, alpha_home=None, alpha_raw_home=None,
+    )
+
+    assert result[0]["reasoning"].startswith("anchor 49.1% | alpha abstain | blend 55.1%")

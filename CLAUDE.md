@@ -49,6 +49,9 @@ cd trigger && npm run deploy
 
 # Generate calibration multipliers after enough graded bets exist
 python scripts/calibrate_models.py
+
+# Walk-forward validation + fit of the MLB alpha calibration map (report-only)
+python scripts/fit_calibration.py
 ```
 
 ## Architecture
@@ -75,7 +78,7 @@ Pure functions — no I/O, no API calls.
 
 - `edge.py` — Core math: `calculate_ev()`, `vig_adjusted_prob()`, `has_edge()`
 - `bankroll.py` — `BankrollState` + `kelly_fraction()` + `size_bet()` (25% fractional Kelly, capped 1–3%) + `is_drawdown_halted()` (20% stop-loss)
-- `calibration.py` — Optional generated NBA/MLB probability calibration multipliers. Empty by default until enough graded bets exist.
+- `calibration.py` — Two independent mechanisms. (1) Legacy per-context multipliers, empty by default. (2) The live calibration stage: `calibrate_alpha(sport, alpha)` maps a model probability through a fitted monotone curve loaded from `analysis/calibration_maps/<sport>.json`. Fails open to the identity — no map means pricing is unchanged — and `None` (abstention) always passes through untouched. Fit the map with `scripts/fit_calibration.py`; see `docs/superpowers/plans/2026-08-14-calibration-live-pricing.md`.
 - `nba_model.py`, `mlb_model.py`, etc. — Sport-specific edge detection with domain logic
 - `f1_model.py` — F1 race winner + podium finish edge model. Grid position → historical win/podium rates, championship form multipliers. Activates only on race weekends.
 

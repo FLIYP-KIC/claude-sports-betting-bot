@@ -48,6 +48,14 @@ SHRINK_PRIOR_GAMES = 20         # pseudo-games of .500 ball mixed into W%
 # bets. Do not hand-tune it; the fix the research report prescribes for
 # systematic over-confidence is a calibration layer, not a tweaked
 # coefficient (docs/research/README.md).
+#
+# RESOLVED 2026-08-14 — leave this constant alone. The calibration fit
+# (docs/superpowers/plans/2026-08-14-calibration-live-pricing.md) measured the
+# alpha's log-odds as ~43% too extreme overall (Platt slope a≈0.57, stable at
+# 0.54-0.66 across four seasons, clearing the promotion floor on every fold).
+# That is the same over-confidence H5 saw as "every fold wants a smaller k",
+# and the calibration map corrects all of it at once. Lowering k_starter on
+# top of a shipped map would double-correct.
 PITCHER_K_PER_FIP_RUN = 0.035   # win-prob shift per run of starter FIP gap
 BULLPEN_K_PER_FIP_RUN = 0.020   # same, for the relief corps (see bullpen_delta)
 BULLPEN_DELTA_CLAMP = 0.04      # tighter than the starter clamp
