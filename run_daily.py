@@ -338,10 +338,18 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     """MLB candidates via the deterministic engine (Phase 2, T2.4).
 
     anchor (consensus no-vig) -> alpha (log5 + FIP, may abstain) ->
-    logit blend -> EV/Kelly gate. No LLM anywhere in this path; Haiku no
-    longer sees MLB data (plan decision D3).
+    calibration -> logit blend -> EV/Kelly gate. No LLM anywhere in this path;
+    Haiku no longer sees MLB data (plan decision D3).
+
+    The calibration stage maps the raw alpha through a shipped calibration map
+    (analysis/calibration_maps/mlb.json) before it reaches the blend. Alpha is
+    the only place the map can be honestly fitted — calibrating the blended
+    price would need historical market anchors, which no free source gives us
+    (see scripts/fit_calibration.py). With no map shipped the stage is the
+    exact identity and pricing is unchanged.
     """
     from analysis.blend import logit_blend
+    from analysis.calibration import calibrate_alpha, calibration_status
     from analysis.decision import evaluate_game
     from analysis.mlb_alpha import (
         fetch_mlb_team_records,
@@ -369,6 +377,10 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     sr = report.sport("mlb") if report is not None else None
     if sr is not None:
         sr.games_found = len(games)
+        # Always narrated, calibrated or not. An unnoticed missing map is not a
+        # neutral failure — the raw alpha is over-confident, so it would widen
+        # every divergence from the market and produce MORE picks.
+        sr.note(f"calibration: {calibration_status('mlb')}")
         if not games:
             sr.note("no games today")
         if not records:
@@ -390,17 +402,22 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
             "anchor_home": anchor,
             "commence_time": o.commence_time,
         }
-        alpha = mlb_alpha_prob(
+        alpha_raw = mlb_alpha_prob(
             lookup_team_record(records, g.home_team),
             lookup_team_record(records, g.away_team),
             get_pitcher_stats(g.home_pitcher),
             get_pitcher_stats(g.away_pitcher),
         )
-        if alpha is None and sr is not None:
+        if alpha_raw is None and sr is not None:
             sr.note(f"alpha abstained: {key} (missing records/starter data)")
+        # None passes through untouched — calibration never invents an opinion.
+        alpha = calibrate_alpha("mlb", alpha_raw)
         p_final = logit_blend(anchor, alpha, BLEND_WEIGHTS.get("mlb", 0.0))
         candidates.extend(
-            evaluate_game("mlb", o, p_final, p_anchor_home=anchor, alpha_home=alpha)
+            evaluate_game(
+                "mlb", o, p_final,
+                p_anchor_home=anchor, alpha_home=alpha, alpha_raw_home=alpha_raw,
+            )
         )
     if sr is not None:
         sr.odds_matched = matched

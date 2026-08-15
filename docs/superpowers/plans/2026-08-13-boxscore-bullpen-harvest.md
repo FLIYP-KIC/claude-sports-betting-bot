@@ -183,12 +183,14 @@ test would have passed silently on leaked cross-season data.
 - **`k_starter` is probably too high.** Not promoted, but the error is
   asymmetric — too high produces MORE picks, some spurious. Re-fit as the
   sample grows.
-- **Calibration is not wired into live pricing.** `fit_isotonic`/
-  `apply_isotonic` exist from Phase 4 T4.3 but nothing calls them. The
-  research report (docs/research/) treats calibration as mandatory for binary
-  market models and cites evidence it beats accuracy-based selection for
-  betting. This is the largest divergence from prescribed practice, and it is
-  the principled fix for over-confidence rather than tuning `k` by hand.
+- ~~**Calibration is not wired into live pricing.**~~ **DONE 2026-08-14** —
+  see [2026-08-14-calibration-live-pricing.md](2026-08-14-calibration-live-pricing.md).
+  The calibration stage now sits between alpha and blend. Two findings worth
+  carrying forward: isotonic was REFUSED by the walk-forward (raw PAV went
+  backwards on a held-out fold; ~2,400 training games is too few for a step
+  function), and the Platt fit that replaced it measured the alpha's log-odds
+  at ~49% too extreme — which is exactly the `k_starter` symptom below, now
+  explained and corrected in one place. Do not also lower `k_starter`.
 - **`pipeline/bullpen.py` (the BR path) is now redundant** for accuracy —
   boxscores have no traded-player bias and no rate-limit exposure. Retire it
   in a focused follow-up; it currently still feeds the daily capture.

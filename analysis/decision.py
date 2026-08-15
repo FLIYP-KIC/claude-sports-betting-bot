@@ -96,6 +96,7 @@ def evaluate_game(
     p_final_home: float,
     p_anchor_home: float | None = None,
     alpha_home: float | None = None,
+    alpha_raw_home: float | None = None,
 ) -> list[dict]:
     """Build the anchor/alpha/blend facts string, then gate the moneyline.
 
@@ -104,9 +105,22 @@ def evaluate_game(
     market: "anchor 49.1% | alpha 71.8% | blend 55.1% | EV +10.2% at 100
     (fanduel)". An abstaining alpha renders as "alpha abstain".
 
+    Args:
+        alpha_home: the alpha actually blended — post-calibration when a map
+            is shipped.
+        alpha_raw_home: the model's pre-calibration output. When it differs
+            from ``alpha_home`` the facts render "alpha 71.8%->64.2%", so a
+            pick stays auditable: without it, a calibrated number would be
+            indistinguishable from a raw one after the fact.
+
     Totals markets are deliberately not evaluated here — Phase 5 (plan §4).
     """
     anchor_txt = f"{p_anchor_home:.1%}" if p_anchor_home is not None else "n/a"
-    alpha_txt = f"{alpha_home:.1%}" if alpha_home is not None else "abstain"
+    if alpha_home is None:
+        alpha_txt = "abstain"
+    elif alpha_raw_home is not None and f"{alpha_raw_home:.1%}" != f"{alpha_home:.1%}":
+        alpha_txt = f"{alpha_raw_home:.1%}->{alpha_home:.1%}"
+    else:
+        alpha_txt = f"{alpha_home:.1%}"
     facts = f"anchor {anchor_txt} | alpha {alpha_txt} | blend {p_final_home:.1%}"
     return evaluate_moneyline(sport, game, p_final_home, facts)

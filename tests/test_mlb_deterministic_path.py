@@ -58,6 +58,10 @@ PITCHERS = {
 }
 
 
+# The shipped calibration map is neutralised suite-wide by the
+# isolate_calibration_maps fixture in conftest.py, so everything below prices
+# uncalibrated unless it installs a map itself.
+
 def _wire(monkeypatch, records, pitchers):
     # Pin "today" so filter_games_for_date() agrees with the pinned stubs above
     # no matter what hour the suite runs at.
@@ -106,3 +110,165 @@ def test_standings_failure_abstains_everywhere(monkeypatch):
 
     assert cands == []
     assert "standings fetch failed" in " ".join(report.sport("mlb").notes)
+
+
+# ── Calibration stage sits between alpha and the blend ───────────────────────
+
+def _use_map(monkeypatch, breakpoints):
+    """Install a real map file in the isolated dir conftest already provides.
+
+    Writes an artifact rather than stubbing load_isotonic, so the genuine
+    load -> validate -> status path runs. Stubbing the loader let
+    calibration_status() and the live breakpoints disagree — the digest
+    reported UNCALIBRATED while pricing was in fact calibrated, which is
+    precisely the divergence these tests exist to catch.
+
+    An empty ``breakpoints`` writes no file at all: the true no-map case.
+    """
+    import json
+
+    from analysis import calibration
+    calibration._clear_isotonic_cache()
+    path = calibration.CALIBRATION_MAP_DIR / "mlb.json"
+    if not breakpoints:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "method": "test-fixture",
+        "breakpoints": [[x, v] for x, v in breakpoints],
+    }))
+
+
+# A mild map (0.718 -> 0.65) leaves the planted edge alive but smaller; the
+# heavy one (0.718 -> 0.52) shrinks it past the EV gate entirely. Both are
+# behaviours worth pinning — the second is the safety property that makes
+# calibration worth shipping at all.
+MILD_MAP = [(0.5, 0.48), (1.0, 0.65)]
+HEAVY_MAP = [(0.5, 0.48), (1.0, 0.52)]
+
+
+def test_calibration_shrinks_the_alpha_before_blending(monkeypatch):
+    """A map that pulls the alpha toward 0.5 must shrink the pick's EV.
+
+    The planted edge here comes from a strong alpha. Calibrating it down has
+    to move the blend toward the market anchor, which is the whole mechanism:
+    less divergence -> less EV.
+    """
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    uncalibrated = run_daily.build_mlb_candidates()
+    assert len(uncalibrated) == 1
+
+    _use_map(monkeypatch, MILD_MAP)
+    calibrated = run_daily.build_mlb_candidates()
+
+    assert len(calibrated) == 1
+    assert calibrated[0]["ev"] < uncalibrated[0]["ev"]
+    assert calibrated[0]["model_win_prob"] < uncalibrated[0]["model_win_prob"]
+
+
+def test_heavy_calibration_drops_the_pick_entirely(monkeypatch):
+    """Shrinking an over-confident alpha far enough removes the bet.
+
+    This is the point of the whole exercise: an edge that only existed because
+    the model was over-confident should stop clearing the gate, not merely get
+    repriced.
+    """
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    assert len(run_daily.build_mlb_candidates()) == 1
+
+    _use_map(monkeypatch, HEAVY_MAP)
+    assert run_daily.build_mlb_candidates() == []
+
+
+def test_calibrated_pick_reasoning_shows_both_numbers(monkeypatch):
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    _use_map(monkeypatch, MILD_MAP)
+
+    cands = run_daily.build_mlb_candidates()
+
+    assert len(cands) == 1
+    assert "alpha 71.8%->65.0%" in cands[0]["reasoning"]
+
+
+def test_no_map_leaves_pricing_byte_identical(monkeypatch):
+    """The shipped-nothing case must not perturb a single number.
+
+    Compares an empty map against the calibration stage bypassed ENTIRELY, so
+    this still means something if the identity path is ever changed.
+    """
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    _use_map(monkeypatch, [])
+    empty_map = run_daily.build_mlb_candidates()
+
+    from analysis import calibration
+    monkeypatch.setattr(calibration, "calibrate_alpha", lambda sport, a: a)
+    bypassed = run_daily.build_mlb_candidates()
+
+    assert empty_map == bypassed
+
+
+# ── Calibration state is narrated in the run digest ─────────────────────────
+#
+# pipeline/run_report.py exists because "a silent zero-picks run is a bug; a
+# narrated zero-picks run is just Tuesday". Silently-uncalibrated pricing is
+# the same class of bug, and the digest is what actually gets read — the
+# [calibration] stdout line only reaches a log file.
+
+def test_digest_reports_which_calibration_is_live(monkeypatch):
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    _use_map(monkeypatch, MILD_MAP)
+    report = RunReport(run_date=date.today(), mode="dry-run")
+
+    run_daily.build_mlb_candidates(report)
+
+    notes = " ".join(report.sport("mlb").notes)
+    assert "calibration" in notes.lower()
+    assert "uncalibrated" not in notes.lower()
+
+
+def test_digest_flags_an_uncalibrated_run(monkeypatch):
+    """The dangerous state must be visible in the message the user reads."""
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    _use_map(monkeypatch, [])
+    report = RunReport(run_date=date.today(), mode="dry-run")
+
+    run_daily.build_mlb_candidates(report)
+
+    assert "UNCALIBRATED" in " ".join(report.sport("mlb").notes)
+    assert "UNCALIBRATED" in report.to_text()
+
+
+def test_shipped_map_is_loadable_and_shrinking(monkeypatch):
+    """The map actually committed to analysis/calibration_maps must be real.
+
+    Guards the failure conftest's isolate_calibration_maps would otherwise
+    hide: a map that is missing, malformed, or accidentally the identity would
+    leave every other test green while production quietly ran uncalibrated.
+    Points the loader back at the REPO directory rather than undoing the
+    fixture, so it does not depend on monkeypatch teardown ordering.
+    """
+    from pathlib import Path
+
+    from analysis import calibration
+    monkeypatch.setattr(
+        calibration, "CALIBRATION_MAP_DIR",
+        Path(calibration.__file__).resolve().parent / "calibration_maps",
+    )
+    calibration._clear_isotonic_cache()
+
+    breakpoints = calibration.load_isotonic("mlb")
+    assert breakpoints, "no shipped MLB calibration map — or it failed validation"
+
+    # An over-confidence correction pulls both tails toward the middle.
+    assert 0.5 > calibration.calibrate_alpha("mlb", 0.30) > 0.30
+    assert 0.5 < calibration.calibrate_alpha("mlb", 0.75) < 0.75
+    assert calibration.calibrate_alpha("mlb", None) is None
+
+
+def test_calibration_never_resurrects_an_abstaining_alpha(monkeypatch):
+    """Abstention is not a probability, so a map cannot turn it into a bet."""
+    _wire(monkeypatch, RECORDS, {})           # no pitcher data -> alpha None
+    _use_map(monkeypatch, [(0.5, 0.48), (1.0, 0.52)])
+
+    assert run_daily.build_mlb_candidates() == []

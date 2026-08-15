@@ -7,18 +7,25 @@ Phase 4 (T4.3) adds an isotonic-regression layer: ``fit_isotonic`` /
 ``apply_isotonic`` learn a monotone step mapping from predicted probability to
 observed outcome rate via pure-Python pool-adjacent-violators (no sklearn
 dependency). The mapping is a plain JSON-serializable breakpoint list, so it
-can be fitted offline (scripts/backtest_mlb.py) and stored/shipped as data.
+can be fitted offline (scripts/fit_calibration.py) and stored/shipped as data.
 The pre-existing multiplier API above is untouched — the two mechanisms are
 independent.
 
+``load_isotonic`` / ``calibrate_alpha`` put that layer on the live path: they
+read a shipped map from CALIBRATION_MAP_DIR and apply it to a sport's alpha
+before the market blend. Both fail open to the identity, so a missing or
+malformed map cannot change a price.
+
 NOTE for maintainers: scripts/calibrate_models.py REGENERATES this file from a
 template when it runs. If that script is ever used again, its template must
-first be updated to include the isotonic functions below, or they would be
-clobbered.
+first be updated to include the isotonic AND loader functions below, or they
+would be clobbered.
 """
 from __future__ import annotations
 
+import json
 from collections import defaultdict
+from pathlib import Path
 from typing import Iterable, Sequence
 
 CALIBRATION_MULTIPLIERS: dict[str, dict[str, float]] = {
@@ -161,3 +168,170 @@ def apply_isotonic(p: float, breakpoints: Sequence[Sequence[float]]) -> float:
         if p <= x_upper:
             return value
     return breakpoints[-1][1]
+
+
+# ── Live path: load a shipped map and apply it to a sport's alpha ────────────
+#
+# Fitted offline by scripts/fit_calibration.py, committed as data, applied in
+# run_daily before the market blend. Nothing here fits anything at runtime.
+
+CALIBRATION_MAP_DIR = Path(__file__).resolve().parent / "calibration_maps"
+
+# sport key -> (breakpoints, status). ONE cache holding both, deliberately:
+# what prices bets and what the digest reports must not be able to drift
+# apart. As two dicts the invariant held only by convention — load_isotonic's
+# early return on a cache hit touched just one of them, so any code path that
+# populated breakpoints without status would make the digest report
+# UNCALIBRATED over calibrated pricing. A single entry makes that unsayable.
+#
+# Absence is cached as ([], reason) too: build_mlb_candidates calls this once
+# per game, and a stat() per game for a file that is not there is pure waste.
+_MAP_CACHE: dict[str, tuple[list[tuple[float, float]], str]] = {}
+
+UNCALIBRATED = "UNCALIBRATED"
+
+
+def _uncalibrated(reason: str) -> str:
+    return f"{UNCALIBRATED} ({reason}) — prices carry the raw model"
+
+
+def _clear_isotonic_cache() -> None:
+    """Drop the loaded-map cache (test/ops hook)."""
+    _MAP_CACHE.clear()
+
+
+def _validate_breakpoints(raw: object) -> list[tuple[float, float]]:
+    """Coerce a loaded payload into breakpoints, or return [] if it is not one.
+
+    Rejects WHOLESALE rather than repairing. A calibration map that is not
+    monotone, not sorted, or not in [0, 1] is not a calibration map — it is
+    corruption or a fitter bug, and silently applying the salvageable half of
+    it would misprice every game with no visible failure. The identity is the
+    safe fallback; a wrong map is not.
+    """
+    if not isinstance(raw, list) or not raw:
+        return []
+    pairs: list[tuple[float, float]] = []
+    for entry in raw:
+        if isinstance(entry, (str, bytes)) or not isinstance(entry, (list, tuple)):
+            return []
+        if len(entry) != 2:
+            return []
+        x, value = entry
+        if isinstance(x, bool) or isinstance(value, bool):
+            return []
+        if not isinstance(x, (int, float)) or not isinstance(value, (int, float)):
+            return []
+        if not 0.0 <= float(value) <= 1.0:
+            return []
+        pairs.append((float(x), float(value)))
+
+    xs = [x for x, _ in pairs]
+    values = [v for _, v in pairs]
+    if any(b <= a for a, b in zip(xs, xs[1:])):          # x strictly ascending
+        return []
+    if any(b < a for a, b in zip(values, values[1:])):   # values non-decreasing
+        return []
+    return pairs
+
+
+def _provenance(payload: dict) -> str:
+    """One-line description of which curve is live and what produced it.
+
+    A missing map is NOT a neutral failure — the alpha is systematically
+    over-confident, so running uncalibrated by accident pushes prices away
+    from the market and produces MORE picks. Fail-open is right; fail-open and
+    silent is not, so a successful load says what it loaded rather than only
+    failures speaking up.
+    """
+    bits = [str(payload.get("method") or "map")]
+    params = payload.get("params")
+    if isinstance(params, dict) and isinstance(params.get("a"), (int, float)):
+        bits.append(f"a={float(params['a']):.4f}")
+        if isinstance(params.get("b"), (int, float)):
+            bits.append(f"b={float(params['b']):+.5f}")
+    n_games = payload.get("n_games")
+    if isinstance(n_games, int):
+        bits.append(f"fitted on {n_games:,} games")
+    generated = payload.get("generated")
+    if generated:
+        bits.append(f"generated {generated}")
+    return " · ".join(bits)
+
+
+def load_isotonic(sport: str) -> list[tuple[float, float]]:
+    """Breakpoints for ``sport`` from CALIBRATION_MAP_DIR, or [] (identity).
+
+    Reads ``<sport>.json``, whose ``breakpoints`` key holds the list produced
+    by fit_isotonic. Every failure — no file, unreadable file, bad JSON,
+    missing key, invalid map — returns [] rather than raising, because this
+    runs inside the daily pick loop and a calibration problem must degrade to
+    "uncalibrated", never to "no picks".
+    """
+    key = str(sport or "").strip().lower()
+    if key in _MAP_CACHE:
+        return _MAP_CACHE[key][0]
+
+    breakpoints: list[tuple[float, float]] = []
+    try:
+        payload = json.loads((CALIBRATION_MAP_DIR / f"{key}.json").read_text())
+        if isinstance(payload, dict):
+            breakpoints = _validate_breakpoints(payload.get("breakpoints"))
+            status = (
+                _provenance(payload) if breakpoints
+                else _uncalibrated("map present but INVALID")
+            )
+        else:
+            status = _uncalibrated("map is not an object")
+    except FileNotFoundError:
+        status = _uncalibrated("no map shipped")
+    except Exception as e:
+        status = _uncalibrated(f"could not load map: {e}")
+
+    print(f"  [calibration] {key}: {status}")
+
+    # Cached, so this announcement happens once per process rather than once
+    # per game — build_mlb_candidates calls calibrate_alpha in a loop.
+    _MAP_CACHE[key] = (breakpoints, status)
+    return breakpoints
+
+
+def calibration_status(sport: str) -> str:
+    """Human-readable description of the calibration live for ``sport``.
+
+    For the run digest (pipeline/run_report.py), which is what actually gets
+    read — the stdout line above only reaches a log file, and this repo has
+    already lost five days to a failure nobody could see.
+
+    Reads the SAME cache entry load_isotonic prices from, so this can never
+    describe a calibration other than the one actually in force.
+
+    Never raises, for the same reason load_isotonic never raises: this runs
+    inside the daily pick loop, and a calibration detail must not be able to
+    take the run down. Indexing _MAP_CACHE directly here once turned an
+    unpopulated cache into a KeyError that killed the whole MLB path.
+    """
+    key = str(sport or "").strip().lower()
+    try:
+        load_isotonic(key)
+    except Exception as e:                       # pragma: no cover - defensive
+        return _uncalibrated(f"status unavailable: {e}")
+    entry = _MAP_CACHE.get(key)
+    return entry[1] if entry else _uncalibrated("status unavailable")
+
+
+def calibrate_alpha(sport: str, alpha: float | None) -> float | None:
+    """Map a model probability through ``sport``'s shipped calibration map.
+
+    ``alpha is None`` passes straight through. That is the contract that keeps
+    the abstention path intact: None means the model has no opinion, and a
+    calibration map must never turn "no opinion" into a number — downstream,
+    analysis.blend.logit_blend reads None as w=0 (pure market anchor, no
+    pick), and manufacturing a probability here would manufacture bets out of
+    missing data.
+
+    With no map fitted, returns ``alpha`` unchanged.
+    """
+    if alpha is None:
+        return None
+    return apply_isotonic(alpha, load_isotonic(sport))
