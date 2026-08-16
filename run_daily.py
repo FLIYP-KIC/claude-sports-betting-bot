@@ -563,6 +563,32 @@ def save_picks(picks: list[dict], bankroll: float) -> tuple[int, int]:
 _SNAPSHOT_CTX: dict[str, dict] = {}
 
 
+def _sync_picks_to_sheets_best_effort(final_picks: list[dict], bankroll: float) -> bool:
+    """Mirror today's picks into the Google Sheet. Never raises.
+
+    Production runs LOCALLY via launchd, but this call used to live only in
+    the --cloud branch, so the Sheet was fed exclusively by the Trigger.dev
+    tasks. Retiring those would have frozen it without any error appearing.
+
+    Sheets is an export, not a dependency: an outage, a quota error, or a
+    revoked credential must cost the Sheet an update, never the run its
+    picks — the SQLite tracker and the Excel exports remain the source of
+    truth.
+    """
+    if not final_picks:
+        return False
+    try:
+        from tracker.sheets_export import sync_picks_to_sheets
+
+        if sync_picks_to_sheets(final_picks, bankroll):
+            print(f"  ✓ {len(final_picks)} pick(s) synced to Google Sheets.")
+            return True
+        print("  [WARN] Google Sheets sync returned false (no GOOGLE_SHEET_ID?)")
+    except Exception as e:
+        print(f"  [WARN] Google Sheets sync failed: {e}")
+    return False
+
+
 def _write_pick_snapshots(final_picks: list[dict]) -> int:
     """Persist a phase='pick' odds snapshot for each final pick (local DB).
 
@@ -775,6 +801,10 @@ def main():
             if snaps:
                 print(f"  ✓ {snaps} pick-time odds snapshots stored (CLV leg 1).")
             if saved > 0:
+                # Same story as the picks card below: this was cloud-only, so
+                # the Sheet was fed by Trigger.dev alone. Local runs now keep
+                # it current on their own.
+                _sync_picks_to_sheets_best_effort(final_picks, current_bankroll)
                 # The picks card was previously cloud-mode-only — local runs
                 # sent just the counts digest, never the actual picks.
                 try:
