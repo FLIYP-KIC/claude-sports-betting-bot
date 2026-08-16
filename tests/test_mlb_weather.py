@@ -1,6 +1,6 @@
 """MLB venue weather (2026-08-09).
 
-Weather was previously reachable only through build_mlb_payload(), which was
+Weather was previously reachable only through build_mlb_candidates(), which was
 dead code — never called in production — and resolved venues against
 weather.STADIUMS, a dict of NFL stadiums. On a typical 15-game slate 10 parks
 were unmapped, so even the dead path would have returned None for two thirds

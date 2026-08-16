@@ -213,39 +213,6 @@ def build_nba_payload() -> dict:
     }
 
 
-def build_mlb_payload() -> dict:
-    print("  [MLB] Fetching games, pitchers, and weather...")
-    games = filter_games_for_date(mlb_games())
-    odds = filter_games_for_date(_fetch_odds("baseball_mlb"))
-    odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
-    enriched = []
-    for g in games:
-        key = f"{g.home_team} vs {g.away_team}"
-        o = odds_by_event.get(key)
-        home_stats = get_pitcher_stats(g.home_pitcher)
-        away_stats = get_pitcher_stats(g.away_pitcher)
-        weather = get_game_weather(g.venue)
-        enriched.append({
-            "event": key,
-            "home_pitcher": g.home_pitcher,
-            "away_pitcher": g.away_pitcher,
-            "home_pitcher_stats": home_stats,
-            "away_pitcher_stats": away_stats,
-            "venue": g.venue,
-            "weather": {
-                "wind_mph": weather.wind_speed_mph,
-                "precip_mm": weather.precipitation_mm,
-                "temp_f": weather.temperature_f,
-                "description": weather.description,
-            } if weather else None,
-            "home_ml": o.best_home_odds if o else None,
-            "away_ml": o.best_away_odds if o else None,
-            "total": o.best_total if o else None,
-            "sportsbook": o.sportsbook if o else "unknown",
-        })
-    return {"games": enriched}
-
-
 def _collect_mlb_weather(games: list) -> int:
     """Record weather for every MLB game on the slate. Returns rows written.
 
