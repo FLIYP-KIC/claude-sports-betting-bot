@@ -149,6 +149,23 @@ A low-credit **floor** guard exists (`run_daily.ODDS_CREDIT_GUARD_THRESHOLD = 50
   `monitor/line_monitor.py:85` **bypass it entirely** by calling `OddsClient.get_odds()`
   directly. The guard belongs in the client.
 
+### 2026-08-16 — Odds API probe: books returned and true per-call cost
+Measured by `scripts/probe_books.py`, one live call.
+
+- **Cost of one `get_odds()` call: 2 credits** (`x-requests-last` header)
+- Books returned: fanduel (15 games), betonlineag (15 games), lowvig (15 games),
+  draftkings (15 games), betmgm (15 games), pinnacle (15 games) — 15/15 games for every
+  book that appeared; caesars and pointsbet returned 0 games this call.
+- Sharp books: pinnacle **PRESENT**, lowvig **PRESENT**, betonlineag **PRESENT**
+
+The measured cost matches the documented `markets × regions` formula exactly (2 markets ×
+1 region = 2, for `h2h,totals` × `us`), and all three sharp books ARE returned — the
+working theory that only fanduel/draftkings appear is wrong for this call shape. The
+~7-credits/call figure inferred from production logs (2026-08-15 entry above) is therefore
+**not** explained by this call's markets/regions/bookmakers config; the burn must come from
+elsewhere (a different call shape at capture time, an extra endpoint, or more calls/day
+than assumed). Still open — not this task's scope to chase further.
+
 ### 2026-08-15 — MLB test baseline
 **785 tests passing in 9.9s.** This is the regression gate for the entire restructure.
 
@@ -183,7 +200,7 @@ A low-credit **floor** guard exists (`run_daily.ODDS_CREDIT_GUARD_THRESHOLD = 50
 
 | # | Question | Resolved by | Status |
 |---|---|---|---|
-| 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | open |
+| 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | resolved 2026-08-16 — Pinnacle PRESENT |
 | 2 | Is `load_schedules().spread_line` the closing or opening line? Affects how the backtest reads its own baseline. | Sample cross-check in **P1** | open |
 | 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
 
