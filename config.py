@@ -171,3 +171,17 @@ ODDS_SPORT_ALLOCATION: dict[str, float] = {
     "mlb": 0.60,
     "nfl": 0.40,
 }
+
+# Reverse of SPORT_KEYS, for turning an Odds API sport key back into our
+# lowercase sport name. Needed by the credit budget, which allocates per sport
+# while OddsClient.get_odds() is called with the API's key.
+SPORT_KEY_TO_SPORT: dict[str, str] = {v: k for k, v in SPORT_KEYS.items()}
+
+
+def sport_for_key(sport_key: str) -> str:
+    """Our sport name for an Odds API sport key, or '' if unrecognised.
+
+    An empty result means 'no allocation', so an unrecognised key spends
+    nothing — the safe direction for a budget.
+    """
+    return SPORT_KEY_TO_SPORT.get(str(sport_key or "").strip(), "")

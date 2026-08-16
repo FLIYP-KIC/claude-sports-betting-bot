@@ -1,20 +1,26 @@
 from __future__ import annotations
 
+import inspect
 import statistics
 from dataclasses import dataclass, field
+from datetime import date as _date
 from datetime import datetime, timezone
+from pathlib import Path as _Path
 from typing import Optional
 
 import requests
 
+from analysis import budget, budget_state
 from analysis.edge import consensus_probs, implied_prob_from_american, novig_power
 from config import (
     EXECUTABLE_BOOKS,
     ODDS_API_KEY,
     ODDS_BOOKMAKERS,
+    ODDS_CREDITS_PER_CALL,
     ODDS_MARKETS,
     ODDS_REGIONS,
     SHARP_BOOKS,
+    sport_for_key,
 )
 
 BASE_URL = "https://api.the-odds-api.com/v4"
@@ -242,8 +248,40 @@ class OddsClient:
         self.session = requests.Session()
 
     def get_odds(self, sport_key: str) -> list[OddsGame]:
+        """Fetch coherent per-book odds for one sport, under the credit budget.
+
+        The budget check lives HERE rather than in a caller-side helper because
+        run_daily._fetch_odds() was previously the only guarded path, while
+        scripts/capture_closing.py and monitor/line_monitor.py called this
+        method directly and spent credits under no guard at all. A guard a
+        caller can skip is not a guard.
+
+        Returns [] without touching the network when the sport has no
+        allocation or has already spent its allowance for today.
+        """
         if not self.api_key:
             return []
+
+        sport = sport_for_key(sport_key)
+        today = _date.today()
+        remaining = self.get_remaining_credits()
+        allowed = self._budget_allowance(sport, remaining, today)
+        spent = budget_state.calls_today(sport, today) if sport else 0
+
+        # Caller attribution: 421 credits were consumed in 16 days at a
+        # measured 2 credits/call (~13 calls/day), but only three scheduled
+        # calls per day are known to exist. This line names the caller so the
+        # next day of production logs settles it instead of us guessing.
+        print(
+            f"  [odds] {sport_key} <- {_caller()} | "
+            f"call {spent + 1}/{allowed if allowed is not None else 'unbudgeted'} today | "
+            f"{remaining if remaining is not None else '?'} credits left"
+        )
+
+        if allowed is not None and spent >= allowed:
+            print(f"  [odds] BUDGET REACHED for {sport or sport_key} — skipping fetch")
+            return []
+
         try:
             resp = self.session.get(
                 f"{BASE_URL}/sports/{sport_key}/odds/",
@@ -256,12 +294,36 @@ class OddsClient:
                 },
                 timeout=15,
             )
+            # Recorded before the status check: the API bills for the call
+            # regardless of response code, so counting only successes would
+            # let a run of errors drain the month invisibly.
+            if sport:
+                budget_state.record_call(sport, today)
             if resp.status_code != 200:
                 return []
             games = [self._parse_game(g) for g in resp.json()]
             return [g for g in games if _game_is_valid(g)]
         except requests.RequestException:
             return []
+
+    def _budget_allowance(
+        self, sport: str, remaining: int | None, today: "_date"
+    ) -> int | None:
+        """Calls ``sport`` may make today, or None when the budget cannot apply.
+
+        Returns 0 for an unrecognised/unallocated sport — the safe direction.
+        Returns None (meaning "unbudgeted, proceed") on an unreadable credit
+        count: None means the header was unavailable, not that we are broke,
+        and refusing to fetch on a transient hiccup is strictly worse than one
+        unbudgeted call.
+        """
+        if not sport:
+            return 0
+        if remaining is None or remaining < 0:
+            return None
+        return budget.sport_call_allowance(
+            sport, remaining, today, ODDS_CREDITS_PER_CALL
+        )
 
     def get_remaining_credits(self) -> Optional[int]:
         try:
@@ -325,6 +387,23 @@ class OddsClient:
 
 
 # ── Pure parsing helpers (no I/O — directly unit-testable) ───────────────────
+
+def _caller() -> str:
+    """Identify the calling module and line, for credit-burn attribution.
+
+    Walks past this helper and get_odds() to the real caller. Returns
+    "unknown" rather than raising if the stack cannot be read — an
+    observability aid must never be able to break a fetch.
+    """
+    try:
+        for frame in inspect.stack()[1:]:
+            name = _Path(frame.filename).name
+            if name != "odds.py":
+                return f"{name}:{frame.lineno}"
+        return "unknown"
+    except Exception:
+        return "unknown"
+
 
 def _valid_price(price: object) -> bool:
     """Sanity gate: reject missing, zero, or absurd (|odds| > MAX_ABS_ODDS) prices."""
