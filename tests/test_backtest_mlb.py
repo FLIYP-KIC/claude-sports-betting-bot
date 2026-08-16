@@ -430,12 +430,21 @@ def test_report_states_team_only_limitation_prominently(synth_results):
     assert "starter-FIP" in report
 
 
-def test_report_defers_blend_weight_to_odds_snapshots(synth_results):
+def test_report_states_blend_weight_is_closed_not_deferred(synth_results):
+    """w is a documented judgement call, and the report must not imply otherwise.
+
+    This assertion used to be `"DEFERRED" in report`, which kept passing after
+    the text was changed to "NOT DEFERRED" — a substring check that survives
+    its own meaning being reversed. Assert the claim, not a fragment of it.
+    """
     report = bt.build_report(synth_results)
 
-    assert "odds_snapshots" in report
-    assert "DEFERRED" in report
     assert "BLEND_WEIGHTS" in report
+    assert "NOT DEFERRED" in report
+    assert "judgement call" in report
+    # The old promise — that odds_snapshots would eventually answer this —
+    # must not reappear; that table is structurally incapable of it.
+    assert "few hundred" not in report or "used to promise" in report
 
 
 def test_report_has_per_season_heldout_and_verdict_sections(synth_results):

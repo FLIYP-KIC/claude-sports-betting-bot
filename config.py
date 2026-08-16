@@ -119,8 +119,34 @@ SUBAGENT_MODEL = "claude-haiku-4-5-20251001"
 # Per-sport weight of the alpha model in logit_blend(p_market, p_model, w).
 # Sports without an entry (or weighted 0.0) run pure market anchor, which can
 # never diverge from the books' own prices -> no picks for that sport until a
-# real alpha model lands (Phase 4/5) — by design. Raise weights only on
-# walk-forward backtest evidence (plan T4.2), never by hand-tuning.
+# real alpha model lands (Phase 4/5) — by design.
+#
+# ── mlb: 0.25 IS A JUDGEMENT CALL, AND STAYS ONE (decided 2026-08-15) ────────
+#
+# This used to read "raise weights only on walk-forward backtest evidence".
+# That instruction cannot be followed. The walk-forward harness reconstructs
+# history from statsapi and has no market anchor for 2023-2025, so it is
+# structurally incapable of producing evidence about w — the rule could never
+# be satisfied, only ignored.
+#
+# What w is actually worth is the PRODUCT w * a, where a is the calibration
+# map's Platt slope (analysis/calibration_maps/mlb.json). Live that is
+# 0.25 * 0.5097 = 0.127. Fitting it means regressing outcomes on
+# [logit(anchor), logit(alpha_raw)], and the power was measured rather than
+# guessed (docs/superpowers/plans/2026-08-15-blend-weight-joint-fit.md §2):
+#
+#     n=  400  recovered values STRADDLE ZERO   n= 3200  spread 0.183
+#     n= 1600  spread 0.212                     n=12800  spread 0.062
+#
+# At ~9 usable games/day that is 2-4 MLB seasons. Meanwhile 0.127 sits
+# squarely inside the band those intervals cannot distinguish, so there is no
+# evidence it is wrong — only no evidence it is right. Unlike k_starter, no
+# fold points anywhere in particular.
+#
+# THEREFORE: do not hand-tune this, and do not open a task to fit it. Revisit
+# only if a market-anchored dataset of several thousand graded games appears.
+# tests/test_mlb_deterministic_path.py guards the PRODUCT, because re-fitting
+# the calibration map moves it without touching this line.
 BLEND_WEIGHTS: dict[str, float] = {"mlb": 0.25}
 
 # Deterministic decision gate (analysis/decision.py): minimum EV at the best
