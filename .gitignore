@@ -24,3 +24,5 @@ data/*.backup-*
 
 # HTTP/upstream TTL cache (pipeline/cache.py)
 data/cache/
+
+data/odds_budget.json
