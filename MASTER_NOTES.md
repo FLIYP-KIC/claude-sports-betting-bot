@@ -93,6 +93,39 @@ odds ledger has accumulated opening/closing history from live capture. Deferred,
 No free source carries prop odds. The props model is built and validated on free nflverse
 usage data; flipping on actual prop betting requires the ~$99/mo tier with props coverage.
 
+### ⚠️ digest-noon is PAUSED — restore it
+**Owed by:** P0a completion (once the credit guard is live)
+**Paused:** 2026-08-16 · `launchctl bootout gui/$(id -u)/com.amilli.digest-noon`
+
+Unloaded to protect the last 79 Odds API credits while the budget guard is built. The
+plist is untouched at `~/Library/LaunchAgents/com.amilli.digest-noon.plist`.
+
+Restore with:
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amilli.digest-noon.plist
+```
+
+`picks-morning`, `close-capture`, `autograde-nightly`, and `weekly-summary` are still
+running — picks still generate and CLV closing capture is intact.
+
+### 🔍 UNEXPLAINED: ~13 Odds API calls/day, only 3 accounted for
+**Owed by:** P0a Task 5 (add caller logging), then read the next day's logs
+
+421 credits used in 16 days at a **verified 2 credits/call** = ~210 calls = **~13/day**.
+Only three scheduled `get_odds()` calls exist (picks-morning, digest-noon, close-capture).
+A factor of four is unexplained, and the burn accelerated from ~20/day (Aug 10–14) to
+**~44/day** (Aug 14–16).
+
+Ruled out at zero cost:
+- No rogue processes — only the five launchd jobs; the crontab is unrelated trading bots
+- `GET /sports/` bills **0 credits** (`x-requests-last: 0`), so `get_remaining_credits()`
+  is not the leak
+
+The guard still caps the burn regardless, because it reads actual remaining credits from
+the API as ground truth and every path to the API runs through `OddsClient.get_odds()`.
+**Task 5 must log the calling module** so the next day of production logs identifies the
+caller instead of us guessing.
+
 ### MLB launchd plist update
 **Owed by:** P0 merge
 Root entrypoint shims (`run_daily.py` → `src.cli`) exist so the five plists keep working
@@ -176,6 +209,10 @@ than assumed). Still open — not this task's scope to chase further.
 - **launchd logs must live in `~/Library/Logs/amilli/`.** TCC blocks `~/Documents`, which
   silently kills the jobs — this repo already lost five days to it.
 - **Never move `run_daily.py` without a shim.** The plists invoke it by absolute path.
+- **`GET /sports/` on The Odds API is FREE** (`x-requests-last: 0`, verified 2026-08-16).
+  `get_remaining_credits()` can be called freely — including on every fetch.
+- **The Odds API quota resets on the CALENDAR month** (500 remaining on Aug 1). Month
+  arithmetic is correct for pacing; a rolling 30-day window would be wrong.
 - **`nfl_data_py` is deprecated/archived.** Use `nflreadpy`. Note the old API names differ:
   `pipeline/nfl.py` called `import_schedules`, which does not exist in nflreadpy 0.1.5 —
   wrapped in a bare `except`, so it silently returned `[]` and nobody noticed.
