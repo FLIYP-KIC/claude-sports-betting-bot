@@ -276,6 +276,39 @@ def _write_bankroll_snapshot() -> BankrollSnapshot:
     return snapshot
 
 
+def _push_results_to_sheet(results: list[dict]) -> int:
+    """Mirror graded results into the Google Sheet. Returns rows updated.
+
+    Local grading never touched the Sheet — only the Trigger.dev auto-grade
+    task did — so retiring the cloud tasks would have left the Sheet showing
+    every bet as pending forever.
+
+    Isolated PER ROW on purpose: one selection that fails to match a Sheet row
+    must not stop the remaining bets from being written. Never raises; the
+    SQLite tracker is the source of truth and the Sheet is a mirror of it.
+    """
+    if not results:
+        return 0
+
+    updated = 0
+    for r in results:
+        selection = str(r.get("selection") or "")
+        if not selection:
+            continue
+        try:
+            from tracker.sheets_export import update_bet_result_in_sheet
+
+            if update_bet_result_in_sheet(
+                selection, str(r.get("result") or ""), r.get("closing_odds")
+            ):
+                updated += 1
+        except Exception as e:  # noqa: BLE001 — a mirror must not fail grading
+            print(f"[auto_grade] Sheet update failed for {selection}: {e}")
+    if updated:
+        print(f"[auto_grade] {updated} result(s) written to Google Sheets.")
+    return updated
+
+
 def _format_run_summary(results: list[dict]) -> str:
     if not results:
         return ""
@@ -369,6 +402,8 @@ def run_auto_grade(send_telegram: bool = True) -> dict:
     snapshot = _write_bankroll_snapshot()
     print(f"[auto_grade] Bankroll snapshot: ${snapshot.balance:.2f} "
           f"({snapshot.win_count}W-{snapshot.loss_count}L, ROI {snapshot.roi_pct:.1f}%)")
+
+    _push_results_to_sheet(results)
 
     summary_text = _format_run_summary(results)
     if summary_text:

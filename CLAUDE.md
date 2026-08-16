@@ -25,7 +25,8 @@ python run_daily.py
 # Dry run — shows picks without saving anything
 python run_daily.py --dry-run
 
-# Cloud mode — skips SQLite, writes directly to Google Sheets (used by trigger.dev)
+# Cloud mode — skips SQLite, writes to Supabase + Google Sheets.
+# Nothing schedules this any more; kept for manual/cloud use.
 python run_daily.py --cloud
 
 # Open the Streamlit dashboard
@@ -43,9 +44,6 @@ python -m pytest tests/test_edge.py -v
 
 # Run a single test by name
 python -m pytest tests/test_edge.py::test_ev_positive -v
-
-# Deploy trigger.dev tasks
-cd trigger && npm run deploy
 
 # Generate calibration multipliers after enough graded bets exist
 python scripts/calibrate_models.py
@@ -98,8 +96,8 @@ Two-tier Claude architecture:
 - `database.py` — SQLite at `data/bets.db`. `DB_PATH` monkeypatched in tests to `tmp_path`.
 - `excel_export.py` — Local Excel: `data/betting_tracker_YYYY-MM-DD.xlsx`
 - `clv_export.py` — CLV-format Excel matching `docs/reference/OnePage_EV_Kelly_CLV.xlsx` template
-- `sheets_export.py` — Google Sheets sync. Auth: `GOOGLE_SERVICE_ACCOUNT_B64` (cloud) or `credentials/google_token.json` (local). Creates 7 tabs: All Sports, NBA, MLB, NFL, MMA, Tennis, Soccer.
-- `supabase_db.py` — Cloud persistence used by Trigger.dev and `--cloud` mode.
+- `sheets_export.py` — Google Sheets sync, called from the LOCAL path: `run_daily` writes picks, `scripts/auto_grade.py` writes results. Auth resolves `GOOGLE_SERVICE_ACCOUNT_B64` first, then `credentials/google_token.json`; this Mac uses the env var (verified 2026-08-15), so the 'local means OAuth token' split in older notes is wrong. Creates 8 tabs: All Sports, NBA, MLB, NFL, MMA, Tennis, Soccer, Summary.
+- `supabase_db.py` — Cloud persistence for `--cloud` mode only. Nothing schedules `--cloud` since the Trigger.dev project was retired (2026-08-15); the launchd jobs all run local mode.
 
 ### 5. Monitor (`monitor/`)
 
@@ -114,22 +112,38 @@ Two-tier Claude architecture:
 
 Streamlit app. Three tabs: Performance (bankroll chart + sport P&L), All Bets (styled table), Grade Bets (manual result entry). Export to Excel in sidebar.
 
-### 8. Trigger.dev Tasks (`trigger/src/`)
+### 8. Scheduling — LOCAL ONLY (launchd)
 
-Ten tasks deployed to `proj_buyuhinpznerrlsdetxs`; package scripts pin Trigger CLI `4.4.5` for deploy compatibility:
+**There is no cloud scheduler. The `trigger/` directory was deleted 2026-08-15.**
 
-| Task | Schedule | Action |
-|------|----------|--------|
-| `amilli-nba-picks` | 11pm ET | NBA-only picks |
-| `amilli-mlb-picks` | 8am ET | MLB-only picks |
-| `amilli-ufc-picks` | Sat 6pm ET | UFC-only picks |
-| `amilli-f1-picks` | Fri/Sat 6pm ET | F1 race-weekend picks |
-| `amilli-tennis-picks` | 8am ET | Tennis picks |
-| `amilli-soccer-picks` | 10am ET | Soccer/MLS picks |
-| `amilli-line-check` | 12/2/4/6/8am ET | Line movement + injuries → alert if found |
-| `amilli-auto-grade` | 1am + 3am ET | ESPN W/L grading + best-effort CLV capture |
-| `amilli-telegram-poll` | Every minute | Interactive bot: Q&A, bet logging |
-| `amilli-manual-test` | Manual | Test telegram/dry-run/line-check |
+Production runs entirely from this checkout on the Mac via five launchd jobs
+(`scripts/launchd/*.plist`, installed by `scripts/install_launchd.sh`). Times
+are the Mac's LOCAL clock — launchd has no timezone field:
+
+| Job | Local time | Action |
+|---|---|---|
+| `com.amilli.picks-morning` | 07:00 daily | `run_daily.py` — picks, digest, Sheets sync |
+| `com.amilli.digest-noon` | 09:00 daily | `run_daily.py` — second pass, idempotency-guarded |
+| `com.amilli.close-capture` | 15:45 daily | `capture_closing.py` — CLV close leg (silent) |
+| `com.amilli.autograde-nightly` | 22:30 daily | `auto_grade.py` — grade, snapshot, Sheets results |
+| `com.amilli.weekly-summary` | Mon 07:30 | `weekly_summary.py` |
+
+Logs live in `~/Library/Logs/amilli/` — never move them under `~/Documents`,
+which TCC blocks, silently killing the jobs.
+
+#### Why the Trigger.dev project was retired
+
+Eleven tasks ran in parallel with the local jobs against the same API quotas
+and the same Telegram chat. They duplicated work, ignored `ENABLED_SPORTS`
+(so they messaged about sports disabled locally), and one — `amilli-daily-picks`
+— had been erroring daily since deploy on an `API_BASE_URL` that was never set.
+
+Deleting this directory does NOT stop a deployed Trigger.dev project: it keeps
+running its last deployed version. Retiring it requires archiving the project
+in the dashboard, or deploying a build without the tasks. The code is removed
+here so a future `npm run deploy` cannot resurrect them; recover it from git
+history if the interactive Telegram bot (`amilli-telegram-poll`, the only
+capability with no local equivalent) is ever wanted back.
 
 ## Configuration
 
@@ -156,10 +170,10 @@ All constants in `config.py` (loaded from `.env`):
 | `AMILLI_CHAT_ID` | 1948991814 | `notifications/sender.py` |
 | `GOOGLE_SHEET_ID` | Google Sheets URL | `tracker/sheets_export.py` |
 | `GOOGLE_SERVICE_ACCOUNT_B64` | Google Cloud service account | `tracker/sheets_export.py` (cloud) |
-| `SUPABASE_URL` | Supabase project URL | `tracker/supabase_db.py`, `trigger/src/lib/db.ts` |
-| `SUPABASE_KEY` | Supabase anon/service role key | `tracker/supabase_db.py`, `trigger/src/lib/db.ts` |
-| `LANGFUSE_PUBLIC_KEY` | Langfuse project API key | Python + Trigger tracing |
-| `LANGFUSE_SECRET_KEY` | Langfuse project API key | Python + Trigger tracing |
+| `SUPABASE_URL` | Supabase project URL | `tracker/supabase_db.py` (`--cloud` only) |
+| `SUPABASE_KEY` | Supabase anon/service role key | `tracker/supabase_db.py` (`--cloud` only) |
+| `LANGFUSE_PUBLIC_KEY` | Langfuse project API key | Python tracing |
+| `LANGFUSE_SECRET_KEY` | Langfuse project API key | Python tracing |
 | `LANGFUSE_BASE_URL` | Langfuse region URL | `https://us.cloud.langfuse.com` for US region |
 
 ## Adding a New Sport
@@ -184,7 +198,6 @@ tracker/        SQLite DB, Excel/Sheets export
 monitor/        line movement + injury checking
 notifications/  Telegram sender + bet logger
 dashboard/      Streamlit UI
-trigger/        trigger.dev TypeScript tasks (cloud scheduling)
 scripts/        one-off utilities (Google Sheets setup, dashboard launcher, calibration)
 supabase/       migrations for cloud schema changes
 tests/          pytest suite
