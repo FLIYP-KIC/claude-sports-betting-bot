@@ -199,8 +199,34 @@ working theory that only fanduel/draftkings appear is wrong for this call shape.
 elsewhere (a different call shape at capture time, an extra endpoint, or more calls/day
 than assumed). Still open — not this task's scope to chase further.
 
+### 2026-08-16 — P0a credit guard verified live, at zero cost
+Pre-loaded the day's MLB allowance as spent, then ran `run_daily.py --dry-run`:
+
+```
+[odds] baseball_mlb <- run_daily.py:186 | call 2/1 today | 63 credits left
+[odds] BUDGET REACHED for mlb — skipping fetch
+```
+
+Exit 0. Credits **63 before and after** — the blocked path makes no network call.
+Weather (15 venues), bullpen (30 teams), and the calibration map all still load. This
+verified the launchd entrypoint survives all eight deletions without spending a credit;
+the allow-path gets verified free by the next scheduled 07:00 run.
+
+### ⚠️ Known limitation — per-sport floors can sum above the daily budget
+`sport_call_allowance()` floors any allocated sport at 1 call so a small share never
+silently reads as "never fetch". With MLB and NFL both allocated and a total budget of 1
+call/day (today's real number at 63 credits), each is permitted 1 — so the guard allows 2
+calls where only 1 is affordable.
+
+Harmless today (NFL is not enabled), and the floor is deliberate. But it is structural:
+with N allocated sports the floor can permit N× the affordable total at low balances.
+**Revisit in P1** — either drop the floor when the total budget is below the sport count,
+or allocate integer calls via largest-remainder instead of independent rounding.
+
 ### 2026-08-15 — MLB test baseline
-**785 tests passing in 9.9s.** This is the regression gate for the entire restructure.
+**785 tests passing in 9.9s.** This was the regression gate for the restructure.
+After P0a's additions and deletions the suite stands at **756 passing** — see the P0a
+plan for the per-task walk (785 → 814 → 756).
 
 ---
 
@@ -247,7 +273,7 @@ than assumed). Still open — not this task's scope to chase further.
 
 | Phase | Scope | Plan | Status |
 |---|---|---|---|
-| P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **ready to execute** |
+| P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **complete** 2026-08-16 |
 | P0b | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written | not started |
 | P1 | Data spine, point-in-time store, feature tiering, Tier B capture, MLB cadence trim | not written | not started |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
