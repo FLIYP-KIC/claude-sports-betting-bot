@@ -39,3 +39,42 @@ def test_daily_call_allowance_is_zero_for_negative_credits():
 def test_daily_call_allowance_rejects_non_positive_cost():
     with pytest.raises(ValueError):
         daily_call_allowance(100, date(2026, 8, 15), cost_per_call=0)
+
+
+from analysis.budget import sport_call_allowance
+
+
+def test_sport_call_allowance_splits_by_configured_share(monkeypatch):
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.5, "nfl": 0.5}
+    )
+    # 170 credits / 17 days = 10/day; at 1 credit a call that is 10 calls,
+    # split evenly => 5 each.
+    assert sport_call_allowance("mlb", 170, date(2026, 8, 15), 1) == 5
+    assert sport_call_allowance("nfl", 170, date(2026, 8, 15), 1) == 5
+
+
+def test_sport_call_allowance_gives_at_least_one_call_to_an_allocated_sport(monkeypatch):
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.9, "nfl": 0.1}
+    )
+    # 10 calls a day * 0.1 = 1.0 -> 1. A sport with a real allocation and a
+    # non-zero total budget always gets at least one call.
+    assert sport_call_allowance("nfl", 170, date(2026, 8, 15), 1) == 1
+
+
+def test_sport_call_allowance_is_zero_for_an_unallocated_sport(monkeypatch):
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    assert sport_call_allowance("nba", 170, date(2026, 8, 15), 1) == 0
+
+
+def test_sport_call_allowance_is_zero_when_the_day_budget_is_zero(monkeypatch):
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.5, "nfl": 0.5}
+    )
+    assert sport_call_allowance("mlb", 0, date(2026, 8, 15), 1) == 0
+
+
+def test_sport_call_allowance_is_case_insensitive(monkeypatch):
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    assert sport_call_allowance("MLB", 170, date(2026, 8, 15), 1) == 10

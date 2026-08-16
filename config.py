@@ -152,3 +152,22 @@ BLEND_WEIGHTS: dict[str, float] = {"mlb": 0.25}
 # Deterministic decision gate (analysis/decision.py): minimum EV at the best
 # executable price. Replaces MIN_EV_THRESHOLD in the live path.
 DECISION_MIN_EV = 0.03
+
+# ── Odds API credit budget (P0a) ──────────────────────────────────────────────
+# The free tier allows 500 credits/month, resetting on the calendar month.
+# Measured burn ran far above what that affords, exhausting the allowance around
+# the 23rd. ODDS_CREDIT_GUARD_THRESHOLD in run_daily is a FLOOR (stop below 50);
+# these constants pace the whole month so that floor is never reached at all.
+
+# Measured directly from the x-requests-last header by scripts/probe_books.py
+# on 2026-08-16: one get_odds() call with markets='h2h,totals' and regions='us'
+# costs exactly 2 credits, matching the documented markets x regions formula.
+ODDS_CREDITS_PER_CALL = 2
+
+# Share of each day's affordable calls per sport. Keys are lowercase sport
+# names. A sport absent from this map gets ZERO calls — that is the mechanism
+# by which a disabled or unfunded sport cannot spend credits at all.
+ODDS_SPORT_ALLOCATION: dict[str, float] = {
+    "mlb": 0.60,
+    "nfl": 0.40,
+}
