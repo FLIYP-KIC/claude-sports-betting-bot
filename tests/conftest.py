@@ -51,6 +51,30 @@ def isolate_calibration_maps(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolate_budget_state(tmp_path, monkeypatch):
+    """Keep the suite from spending the real Odds API allowance.
+
+    Third instance of the hazard the two fixtures above describe, and the one
+    with teeth: analysis/budget_state.py counts API calls to
+    data/odds_budget.json, and OddsClient.get_odds() refuses to fetch once
+    today's count reaches the sport's allowance. tests/test_odds_ingest.py
+    drives the REAL get_odds() with only the HTTP session stubbed, so every
+    suite run increments that counter — a single run took it to 8 MLB calls
+    against a live allowance of 1/day.
+
+    Unisolated, running pytest in the production checkout would convince the
+    07:00 launchd job that MLB had already spent its budget, and it would skip
+    the fetch and produce no picks. The test suite must not be able to halt
+    production.
+    """
+    import analysis.budget_state as budget_state
+
+    monkeypatch.setattr(
+        budget_state, "STATE_PATH", tmp_path / "budget" / "odds_budget.json"
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_network_side_collections(monkeypatch):
     """Stub the unconditional per-run data collections.
 
