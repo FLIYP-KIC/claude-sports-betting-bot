@@ -25,13 +25,24 @@ so it validates and fits the team-strength core only. The pitcher delta
 (PITCHER_K_PER_FIP_RUN, PITCHER_DELTA_CLAMP) remains an unfitted v1
 heuristic until a pitcher-aware history source lands (Phase 5 candidate).
 
-Also NOT evaluated here: the market blend weight w (config.BLEND_WEIGHTS
-["mlb"]). Historical closing odds are not available from any free source we
-ingest — the anchor cannot be reconstructed, so the blend cannot be
-backtested. The alpha is evaluated STANDALONE against ignorance baselines
-(p=0.5 and home-rate constants). A w recommendation is deferred until our
-own odds_snapshots table (Phase 3) accumulates a few hundred rows of real
-pick-time/closing prices.
+Also NOT evaluated here, and NOT PENDING EITHER: the market blend weight w
+(config.BLEND_WEIGHTS["mlb"]). Historical closing odds are not available from
+any free source we ingest — the anchor cannot be reconstructed, so the blend
+cannot be backtested. The alpha is evaluated STANDALONE against ignorance
+baselines (p=0.5 and home-rate constants).
+
+This file used to promise a w recommendation "once odds_snapshots accumulates
+a few hundred rows". BOTH HALVES OF THAT WERE WRONG, and the correction is
+recorded here so nobody re-derives it:
+
+  - odds_snapshots records only games that BECAME PICKS, a sample selected on
+    |p_final - anchor| — the exact quantity w controls. It can never fit w,
+    at any size.
+  - "a few hundred" was off by roughly 20x. Measured recovery of a planted
+    effective weight needs thousands of graded games (see
+    docs/superpowers/plans/2026-08-15-blend-weight-joint-fit.md §2).
+
+w is now a documented judgement call, not deferred work. See config.py.
 ════════════════════════════════════════════════════════════════════════════
 
 Network: ONLY at runtime through fetch_season_schedule (statsapi). Every
@@ -605,11 +616,15 @@ def build_report(results: dict) -> str:
         "(PITCHER_K_PER_FIP_RUN, PITCHER_DELTA_CLAMP) stays an unfitted v1 "
         "heuristic.",
         "",
-        "Blend weight w is NOT evaluated: historical closing odds are "
-        "unavailable, so the market anchor cannot be reconstructed. The "
-        "alpha is scored standalone vs ignorance baselines. Revisit w only "
-        "after our own odds_snapshots accumulate a few hundred real "
-        "pick-time/closing prices (Phase 3 loop).",
+        "Blend weight w is NOT evaluated here and is NOT pending: historical "
+        "closing odds are unavailable, so the market anchor cannot be "
+        "reconstructed and this harness can never speak to w. The alpha is "
+        "scored standalone vs ignorance baselines. w was CLOSED as a "
+        "judgement call on 2026-08-15 — odds_snapshots cannot fit it (it "
+        "records only games that became picks, a sample selected on the very "
+        "quantity w controls), and the power needed is thousands of "
+        "market-anchored graded games, not the 'few hundred' this section "
+        "used to promise.",
         "",
         "## Per-season scores (alpha at current constants "
         f"HFA={current['hfa']}, shrink={current['shrink_prior']})",
@@ -703,8 +718,13 @@ def build_report(results: dict) -> str:
         ]
     lines += [
         "",
-        "config.BLEND_WEIGHTS['mlb'] recommendation: DEFERRED — no historical "
-        "odds, see limitation section. Do not raise w on this report alone.",
+        "config.BLEND_WEIGHTS['mlb']: NOT DEFERRED — CLOSED as a judgement "
+        "call (2026-08-15). This backtest has no market anchor and so can "
+        "never speak to w; the power to fit it needs thousands of "
+        "market-anchored graded games. Live w*a = 0.127 sits inside the band "
+        "the evidence cannot distinguish. Do not raise w on this report, and "
+        "do not open a task to fit it. See config.py and "
+        "docs/superpowers/plans/2026-08-15-blend-weight-joint-fit.md.",
         "",
     ]
     return "\n".join(lines)

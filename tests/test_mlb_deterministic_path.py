@@ -239,6 +239,57 @@ def test_digest_flags_an_uncalibrated_run(monkeypatch):
     assert "UNCALIBRATED" in report.to_text()
 
 
+# ── The number that actually prices bets is w * a, governed by two knobs ────
+
+# Range within which the available evidence cannot distinguish one effective
+# weight from another (docs/superpowers/plans/2026-08-15-blend-weight-joint-fit.md
+# §2: recovering a planted 0.15 needs thousands of graded games; at any sample
+# size this project will have soon, the interval spans roughly this band).
+# Leaving it is a claim the data does not support, so it requires new evidence
+# and a doc update — not a config edit.
+EFFECTIVE_WEIGHT_BAND = (0.05, 0.25)
+
+
+def _repo_calibration_dir():
+    """The COMMITTED map directory, not the tmp one conftest isolates to."""
+    from pathlib import Path
+
+    from analysis import calibration
+    return Path(calibration.__file__).resolve().parent / "calibration_maps"
+
+
+def test_effective_blend_weight_stays_in_the_defensible_band():
+    """Guards the PRODUCT of BLEND_WEIGHTS['mlb'] and the calibration slope.
+
+    Pinning w alone is not enough. Production multiplies it by the shipped
+    map's slope, and scripts/fit_calibration.py is meant to re-fit that map
+    every season — so the number that prices bets can drift without anyone
+    touching config.py. This fires on either knob moving the product out of
+    the range the evidence supports.
+
+    Reads the artifact directly rather than going through the loader: this is
+    a statement about the committed file, and there is no reason to mutate
+    module state for it.
+    """
+    import json
+
+    from config import BLEND_WEIGHTS
+
+    map_path = _repo_calibration_dir() / "mlb.json"
+    assert map_path.exists(), f"no shipped MLB calibration map at {map_path}"
+
+    a = float((json.loads(map_path.read_text()).get("params") or {}).get("a", 1.0))
+    effective = BLEND_WEIGHTS["mlb"] * a
+    lo, hi = EFFECTIVE_WEIGHT_BAND
+
+    assert lo <= effective <= hi, (
+        f"effective blend weight w*a = {BLEND_WEIGHTS['mlb']} * {a:.4f} = "
+        f"{effective:.4f} is outside [{lo}, {hi}]. That is a claim the "
+        f"evidence does not support — see the blend-weight plan doc before "
+        f"widening this band."
+    )
+
+
 def test_shipped_map_is_loadable_and_shrinking(monkeypatch):
     """The map actually committed to analysis/calibration_maps must be real.
 
@@ -248,12 +299,9 @@ def test_shipped_map_is_loadable_and_shrinking(monkeypatch):
     Points the loader back at the REPO directory rather than undoing the
     fixture, so it does not depend on monkeypatch teardown ordering.
     """
-    from pathlib import Path
-
     from analysis import calibration
     monkeypatch.setattr(
-        calibration, "CALIBRATION_MAP_DIR",
-        Path(calibration.__file__).resolve().parent / "calibration_maps",
+        calibration, "CALIBRATION_MAP_DIR", _repo_calibration_dir()
     )
     calibration._clear_isotonic_cache()
 

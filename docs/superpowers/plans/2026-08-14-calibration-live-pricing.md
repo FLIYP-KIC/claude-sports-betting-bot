@@ -156,11 +156,25 @@ calibrating is that a calibrated probability can be trusted at face value, so
 holding `w` fixed while shrinking `a` extracts *less* signal from the model
 than before, not more.
 
-What settles it is fitting `a` and `w` **jointly against blended outcomes**,
-which needs historical market anchors. The `odds_snapshots` table is the path
-(Phase 3 loop) and currently holds 23 rows. Until then this is an argument, not
-a finding, and the safer of the two directions is the one shipped: a smaller
-effective weight bets less on an unproven model.
+**RESOLVED 2026-08-15 — closed as a judgement call, not deferred work.**
+See [2026-08-15-blend-weight-joint-fit.md](2026-08-15-blend-weight-joint-fit.md).
+
+The sentence that used to sit here — "the `odds_snapshots` table is the path
+(Phase 3 loop) and currently holds 23 rows" — was wrong in both directions:
+
+- **Wrong table.** `odds_snapshots` records only games that became picks, a
+  sample selected on `|p_final − anchor|`, which is the exact quantity `w`
+  controls. It can never fit `w`, at any size.
+- **Wrong sample size.** Measured recovery of a planted effective weight
+  needs *thousands* of market-anchored graded games, not hundreds — 2-4 MLB
+  seasons at the rate this pipeline sees them.
+
+Meanwhile the live `w·a = 0.127` sits squarely inside the band those intervals
+cannot distinguish. There is no evidence it is wrong, only no evidence it is
+right — which is a different situation from `k_starter`, where every fold
+pointed the same way. So `w` stays 0.25 by documented judgement, the argument
+above is left standing as an argument, and the effective weight is guarded by
+`tests/test_mlb_deterministic_path.py` rather than by a pending task.
 
 ### What was NOT measured
 

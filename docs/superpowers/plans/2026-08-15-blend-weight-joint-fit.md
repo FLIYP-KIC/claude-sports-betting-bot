@@ -1,5 +1,30 @@
 # Blend Weight Joint Fit Implementation Plan
 
+> ## STATUS: NOT BEING EXECUTED — `w` closed as a judgement call, 2026-08-15
+>
+> The research below stands; the tasks are **deliberately not built**. §2
+> measured the power and found a trustworthy `w` is 2-4 MLB seasons of capture
+> away, while the live effective weight `w·a = 0.127` already sits inside the
+> band the evidence cannot distinguish. Building a fitting pipeline whose
+> answer arrives in 2030, for a number with no sign of being wrong, is not
+> worth the moving parts.
+>
+> **What shipped instead:** the decision, recorded at
+> `config.py:BLEND_WEIGHTS` and enforced by
+> `tests/test_mlb_deterministic_path.py::test_effective_blend_weight_stays_in_the_defensible_band`,
+> which guards the *product* `w·a` — because re-fitting the calibration map
+> moves it without touching config.
+>
+> **Do not open a task to fit `w`.** Revisit only if a market-anchored dataset
+> of several thousand graded games appears (bought historical odds, or a
+> different data source entirely).
+>
+> **Still available as a SEPARATE decision:** Tasks 1-3 (the
+> `model_evaluations` capture) were justified independently of `w` — see "Why
+> build the capture anyway". They would give the first measurement of the live
+> engine's own output against reality. That is a real gap, and it is not
+> closed by this decision. It was simply not what was asked for here.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make `BLEND_WEIGHTS["mlb"]` fittable from evidence by capturing every
