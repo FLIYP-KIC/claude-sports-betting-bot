@@ -35,7 +35,7 @@ ROI is tracked but never used for a promotion decision inside a single season.
 |---|---|---|
 | Repo | One repo, full restructure up front | User choice over lazy extraction |
 | Bankroll | Separate per sport | NFL starts at $500, MLB continues on its own ledger |
-| Stake mode | **Live at the 1% floor once P4 lands** | User choice over paper-first; §7.2 records the rails |
+| Stake mode | **Live from P5**, 3% unit / 15% daily / 20% stop-loss | User choice over paper-first; §7.2 records the rails and the risk clock |
 | Odds budget | $0 for now | nflverse is the price spine; Odds API reserved for shopping + CLV capture |
 | Deadline | Week 1 2026 released | Build the full architecture; gates are evidence-based, not calendar-based |
 | Markets | ML, totals, spreads, props — all four retained | Props modelled free, prop *betting* gated on a paid odds feed (§5.4) |
@@ -405,6 +405,32 @@ never from a backtest that was always going to flatter them.
 
 This costs model power up front. It buys a backtest whose result can be believed.
 
+#### 6.4.1 Tier B is excluded from backtest, NOT from the model
+
+**This is a deferral, not a deletion.** Injuries, snap counts, depth charts, practice
+reports, and inactives are among the highest-signal inputs in NFL betting — a
+starter→backup QB swap alone is worth 3–7 points of spread (§4.2). A model that ignores
+them permanently would be crippled. The tiering rule governs *where evidence for a feature
+may come from*, not whether the feature exists.
+
+Required accommodation in later phases:
+
+| Phase | Tier B obligation |
+|---|---|
+| **P1** | Begin **snapshotting Tier B sources from day one**, versioned with `snapshot_ts`. Every week we do not capture is a week of backtest history permanently unavailable. This starts before the model needs it. |
+| **P2** | QB layer consumes live depth-chart and inactive status. Backtested only on Tier A proxies (QB starts derivable from pbp), with the Tier B path live-only. |
+| **P4** | Tier B features enter pricing behind a registry flag, sized conservatively, with their own CLV attribution so their contribution is measurable in isolation. |
+| **P6** | News triage and the Sunday 11:30am inactives handler are pure Tier B, and are the single highest-value 20 minutes of the week for props. |
+| **P7** | Usage models (snap%, route participation, target share) are Tier B by nature. They forward-test only. |
+
+**Promotion rule for a Tier B feature:** it earns weight from accumulated *forward* CLV
+attribution, never from a backtest. The registry (§3.1 `registry.py`) tracks each Tier B
+feature's live sample count and CLV contribution, and gates weight increases on it.
+
+By roughly the 2027 season we will hold a genuine point-in-time archive of our own, at
+which point Tier B features become backtestable against real historical snapshots. The
+capture built in P1 is what makes that possible, which is why it cannot wait.
+
 ### 6.5 Data gotchas with explicit tests
 
 - Bye weeks must not corrupt rolling windows — rolling features are **game-indexed, not
@@ -437,21 +463,36 @@ efficiency.
 
 ### 7.2 NFL stake mode — live at the floor
 
-NFL stakes **real money at the 1% minimum unit ($5.00) from the start of P5** — that is,
-the moment P4's CLV and calibration gate passes. This was chosen over paper-first to
-obtain real execution data — actual fills, book limits, account behavior — which paper
-trading never surfaces.
+NFL stakes **real money from the start of P5** — that is, the moment P4's CLV and
+calibration gate passes. This was chosen over paper-first to obtain real execution data —
+actual fills, book limits, account behavior — which paper trading never surfaces.
 
-The rails that make it defensible:
+**NFL staking parameters (decided 2026-08-15):**
 
-- Stakes pinned at `MIN_UNIT_PCT` (1% = $5.00). **CLV governs whether stakes ever rise
-  above the floor** — it does not govern whether betting starts.
+| Parameter | Value | On a $500 bankroll |
+|---|---|---|
+| `NFL_UNIT_PCT` (one unit) | **3%** | $15.00 |
+| `NFL_MIN_UNIT_PCT` (sub-floor drop) | 1% | below $5.00 → no bet |
+| `NFL_MAX_DAILY_EXPOSURE_PCT` | **15%** | $75.00 ≈ 5 units |
+| `NFL_STOP_LOSS_PCT` | **20%** | halts at $400 |
+
+Sizing is quarter-Kelly, capped at one unit and dropped below the 1% floor — the same
+`size_bet()` contract MLB uses, with NFL's own constants. It is not flat staking; the unit
+is the ceiling, not the default.
+
+The rails:
+
 - 20% stop-loss halts NFL at $400 without touching MLB
-- Daily and weekly exposure caps in `staking.yaml`
+- Daily exposure cap enforced before sizing, not after
 - One-command kill switch
 - Full ledger from the first recommendation, bet or not
+- **CLV governs whether the unit size ever rises above 3%** — it does not govern whether
+  betting starts
 
-Maximum exposure before the stop-loss fires is $100. That is the real risk being accepted.
+**Risk being accepted, stated plainly:** maximum loss before the stop-loss fires is $100.
+At a 15% daily exposure cap, that stop-loss is reachable in roughly **two losing days**,
+not twenty. This is a materially faster risk clock than the 1%-floor alternative, and it
+is a deliberate choice to buy execution data quickly.
 
 ---
 
@@ -595,7 +636,8 @@ already failing (§8) and no later phase is reachable if the odds source goes da
 | **Historical injury/snap leakage** | Feature tiering; `backtest.py` raises on Tier B in a pre-2026 fold (§6.4) |
 | **Stat corrections rewriting history** | Append-only raw; snapshot at cutoff, never recompute from current tables |
 | **Anchor is soft, not sharp** | P0 Pinnacle probe; if absent, record as a known limitation affecting both bots' CLV grading (§5.2) |
-| **Real money on an unvalidated model** | Stakes pinned at the $5 floor; 20% stop-loss caps total exposure at $100; kill switch (§7.2) |
+| **Real money on an unvalidated model** | 3% unit ($15), 15% daily cap ($75), 20% stop-loss caps total loss at $100, kill switch (§7.2). Stop-loss reachable in ~2 losing days — accepted deliberately. |
+| **Tier B features never getting built** | §6.4.1 assigns each phase an explicit Tier B obligation; P1 begins snapshotting them immediately so 2027 backtests become possible |
 | **`load_participation()` dead in-season** | Backtest-only, enforced by tiering |
 | **Bye weeks breaking rolling windows** | Game-indexed rolling features; explicit test |
 | **Team abbreviation churn** | Explicit remap test (OAK→LV, SD→LAC, STL→LA) |
@@ -620,7 +662,8 @@ already failing (§8) and no later phase is reachable if the odds source goes da
    judgement call because the walk-forward harness had no market anchor for historical
    seasons. NFL is different — `load_schedules()` *does* supply a historical market anchor
    back to 1999, so a joint fit of `w` may be genuinely possible here where it was not for
-   MLB. Test this in P4 rather than assuming either outcome.
+   MLB. **Agreed 2026-08-15: test this in P4.** Do not inherit MLB's conclusion; the
+   constraint that forced it does not apply here.
 
 ---
 

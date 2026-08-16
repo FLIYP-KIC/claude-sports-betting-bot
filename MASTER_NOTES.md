@@ -1,0 +1,191 @@
+# MASTER NOTE SHEET
+
+The running notebook for this project — both bots. Append, don't rewrite. Newest entries
+at the top of each section.
+
+**How to use this file**
+
+- **Decisions** — anything settled that a future session must not relitigate. Include the
+  *why*, and the date.
+- **Deferred / Owed** — work consciously postponed. Every entry names the phase that owes
+  it. This section is the guard against "we said we'd come back to that."
+- **Measured facts** — numbers established from real data, with how they were measured.
+  Beats re-deriving or trusting a draft doc.
+- **Gotchas** — things that bit us, or will.
+- **Open questions** — unresolved, with the step that resolves them.
+
+Keep entries short. Link out to specs and plans rather than duplicating them.
+
+---
+
+## Decisions
+
+### 2026-08-15 — NFL bot: architecture and terms
+Spec: [docs/superpowers/specs/2026-08-15-nfl-bot-design.md](docs/superpowers/specs/2026-08-15-nfl-bot-design.md)
+
+- **One repo, full restructure up front** into `src/{common,ingest,mlb,nfl,tracker,notify,monitor,agents}`.
+  Chosen over lazy extraction. MLB is live, so: branch-only work, 785 tests green per
+  commit, root entrypoint shims retained until launchd plists are updated and verified.
+- **Separate bankrolls per sport.** NFL starts at $500. Accepted cost: under-sizes vs
+  single-capital Kelly, and combined exposure can exceed either stop-loss alone. Chosen
+  for per-sport P&L attribution.
+- **NFL staking:** 1 unit = **3%** ($15), sub-floor drop at 1%, daily exposure cap
+  **15%** ($75 ≈ 5 units), stop-loss **20%** (halts at $400). Quarter-Kelly capped at one
+  unit — not flat staking.
+- **NFL goes live with real money at P5**, not paper-first. Chosen to obtain real
+  execution data (fills, limits, account behavior). CLV governs whether the unit rises
+  above 3%, not whether betting starts.
+- **nflverse is the free price spine; The Odds API is the execution layer only** (multi-book
+  shopping + closing capture for CLV). Backtest and model fitting cost zero credits.
+- **Week 1 2026 deadline released.** Gates are evidence-based, never calendar-based.
+- **All four markets retained** (ML, totals, spreads, props). Props are modelled free on
+  nflverse usage data; prop *betting* is gated behind a paid odds feed.
+- **`w` (blend weight) will be fitted for NFL, not inherited from MLB.** MLB closed `w` as
+  a judgement call only because its backtest had no historical market anchor. NFL's
+  `load_schedules()` supplies one back to 1999, so the constraint does not apply. Test at P4.
+
+### 2026-08-15 — MLB: blend weight `w` stays a judgement call
+`BLEND_WEIGHTS["mlb"] = 0.25`. The walk-forward harness reconstructs history from statsapi
+and has no market anchor for 2023–25, so it is structurally incapable of producing
+evidence about `w`. Live product `w × a = 0.25 × 0.5097 = 0.127` sits inside the band the
+data cannot distinguish. Do not hand-tune; do not open a task to fit it.
+
+### 2026-08-15 — Trigger.dev retired
+Eleven cloud tasks ran in parallel with the local launchd jobs against the same quotas and
+the same Telegram chat. Production is now **local only**, five launchd jobs. See CLAUDE.md.
+
+---
+
+## Deferred / Owed
+
+> Every entry names the phase that owes it. Nothing here is cancelled.
+
+### Tier B features — excluded from backtest, NOT from the model
+**Owed by:** P1 (capture), P2 (QB), P4 (pricing), P6 (news/inactives), P7 (usage)
+**Spec:** §6.4.1
+
+Injuries, snap counts, depth charts, practice reports, and inactives cannot enter a
+pre-2026 backtest fold — we hold no historical snapshots, and nflverse serves
+already-corrected tables, so a backtest using them is measuring the future. But these are
+among the highest-signal inputs in NFL betting (a starter→backup QB swap is worth 3–7
+points of spread). They are **deferred to the live path, not dropped.**
+
+- **P1 must begin snapshotting Tier B sources immediately**, versioned by `snapshot_ts`.
+  Every uncaptured week is backtest history permanently lost. This starts before the model
+  needs it.
+- Tier B features earn weight from accumulated **forward CLV attribution**, tracked per
+  feature in `common/registry.py`. Never from a backtest.
+- By roughly the 2027 season we hold our own point-in-time archive and Tier B becomes
+  properly backtestable.
+
+### Predicted-closing-line model
+**Owed by:** P6+
+**Spec:** §10.3
+
+`load_schedules()` carries one line per game — no opening line, no book identity — so
+`(opening, features) → closing` cannot be trained on it. Becomes buildable once our own
+odds ledger has accumulated opening/closing history from live capture. Deferred, not cut.
+
+### Prop betting (model is not deferred; betting is)
+**Owed by:** P7 model, paid feed for betting
+**Spec:** §5.4
+
+No free source carries prop odds. The props model is built and validated on free nflverse
+usage data; flipping on actual prop betting requires the ~$99/mo tier with props coverage.
+
+### MLB launchd plist update
+**Owed by:** P0 merge
+Root entrypoint shims (`run_daily.py` → `src.cli`) exist so the five plists keep working
+through the restructure. Shims are deleted only after plists are updated **and a scheduled
+run is verified green.**
+
+---
+
+## Measured facts
+
+> Numbers established from real data. Prefer these over any draft document.
+
+### 2026-08-15 — nflverse coverage (nflreadpy 0.1.5, `load_schedules()`)
+- 7,548 rows, 46 columns, seasons **1999–2026**
+- `spread_line` + `total_line`: **7,344 games, 1999–2026**
+- `home_moneyline` / `away_moneyline`: **5,363 games, 2006–2026** — *not* 1999
+- 2026: all 272 games present, **68 already carry spread/total/ML** including Week 1
+- Limitation: one line per game, no opener, no book identity
+
+### 2026-08-15 — NFL margin key numbers (2002–2025, n=6,499)
+| \|margin\| | 3 | 7 | 6 | 10 | 4 | 14 |
+|---|---|---|---|---|---|---|
+| freq | **14.94%** | **9.02%** | 6.22% | 5.45% | 4.95% | 4.91% |
+
+Never use a Normal for margins. `test_margin_dist.py` must reproduce the 3 and 7 spikes.
+
+### 2026-08-15 — HFA did NOT decline post-2020
+| Era | HFA | n | sd |
+|---|---|---|---|
+| 2002–2010 | +2.55 | 2,386 | 14.91 |
+| 2011–2019 | +2.41 | 2,365 | 14.50 |
+| **2020** | **+0.17** | 265 | 14.13 |
+| 2021–2025 | **+2.25** | 1,392 | 14.21 |
+
+2020 was the anomaly (empty stadiums), not a trend. **Prior = 2.3 pts**, with an explicit
+empty-stadium covariate for 2020. Any source quoting 1.5–2.0 is anchored on the poisoned
+season.
+
+### 2026-08-15 — σ(margin) ≈ 14.2, not 13.0–13.5
+Modern era (2021–25) sd = **14.21**. An 8% variance understatement systematically
+overprices model confidence at every line.
+
+### 2026-08-15 — Odds API burn, measured from production logs
+351 → 180 credits, Aug 7 → Aug 14. **~21 credits/day for MLB alone** = ~630/month against
+a **500/month free cap**. Free tier exhausts ~**Aug 23**. No guard exists;
+`get_remaining_credits()` only reads a header. Budget guard + MLB cadence trim scoped into P0.
+
+### 2026-08-15 — MLB test baseline
+**785 tests passing in 9.9s.** This is the regression gate for the entire restructure.
+
+---
+
+## Gotchas
+
+- **launchd logs must live in `~/Library/Logs/amilli/`.** TCC blocks `~/Documents`, which
+  silently kills the jobs — this repo already lost five days to it.
+- **Never move `run_daily.py` without a shim.** The plists invoke it by absolute path.
+- **`nfl_data_py` is deprecated/archived.** Use `nflreadpy`. Note the old API names differ:
+  `pipeline/nfl.py` called `import_schedules`, which does not exist in nflreadpy 0.1.5 —
+  wrapped in a bare `except`, so it silently returned `[]` and nobody noticed.
+- **`load_participation()` is dead in-season** (source died 2023; FTN provides it only
+  post-postseason). Backtest-only, never a production feature.
+- **FTN charting data is CC-BY-SA 4.0** and requires attribution to FTN Data via nflverse.
+- **Team abbreviation churn:** OAK→LV, SD→LAC, STL→LA. Assert it in a test.
+- **Bye weeks break rolling windows.** Rolling features must be game-indexed, not
+  date-indexed.
+- **`pipeline/odds.py` imports `agents/chat_agent.py`** — data layer depending on the LLM
+  layer. Fix during the restructure.
+- **`scripts/calibrate_models.py` regenerates `analysis/calibration.py` from a stale
+  template** that would clobber the live isotonic loader. Slated for deletion in P0.
+
+---
+
+## Open questions
+
+| # | Question | Resolved by | Status |
+|---|---|---|---|
+| 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | open |
+| 2 | Is `load_schedules().spread_line` the closing or opening line? Affects how the backtest reads its own baseline. | Sample cross-check in **P1** | open |
+| 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
+
+---
+
+## Phase status
+
+| Phase | Scope | Status |
+|---|---|---|
+| P0 | Restructure, dead-code purge, credit guard, MLB cadence trim, Pinnacle probe | **planning** |
+| P1 | Data spine, point-in-time store, feature tiering, Tier B capture | not started |
+| P2 | State-space team ratings, QB layer, dynamic HFA | not started |
+| P3 | Margin PMF, total distribution, derive all markets | not started |
+| P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not started |
+| P5 | Live at 3% unit + continuous CLV grading | not started |
+| P6 | News triage, inactives handler, runbook | not started |
+| P7 | Props model, one market family at a time | not started |
+| P8 | Drive simulator, correlation, SGP, alt lines | not started |
