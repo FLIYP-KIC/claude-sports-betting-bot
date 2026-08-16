@@ -45,9 +45,6 @@ python -m pytest tests/test_edge.py -v
 # Run a single test by name
 python -m pytest tests/test_edge.py::test_ev_positive -v
 
-# Generate calibration multipliers after enough graded bets exist
-python scripts/calibrate_models.py
-
 # Walk-forward validation + fit of the MLB alpha calibration map (report-only)
 python scripts/fit_calibration.py
 ```

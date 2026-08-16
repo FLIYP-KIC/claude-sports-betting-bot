@@ -15,11 +15,6 @@ independent.
 read a shipped map from CALIBRATION_MAP_DIR and apply it to a sport's alpha
 before the market blend. Both fail open to the identity, so a missing or
 malformed map cannot change a price.
-
-NOTE for maintainers: scripts/calibrate_models.py REGENERATES this file from a
-template when it runs. If that script is ever used again, its template must
-first be updated to include the isotonic AND loader functions below, or they
-would be clobbered.
 """
 from __future__ import annotations
 
