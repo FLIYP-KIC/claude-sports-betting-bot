@@ -137,8 +137,17 @@ overprices model confidence at every line.
 
 ### 2026-08-15 — Odds API burn, measured from production logs
 351 → 180 credits, Aug 7 → Aug 14. **~21 credits/day for MLB alone** = ~630/month against
-a **500/month free cap**. Free tier exhausts ~**Aug 23**. No guard exists;
-`get_remaining_credits()` only reads a header. Budget guard + MLB cadence trim scoped into P0.
+a **500/month free cap**. Free tier exhausts ~**Aug 23**.
+
+Three `get_odds()` calls/day (picks-morning, digest-noon, close-capture) ⇒ **~7 credits
+per call**. The Odds API's documented `markets × regions` formula predicts 2 for our
+config (`h2h,totals` × `us`). **The discrepancy is unexplained — P0a measures it.**
+
+A low-credit **floor** guard exists (`run_daily.ODDS_CREDIT_GUARD_THRESHOLD = 50`), but:
+- it is not a monthly budget and does not pace spend
+- it lives in `run_daily._fetch_odds()`, so `scripts/capture_closing.py:50` and
+  `monitor/line_monitor.py:85` **bypass it entirely** by calling `OddsClient.get_odds()`
+  directly. The guard belongs in the client.
 
 ### 2026-08-15 — MLB test baseline
 **785 tests passing in 9.9s.** This is the regression gate for the entire restructure.
@@ -159,10 +168,14 @@ a **500/month free cap**. Free tier exhausts ~**Aug 23**. No guard exists;
 - **Team abbreviation churn:** OAK→LV, SD→LAC, STL→LA. Assert it in a test.
 - **Bye weeks break rolling windows.** Rolling features must be game-indexed, not
   date-indexed.
-- **`pipeline/odds.py` imports `agents/chat_agent.py`** — data layer depending on the LLM
-  layer. Fix during the restructure.
 - **`scripts/calibrate_models.py` regenerates `analysis/calibration.py` from a stale
-  template** that would clobber the live isotonic loader. Slated for deletion in P0.
+  template** that would clobber the live isotonic loader. Slated for deletion in P0a.
+- **`run_daily.build_mlb_payload()` is orphaned** — `main()` routes MLB through
+  `build_mlb_candidates()`. Only a test comment still mentions it.
+- **Retracted 2026-08-15:** an earlier note claimed `pipeline/odds.py` imports
+  `agents/chat_agent.py`. It does not — line 208 is a *comment* naming consumers of the
+  legacy facade. There is no layering violation. Kept here because the retraction is
+  cheaper than someone re-discovering the false lead.
 
 ---
 
@@ -178,14 +191,15 @@ a **500/month free cap**. Free tier exhausts ~**Aug 23**. No guard exists;
 
 ## Phase status
 
-| Phase | Scope | Status |
-|---|---|---|
-| P0 | Restructure, dead-code purge, credit guard, MLB cadence trim, Pinnacle probe | **planning** |
-| P1 | Data spine, point-in-time store, feature tiering, Tier B capture | not started |
-| P2 | State-space team ratings, QB layer, dynamic HFA | not started |
-| P3 | Margin PMF, total distribution, derive all markets | not started |
-| P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not started |
-| P5 | Live at 3% unit + continuous CLV grading | not started |
-| P6 | News triage, inactives handler, runbook | not started |
-| P7 | Props model, one market family at a time | not started |
-| P8 | Drive simulator, correlation, SGP, alt lines | not started |
+| Phase | Scope | Plan | Status |
+|---|---|---|---|
+| P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **ready to execute** |
+| P0b | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written | not started |
+| P1 | Data spine, point-in-time store, feature tiering, Tier B capture, MLB cadence trim | not written | not started |
+| P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
+| P3 | Margin PMF, total distribution, derive all markets | not written | not started |
+| P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
+| P5 | Live at 3% unit + continuous CLV grading | not written | not started |
+| P6 | News triage, inactives handler, runbook | not written | not started |
+| P7 | Props model, one market family at a time | not written | not started |
+| P8 | Drive simulator, correlation, SGP, alt lines | not written | not started |

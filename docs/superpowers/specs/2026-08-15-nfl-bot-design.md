@@ -66,7 +66,7 @@ five launchd jobs, last run 2026-08-15 07:00 and 09:00.
 |---|---|
 | `analysis/decision.py` | EV + Kelly gate is correct, but hard-wired to two-way moneyline |
 | `tracker/` | SQLite + `odds_snapshots` (pick/close phases) is already a CLV ledger; needs a `sport` dimension and a market-agnostic schema |
-| `pipeline/odds.py` | Odds API client with a sharp/executable book split, but **no** hard credit guard — only a header reader |
+| `pipeline/odds.py` | Odds API client with a sharp/executable book split. Has a low-credit **floor** guard (§8) but no monthly **budget** guard, and two callers bypass the floor guard entirely |
 | `notifications/sender.py` | Telegram formatting is MLB-shaped |
 
 **REBUILD / NEW** — does not exist:
@@ -97,9 +97,12 @@ whole.
 | `agents/sport_agents.py` | LLM path for sports that are all disabled |
 | `supabase/`, `tracker/supabase_db.py` | `--cloud` only; nothing schedules `--cloud` |
 | `scripts/calibrate_models.py` | regenerates `calibration.py` from a stale template that would clobber the live isotonic loader |
+| `run_daily.build_mlb_payload()` | orphaned — `main()` routes MLB through `build_mlb_candidates()` instead |
 
-**Layering bug to fix in passing:** `pipeline/odds.py` imports `agents/chat_agent.py` —
-the data layer depending on the LLM layer.
+Two of these are wired into `run_daily.py` rather than free-standing (`sport_agents`,
+`supabase_db` via `--cloud`). Their removal is deferred to P0b, where `run_daily.py` is
+being replaced by `src/cli.py` anyway — there is no sense performing surgery on a file
+about to be rewritten.
 
 ---
 
@@ -500,8 +503,26 @@ is a deliberate choice to buy execution data quickly.
 
 Measured MLB burn from production logs, 2026-08-07 to 2026-08-14: **~21 credits/day**
 (351 → 180 remaining). That is ~630/month against a 500/month free cap. **MLB alone
-exhausts the free tier around 2026-08-23**, eight days before month end. No guard exists
-today; `get_remaining_credits()` only reads a header.
+exhausts the free tier around 2026-08-23**, eight days before month end.
+
+**What exists today:** a low-credit *floor* guard.
+`run_daily.ODDS_CREDIT_GUARD_THRESHOLD = 50` flips `_ODDS_FETCH_DISABLED` so
+`_fetch_odds()` returns `[]` below 50 remaining. That is an emergency brake roughly two
+days from zero — it prevents a hard failure but does nothing to make 500 credits last a
+month.
+
+**Two gaps:**
+
+1. **No monthly budget or per-sport allocation.** Nothing paces spend against days
+   remaining in the billing month.
+2. **The floor guard is bypassable.** It lives in `run_daily._fetch_odds()`, but
+   `scripts/capture_closing.py:50` and `monitor/line_monitor.py:85` call
+   `OddsClient.get_odds()` directly and are subject to no guard at all. The guard belongs
+   in the client, where it cannot be routed around.
+
+Three calls per day at ~7 credits each accounts for the observed burn. **The exact
+per-call cost is not yet established** — the documented `markets × regions` formula
+predicts 2, not 7 — and P0a measures it rather than guessing.
 
 ### 8.1 Allocation policy
 
@@ -519,7 +540,11 @@ The guard stops silent drain but cannot create credits. For NFL to receive any a
 MLB's redundant pulls must come down: the 09:00 digest re-fetches what the 07:00 run
 already holds. Trimming that is roughly a third of the burn and requires no model change.
 
-**This trim is scoped into P0.**
+**Sequencing:** P0a caps *spend* (month-paced budget, per-sport allocation, enforcement
+moved into the client so nothing can bypass it). Changing *cadence* — when the launchd
+jobs run — is deferred to P1, because it is a scheduling decision that wants the measured
+per-call cost from P0a's probe in hand first. Capping without knowing the true unit cost
+would be guessing at the right cadence.
 
 ---
 
@@ -529,8 +554,9 @@ Gates are evidence-based. No phase promotes on a date.
 
 | Phase | Scope | Promotion gate |
 |---|---|---|
-| **P0** | Restructure, dead-code purge, credit budget guard, MLB cadence trim, Pinnacle probe | 785 MLB tests green; MLB unaffected in production; documented Pinnacle answer |
-| **P1** | nflverse ingest, point-in-time store, feature tiering, weather join, schema contracts | `test_leakage.py`, `test_point_in_time.py`, `test_import_boundary.py`, tier enforcement — all green in CI |
+| **P0a** | Unbypassable credit budget guard, dead-code purge, book/cost probe | Suite green; `run_daily.py --dry-run` completes; documented Pinnacle and per-call-cost answers |
+| **P0b** | The `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists updated | Suite green after every commit; MLB unaffected in production; a scheduled run verified green post-merge |
+| **P1** | nflverse ingest, point-in-time store, feature tiering, Tier B capture, weather join, MLB cadence trim | `test_leakage.py`, `test_point_in_time.py`, `test_import_boundary.py`, tier enforcement — all green in CI |
 | **P2** | State-space team ratings, QB layer, dynamic HFA | Ratings sanity-check against published nfelo; walk-forward stable across folds |
 | **P3** | Margin PMF, total distribution, derive all markets | PMF reproduces 3 (14.9%) and 7 (9.0%) spikes; ML and spread prices provably consistent by construction |
 | **P4** | Devig ×4, sharp consensus, edge engine, staking, ledger, Streamlit dashboard | Beats a market-only baseline on CLV in ≥3 of 5 held-out seasons; ECE < 0.02 on held-out seasons |
