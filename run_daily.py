@@ -318,6 +318,11 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     sr = report.sport("mlb") if report is not None else None
     if sr is not None:
         sr.games_found = len(games)
+        # A budget-blocked fetch renders as "N games, 0 odds, 0 picks", which
+        # is byte-identical to an API outage or a devig regression. Name the
+        # cause in the digest so the operator is not left guessing.
+        if odds_client.last_block_reason:
+            sr.note(odds_client.last_block_reason)
         # Always narrated, calibrated or not. An unnoticed missing map is not a
         # neutral failure — the raw alpha is over-confident, so it would widen
         # every divergence from the market and produce MORE picks.

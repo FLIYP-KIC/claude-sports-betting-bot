@@ -11,6 +11,7 @@ from typing import Optional
 import requests
 
 from analysis import budget, budget_state
+from analysis.budget import PHASE_PICKS
 from analysis.edge import consensus_probs, implied_prob_from_american, novig_power
 from config import (
     EXECUTABLE_BOOKS,
@@ -246,6 +247,10 @@ class OddsClient:
     def __init__(self, api_key: str = ODDS_API_KEY):
         self.api_key = api_key
         self.session = requests.Session()
+        # Why the LAST get_odds() returned [] for budget reasons, or None.
+        # Read by run_daily so a blocked fetch reaches the run digest
+        # instead of only stdout — the digest is what actually gets read.
+        self.last_block_reason: Optional[str] = None
 
     def get_odds(self, sport_key: str, phase: str = "picks") -> list[OddsGame]:
         """Fetch coherent per-book odds for one sport, under the credit budget.
@@ -269,17 +274,36 @@ class OddsClient:
         if not self.api_key:
             return []
 
+        # Normalized once, here. The allowance math and the state key both
+        # lowercase internally, so an odd-cased phase was correctly blocked
+        # but skipped the WARNING below — silently reproducing the exact
+        # failure the warning exists to announce.
+        phase = str(phase or "").strip().lower()
+
         sport = sport_for_key(sport_key)
         today = _date.today()
+        self.last_block_reason = None
         remaining = self.get_remaining_credits()
         allowed, total = self._budget_allowance(sport, remaining, today, phase)
         spent = budget_state.calls_today(sport, today, phase) if sport else 0
         blocked = allowed is not None and spent >= allowed
 
+        if blocked:
+            # Surfaced on the client so callers can put it in the RUN DIGEST,
+            # not just stdout. A budget-blocked fetch renders as "0 odds, 0
+            # picks" — byte-identical to an API outage or a parse regression.
+            # This repo has already lost five days to a failure whose only
+            # signal was a log file nobody reads.
+            self.last_block_reason = (
+                f"odds fetch skipped: {sport or sport_key} {phase} budget spent "
+                f"({spent}/{allowed} today, "
+                f"{remaining if remaining is not None else '?'} credits left)"
+            )
+
         # A starved picks phase is a budget too tight to serve both legs. Say
         # so loudly: the reviewed version failed silently here, which is how
         # the close capture went a month without anyone noticing.
-        if blocked and phase == "picks" and allowed == 0 and total:
+        if blocked and phase == PHASE_PICKS and allowed == 0 and total:
             print(
                 f"  [odds] WARNING: {sport or sport_key} can afford only {total} "
                 f"call/day, all of it reserved for the CLV close capture — no "
@@ -300,6 +324,12 @@ class OddsClient:
         if blocked:
             return []
 
+        # Recorded in `finally`, not after a successful response. The API bills
+        # for a call regardless of status code AND regardless of whether we
+        # survive to read it — a ReadTimeout at the 15s mark still reached the
+        # server and still cost credits. Recording inside the try let a slow
+        # API be retried indefinitely against a counter that never moved,
+        # which is the same "spends credits invisibly" hole one layer out.
         try:
             resp = self.session.get(
                 f"{BASE_URL}/sports/{sport_key}/odds/",
@@ -312,17 +342,15 @@ class OddsClient:
                 },
                 timeout=15,
             )
-            # Recorded before the status check: the API bills for the call
-            # regardless of response code, so counting only successes would
-            # let a run of errors drain the month invisibly.
-            if sport:
-                budget_state.record_call(sport, today, phase)
             if resp.status_code != 200:
                 return []
             games = [self._parse_game(g) for g in resp.json()]
             return [g for g in games if _game_is_valid(g)]
         except requests.RequestException:
             return []
+        finally:
+            if sport:
+                budget_state.record_call(sport, today, phase)
 
     def _budget_allowance(
         self, sport: str, remaining: int | None, today: "_date", phase: str

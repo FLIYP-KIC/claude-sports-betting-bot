@@ -7,6 +7,7 @@ These tests pin the guard to the client itself.
 from datetime import date
 
 import pytest
+import requests
 
 from pipeline.odds import OddsClient
 
@@ -305,3 +306,98 @@ def test_the_sport_key_written_matches_the_sport_key_read(two_call_client):
     two_call_client.get_odds("baseball_mlb", phase="picks")
 
     assert budget_state.calls_today("mlb", real_date(2026, 8, 15), "picks") == 1
+
+
+# ── Post-review hardening ────────────────────────────────────────────────────
+
+
+def test_a_timed_out_fetch_still_records_the_call(monkeypatch, client):
+    """The API bills for a call that timed out on our side.
+
+    record_call used to sit inside the try, after session.get, so a ReadTimeout
+    unwound past it. A slow API could then be retried indefinitely against a
+    counter that never moved — credits spent invisibly, which is the exact
+    hole the guard exists to close.
+    """
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
+    recorded = []
+    monkeypatch.setattr(
+        "pipeline.odds.budget_state.record_call",
+        lambda sport, today, phase: recorded.append((sport, phase)),
+    )
+
+    def timeout(*args, **kwargs):
+        raise requests.exceptions.ReadTimeout("too slow")
+
+    monkeypatch.setattr(client.session, "get", timeout)
+
+    assert client.get_odds("baseball_mlb") == []
+    assert recorded == [("mlb", "picks")]
+
+
+def test_a_blocked_fetch_publishes_a_reason_for_the_digest(monkeypatch, client):
+    """A budget block must be nameable in the run digest, not just stdout.
+
+    "N games, 0 odds, 0 picks" is byte-identical to an API outage or a devig
+    regression. This repo has already lost five days to a failure whose only
+    signal was a log file.
+    """
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 999)
+    _forbid_network(monkeypatch, client)
+
+    assert client.get_odds("baseball_mlb") == []
+    assert client.last_block_reason is not None
+    assert "budget spent" in client.last_block_reason
+    assert "mlb" in client.last_block_reason
+
+
+def test_a_successful_fetch_clears_any_previous_block_reason(monkeypatch, client):
+    """Stale reasons would misreport a healthy run as budget-starved."""
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    monkeypatch.setattr("pipeline.odds.budget_state.record_call", lambda s, t, p: None)
+    client.last_block_reason = "stale reason from an earlier call"
+
+    class FakeResponse:
+        status_code = 200
+        headers: dict = {}
+
+        @staticmethod
+        def json():
+            return []
+
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
+    monkeypatch.setattr(client.session, "get", lambda *a, **k: FakeResponse())
+
+    client.get_odds("baseball_mlb")
+    assert client.last_block_reason is None
+
+
+def test_phase_is_normalized_before_the_allowance_and_the_warning(monkeypatch, client):
+    """An odd-cased phase must bucket and warn identically to a clean one.
+
+    The allowance math and the state key both lowercase internally, so an
+    unnormalized phase was blocked correctly but skipped the starvation
+    warning — silently reproducing the failure the warning announces.
+    """
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    seen = []
+    monkeypatch.setattr(
+        "pipeline.odds.budget_state.calls_today",
+        lambda sport, today, phase: seen.append(phase) or 0,
+    )
+    monkeypatch.setattr("pipeline.odds.budget_state.record_call", lambda s, t, p: None)
+
+    class FakeResponse:
+        status_code = 200
+        headers: dict = {}
+
+        @staticmethod
+        def json():
+            return []
+
+    monkeypatch.setattr(client.session, "get", lambda *a, **k: FakeResponse())
+
+    client.get_odds("baseball_mlb", phase="  PICKS  ")
+    assert seen == ["picks"]
