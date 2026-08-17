@@ -221,3 +221,87 @@ def test_the_odds_log_line_reports_what_actually_happened(
     out = capsys.readouterr().out
     assert "spent 0/0" in out, "must report the real counts, not a hypothetical call"
     assert "call 1/0" not in out
+
+
+# ── End to end: the second call is blocked by state the first one wrote ──────
+
+
+@pytest.fixture
+def two_call_client(monkeypatch):
+    """A client whose mlb allowance is 2 calls: 1 picks + 1 reserved close."""
+    c = OddsClient(api_key="test-key")
+    # 17 days left in August; 68 credits at 2/call = 2 calls a day.
+    monkeypatch.setattr(c, "get_remaining_credits", lambda: 68)
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    monkeypatch.setattr("pipeline.odds._date", _FixedToday)
+    return c
+
+
+def test_a_second_call_is_blocked_by_state_the_first_call_wrote(
+    monkeypatch, two_call_client
+):
+    """The behavior every other test in this file stubs away.
+
+    They all replace budget_state.calls_today and record_call, so the thing
+    that actually matters at 07:00 — that the second call is refused by a
+    count the FIRST call persisted — was never asserted anywhere. Any
+    normalisation drift between record_call (which lowercases both halves of
+    its key) and sport_for_key (which does not lowercase) would leave the
+    write and the read on different keys, so the counter would never be seen
+    to rise and the guard would never fire. The whole suite would still pass.
+
+    conftest.py's autouse isolate_budget_state fixture already points
+    STATE_PATH at tmp_path, so this touches no production state.
+    """
+    hits = []
+    monkeypatch.setattr(
+        two_call_client.session,
+        "get",
+        lambda *a, **k: (hits.append(1), FakeResponse())[1],
+    )
+
+    for _ in range(3):
+        two_call_client.get_odds("baseball_mlb", phase="picks")
+
+    assert hits == [1], "only the first picks call may reach the network"
+
+
+def test_the_close_reservation_survives_the_picks_phase_spending_out(
+    monkeypatch, two_call_client
+):
+    """Phases are counted independently in real persisted state, not just in
+    the pure allowance math."""
+    hits = []
+    monkeypatch.setattr(
+        two_call_client.session,
+        "get",
+        lambda *a, **k: (hits.append(1), FakeResponse())[1],
+    )
+
+    for _ in range(3):
+        two_call_client.get_odds("baseball_mlb", phase="picks")
+    assert hits == [1]
+
+    two_call_client.get_odds("baseball_mlb", phase="close")
+    assert hits == [1, 1], "the close leg's reserved call must survive"
+
+    two_call_client.get_odds("baseball_mlb", phase="close")
+    assert hits == [1, 1], "and the close leg is itself capped at its reserve"
+
+
+def test_the_sport_key_written_matches_the_sport_key_read(two_call_client):
+    """Names the drift hazard directly, so a future rename fails loudly here.
+
+    get_odds derives its sport via config.sport_for_key ("baseball_mlb" ->
+    "mlb") and budget_state stores "<sport>:<phase>". If either side changed
+    its normalisation the counter would be written under one key and read
+    under another.
+    """
+    from datetime import date as real_date
+
+    from analysis import budget_state
+
+    two_call_client.session.get = lambda *a, **k: FakeResponse()
+    two_call_client.get_odds("baseball_mlb", phase="picks")
+
+    assert budget_state.calls_today("mlb", real_date(2026, 8, 15), "picks") == 1
