@@ -10,22 +10,34 @@ Answers two open questions recorded in MASTER_NOTES.md:
   2. Why does a call cost ~7 credits? The documented formula is
      markets x regions, which predicts 2 for h2h,totals x us.
 
+This script BYPASSES OddsClient.get_odds()'s PARSING, BUT NOT ITS ACCOUNTING.
+It has to build its own request because the two things it reports — the
+x-requests-last cost header and the per-book game counts — are exactly what
+get_odds() throws away on its way to a list[OddsGame]. It does not get to
+spend credits invisibly for that convenience: it records the call against the
+same daily budget every other caller draws on, because an unaccounted caller
+in a credit-guard codebase is a self-inflicted hole in the guard.
+
 Costs roughly 2-7 credits. Run it once and record the output in MASTER_NOTES.md.
 """
 from __future__ import annotations
 
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import requests  # noqa: E402
 
+from analysis import budget_state  # noqa: E402
+from analysis.budget import PHASE_PICKS  # noqa: E402
 from config import (  # noqa: E402
     ODDS_API_KEY,
     ODDS_BOOKMAKERS,
     ODDS_MARKETS,
     ODDS_REGIONS,
+    sport_for_key,
 )
 
 BASE_URL = "https://api.the-odds-api.com/v4"
@@ -78,6 +90,13 @@ def main() -> int:
         },
         timeout=15,
     )
+    # Recorded immediately, and before the status check: the API bills for the
+    # call whatever it answers, so anything else would understate the burn.
+    # PHASE_PICKS because this is a picks-side diagnostic — it must draw on a
+    # bucket the budget actually consults, or "accounting" for it would just
+    # mean writing to a counter nobody reads.
+    budget_state.record_call(sport_for_key(SPORT_KEY), date.today(), PHASE_PICKS)
+
     remaining, used, last = _credits(resp)
 
     print("=" * 60)
