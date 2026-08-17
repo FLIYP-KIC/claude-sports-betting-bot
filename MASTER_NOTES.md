@@ -108,8 +108,21 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amilli.digest-noon.p
 `picks-morning`, `close-capture`, `autograde-nightly`, and `weekly-summary` are still
 running — picks still generate and CLV closing capture is intact.
 
-### 🔍 UNEXPLAINED: ~13 Odds API calls/day, only 3 accounted for
-**Owed by:** P0a Task 5 (add caller logging), then read the next day's logs
+### ✅ RESOLVED 2026-08-16 — the "extra" Odds API calls are a second bot
+A **separate MLB bot** (a competing model the user runs) shares the same `ODDS_API_KEY`.
+That accounts for the ~10 calls/day beyond our 3. The user is moving that bot to its own
+key.
+
+**Why the guard is unaffected:** it reads `x-requests-remaining` from the API as ground
+truth, which already reflects *both* consumers, so our allowance automatically shrinks to
+whatever the other bot leaves. `budget_state` counts only our own calls, which is correct
+— it is answering "how much of OUR allowance have we spent", not "what is the balance".
+
+Keep the caller-attribution logging regardless: it is cheap and it is how this class of
+question gets answered next time.
+
+### 🔍 (superseded) ~13 Odds API calls/day, only 3 accounted for
+**Resolved above.** Kept for the reasoning trail.
 
 421 credits used in 16 days at a **verified 2 credits/call** = ~210 calls = **~13/day**.
 Only three scheduled `get_odds()` calls exist (picks-morning, digest-noon, close-capture).
@@ -212,16 +225,28 @@ Weather (15 venues), bullpen (30 teams), and the calibration map all still load.
 verified the launchd entrypoint survives all eight deletions without spending a credit;
 the allow-path gets verified free by the next scheduled 07:00 run.
 
-### ⚠️ Known limitation — per-sport floors can sum above the daily budget
-`sport_call_allowance()` floors any allocated sport at 1 call so a small share never
-silently reads as "never fetch". With MLB and NFL both allocated and a total budget of 1
-call/day (today's real number at 63 credits), each is permitted 1 — so the guard allows 2
-calls where only 1 is affordable.
+### 2026-08-16 — per-sport apportionment fixed pre-merge (was over- AND under-spending)
+Caught in the PR #8 pre-merge scan, prompted by "more sports are coming."
 
-Harmless today (NFL is not enabled), and the floor is deliberate. But it is structural:
-with N allocated sports the floor can permit N× the affordable total at low balances.
-**Revisit in P1** — either drop the floor when the total budget is below the sport count,
-or allocate integer calls via largest-remainder instead of independent rounding.
+Independent per-sport rounding does not respect the daily total. Measured on live numbers
+before the fix:
+
+| sports | credits | affordable | granted | |
+|---|---|---|---|---|
+| 2 | 63 | 1 | 2 | **2× over** |
+| 5 | 63 | 1 | 5 | **5× over** |
+| 2 | 200 | 6 | 5 | 1 call wasted |
+| 5 | 200 | 6 | 5 | 1 call wasted |
+
+Over-spend came from flooring each allocated sport at 1 call; under-spend from plain
+truncation. `apportion_calls()` now uses **largest-remainder (Hamilton) apportionment**,
+which sums to exactly the affordable total in both directions. Ties break by sport name so
+picks-morning and close-capture — separate processes computing this independently — cannot
+disagree about who may fetch.
+
+At very tight budgets the largest allocation wins the only affordable call and smaller
+sports get nothing that day. That is correct: splitting the last call between two sports
+would spend two.
 
 ### 2026-08-15 — MLB test baseline
 **785 tests passing in 9.9s.** This was the regression gate for the restructure.

@@ -78,3 +78,71 @@ def test_sport_call_allowance_is_zero_when_the_day_budget_is_zero(monkeypatch):
 def test_sport_call_allowance_is_case_insensitive(monkeypatch):
     monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
     assert sport_call_allowance("MLB", 170, date(2026, 8, 15), 1) == 10
+
+
+# ── Apportionment invariant: allowances must sum to the daily budget ──────────
+#
+# Independent per-sport rounding does not respect the total. Measured before the
+# fix: at 63 credits (1 affordable call/day) five allocated sports were each
+# granted 1 call — 5x the affordable spend — while at 200 credits two sports
+# summed to 5 against a total of 6, wasting a call. Largest-remainder
+# apportionment fixes both directions at once.
+
+_ALLOCATIONS = [
+    {"mlb": 0.6, "nfl": 0.4},
+    {"mlb": 0.4, "nfl": 0.3, "nba": 0.2, "ufc": 0.1},
+    {"mlb": 0.25, "nfl": 0.25, "nba": 0.2, "ufc": 0.15, "tennis": 0.15},
+]
+
+
+@pytest.mark.parametrize("allocation", _ALLOCATIONS)
+@pytest.mark.parametrize("credits", [0, 1, 4, 63, 200, 500])
+def test_per_sport_allowances_never_exceed_the_daily_total(
+    monkeypatch, allocation, credits
+):
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", allocation)
+    today = date(2026, 8, 16)
+    total = daily_call_allowance(credits, today, 2)
+    granted = sum(sport_call_allowance(s, credits, today, 2) for s in allocation)
+    assert granted <= total
+
+
+@pytest.mark.parametrize("allocation", _ALLOCATIONS)
+@pytest.mark.parametrize("credits", [4, 63, 200, 500])
+def test_apportionment_spends_the_whole_daily_budget(monkeypatch, allocation, credits):
+    """No call is left unallocated — under-spending wastes a scarce budget."""
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", allocation)
+    today = date(2026, 8, 16)
+    total = daily_call_allowance(credits, today, 2)
+    granted = sum(sport_call_allowance(s, credits, today, 2) for s in allocation)
+    assert granted == total
+
+
+def test_the_largest_share_wins_the_only_affordable_call(monkeypatch):
+    """At one affordable call, the biggest allocation takes it.
+
+    Starving the smaller sport is correct here: you cannot spend what you do
+    not have, and splitting the last call between two sports would spend two.
+    """
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.6, "nfl": 0.4}
+    )
+    today = date(2026, 8, 16)
+    assert daily_call_allowance(63, today, 2) == 1
+    assert sport_call_allowance("mlb", 63, today, 2) == 1
+    assert sport_call_allowance("nfl", 63, today, 2) == 0
+
+
+def test_apportionment_is_deterministic_across_calls(monkeypatch):
+    """Ties break by sport name, so two processes agree on the same day.
+
+    picks-morning and close-capture each compute the allowance independently;
+    a nondeterministic tie-break would let them disagree about who may fetch.
+    """
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.5, "nfl": 0.5}
+    )
+    today = date(2026, 8, 16)
+    first = [sport_call_allowance(s, 130, today, 2) for s in ("mlb", "nfl")]
+    for _ in range(5):
+        assert [sport_call_allowance(s, 130, today, 2) for s in ("mlb", "nfl")] == first
