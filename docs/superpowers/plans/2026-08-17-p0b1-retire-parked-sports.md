@@ -103,15 +103,120 @@ F1 was dropped 2026-08-09 because `auto_grade.py` cannot grade it and the legacy
 - Modify: `run_daily.py` (remove `build_f1_payload` and its `main()` block)
 - Modify: `config.py` (remove the `f1` entries)
 
+> **Corrected 2026-08-17.** The original version of this task predicted F1 appeared
+> only in `run_daily.py`, `config.py`, and `pipeline/f1.py`. That was wrong — a trial
+> run measured **9 failures** across three test files. Steps 1a–1c below fix them, and
+> the count table above is unchanged because those tests are *rewritten*, not deleted.
+
 - [ ] **Step 1: Confirm the blast radius**
 
 ```bash
-grep -rn "pipeline.f1\|build_f1_payload\|\"f1\"\|'f1'" --include="*.py" . | grep -v ".venv"
+grep -rn "pipeline.f1\|build_f1_payload\|\"f1\"\|'f1'\|odds_band_for" --include="*.py" . | grep -v ".venv"
 ```
 
-Expected: hits only in `run_daily.py` (the import inside `build_f1_payload`, the function, and the `main()` block), `config.py` (`SPORT_KEYS` has no f1 entry; `SPORT_ACTIVE_MONTHS` and `SPORT_ODDS_OVERRIDES` do), and `pipeline/f1.py` itself.
+Expected hits, all of which the following steps handle:
 
-**If a test asserts F1 behavior, stop and report it** rather than deleting the test blind.
+| File | What |
+|---|---|
+| `pipeline/f1.py` | the fetcher |
+| `run_daily.py` | `build_f1_payload` + the `main()` block |
+| `config.py` | `SPORT_ACTIVE_MONTHS["f1"]`, `SPORT_ODDS_OVERRIDES["f1"]` |
+| `tests/test_credit_guard.py:54` | monkeypatches `run_daily.build_f1_payload` in `_wire_common()` (5 tests depend on it) |
+| `tests/test_orchestrator_filters.py` | 2 tests using F1 as the odds-override fixture |
+| `tests/test_funnel_thresholds.py` | 2 tests asserting `odds_band_for("f1") == (-200, 1000)` |
+
+- [ ] **Step 1a: Drop the `build_f1_payload` stub from `tests/test_credit_guard.py`**
+
+In `_wire_common()` around line 54, delete the single line:
+
+```python
+    monkeypatch.setattr(run_daily, "build_f1_payload", lambda: {})
+```
+
+The function will not exist to patch. Nothing else in that file changes, and no test
+count moves.
+
+- [ ] **Step 1b: Decouple the odds-band tests from production config**
+
+Five tests assert `odds_band_for` and `filter_odds_range` against whatever
+`config.SPORT_ODDS_OVERRIDES` happens to contain in production. **That coupling is the
+actual defect** — it makes a config edit break unrelated tests, which is precisely what
+is happening now.
+
+The per-sport override *mechanism* is not dead and must keep its coverage: NFL props
+price well outside the default `(-200, 300)` band (anytime TD lands around +400), so
+this machinery gets used again shortly.
+
+In `tests/test_funnel_thresholds.py`, replace:
+
+```python
+def test_odds_band_for_f1_override():
+    assert config.odds_band_for("f1") == (-200, 1000)
+
+
+def test_odds_band_for_is_case_insensitive():
+    assert config.odds_band_for("F1") == (-200, 1000)
+```
+
+with:
+
+```python
+def test_odds_band_for_override(monkeypatch):
+    """A configured sport gets its own band, not the default.
+
+    Monkeypatched rather than asserted against live config: these tests cover
+    the override MECHANISM, and pinning them to whichever sports happen to be
+    configured makes an unrelated config edit fail them. That is exactly what
+    happened when F1 — their original fixture — was retired.
+    """
+    monkeypatch.setattr(config, "SPORT_ODDS_OVERRIDES", {"widesport": (-200, 1000)})
+    assert config.odds_band_for("widesport") == (-200, 1000)
+
+
+def test_odds_band_for_is_case_insensitive(monkeypatch):
+    monkeypatch.setattr(config, "SPORT_ODDS_OVERRIDES", {"widesport": (-200, 1000)})
+    assert config.odds_band_for("WIDESPORT") == (-200, 1000)
+```
+
+In `tests/test_orchestrator_filters.py`, replace:
+
+```python
+def test_f1_accepts_plus_800_via_override():
+    assert len(filter_odds_range([make_pick(800, sport="f1")])) == 1
+
+
+def test_f1_rejects_plus_1001():
+    assert len(filter_odds_range([make_pick(1001, sport="f1")])) == 0
+```
+
+with:
+
+```python
+def test_override_sport_accepts_price_above_the_default_ceiling(monkeypatch):
+    monkeypatch.setattr(config, "SPORT_ODDS_OVERRIDES", {"widesport": (-200, 1000)})
+    assert len(filter_odds_range([make_pick(800, sport="widesport")])) == 1
+
+
+def test_override_sport_still_rejects_above_its_own_ceiling(monkeypatch):
+    """+1001 must be rejected BY THE OVERRIDE, not by the default.
+
+    The original version of this test used +1001 against a sport whose
+    override ceiling was 1000 — but +1001 also exceeds the default +300, so it
+    passed without ever exercising the override. Pinning the band explicitly
+    makes the assertion mean what its name claims.
+    """
+    monkeypatch.setattr(config, "SPORT_ODDS_OVERRIDES", {"widesport": (-200, 1000)})
+    assert len(filter_odds_range([make_pick(1001, sport="widesport")])) == 0
+```
+
+`tests/test_orchestrator_filters.py` needs `import config` if it does not already have
+it. Check before adding a duplicate.
+
+- [ ] **Step 1c: Fix the mixed-list test**
+
+`test_filters_mixed_list_per_sport` in the same file uses an F1 pick among others. Read
+it, and swap the F1 entry for a `"widesport"` pick with the same monkeypatched override
+so the test keeps asserting per-sport banding. Report exactly what you changed.
 
 - [ ] **Step 2: Delete the fetcher**
 
@@ -271,10 +376,15 @@ In `config.py`:
 
 - [ ] **Step 7: Delete `pipeline/sport_keys.py` entirely**
 
-Not a trim — the whole module dies with tennis. Its only purpose is resolving
-The Odds API's per-tournament tennis keys at runtime, because a static key like
-`tennis_atp_french_open` goes dead when that tournament ends. Every function
-(`get_active_tennis_keys`, `_tour_rank`, `resolve_sport_keys`) is tennis-specific.
+Not a trim — the whole module dies with tennis. Its purpose is resolving The Odds
+API's per-tournament tennis keys at runtime, because a static key like
+`tennis_atp_french_open` goes dead when that tournament ends.
+
+**Accuracy note:** `get_active_tennis_keys`, `_tour_rank`, and `resolve_sport_keys`
+are tennis-specific, but `get_active_sports()` is a *generic* `/v4/sports` index
+fetcher. It goes anyway because it has no importer either — but the honest reason
+is "unused", not "tennis-specific". If a later phase wants a free sports-index
+read, it is 20 lines and `GET /v4/sports` costs 0 credits (measured).
 
 Its docstring says *"nothing imports this yet"* and that is still true — verify:
 
@@ -329,6 +439,14 @@ OPTIC_ODDS_API_KEY=your_key_here
 ```
 
 `CLAUDE.md` and `AGENTS.md` are handled in Task 5.
+
+- [ ] **Step 9a: Clear the stale string from `tests/test_run_report.py`**
+
+Lines 176, 180, and 185 use the literal `"OPTIC_ODDS_API_KEY not set"` as sample
+note text for digest-formatting assertions. It is arbitrary test data, not an
+import, so nothing breaks — but it leaves a reference to a key that no longer
+exists. Replace those three occurrences with a neutral string such as
+`"skipped: off-season"`, which is a note the pipeline actually emits.
 
 - [ ] **Step 10: Verify**
 
