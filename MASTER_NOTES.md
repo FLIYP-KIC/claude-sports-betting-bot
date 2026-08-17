@@ -20,6 +20,13 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-17 — P0a merged and DEPLOYED to the production checkout
+PR #8 squashed to `344d350`. The production checkout (`.../Claude Sports Betting Bot`,
+which launchd invokes by absolute path) was **pulled to that commit** — merging alone
+would not have made the guard live, since the jobs run from the checkout, not from the
+worktree. 842 tests green there; all entrypoints import; no budget-state pollution.
+All five launchd jobs loaded, including the restored `digest-noon`.
+
 ### 2026-08-15 — NFL bot: architecture and terms
 Spec: [docs/superpowers/specs/2026-08-15-nfl-bot-design.md](docs/superpowers/specs/2026-08-15-nfl-bot-design.md)
 
@@ -93,8 +100,8 @@ odds ledger has accumulated opening/closing history from live capture. Deferred,
 No free source carries prop odds. The props model is built and validated on free nflverse
 usage data; flipping on actual prop betting requires the ~$99/mo tier with props coverage.
 
-### ⚠️ digest-noon is PAUSED — restore it
-**Owed by:** P0a completion (once the credit guard is live)
+### ✅ RESOLVED — digest-noon restored 2026-08-17
+**Was owed by:** P0a completion. Done: the guard is live, so the job cannot over-spend.
 **Paused:** 2026-08-16 · `launchctl bootout gui/$(id -u)/com.amilli.digest-noon`
 
 Unloaded to protect the last 79 Odds API credits while the budget guard is built. The
@@ -333,8 +340,9 @@ plan for the per-task walk (785 → 814 → 756).
 
 | Phase | Scope | Plan | Status |
 |---|---|---|---|
-| P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **complete** 2026-08-16 |
-| P0b | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written | not started |
+| P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **merged + deployed** 2026-08-17 (PR #8, `344d350`) |
+| P0b-1 | Retire the parked sports and the LLM pick path | [plan](docs/superpowers/plans/2026-08-17-p0b1-retire-parked-sports.md) | **ready to execute** |
+| P0b-2 | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written — write after P0b-1 lands | not started |
 | P1 | Data spine, point-in-time store, feature tiering, Tier B capture, MLB cadence trim | not written | not started |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |
