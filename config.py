@@ -9,7 +9,6 @@ load_dotenv()
 
 ODDS_API_KEY        = os.getenv("ODDS_API_KEY", "")
 ANTHROPIC_API_KEY   = os.getenv("ANTHROPIC_API_KEY", "")
-API_SPORTS_KEY      = os.getenv("API_SPORTS_KEY", "")  # legacy fallback fetchers
 STARTING_BANKROLL   = float(os.getenv("STARTING_BANKROLL", "500.00"))
 SLACK_WEBHOOK_URL   = os.getenv("SLACK_WEBHOOK_URL", "")
 TELEGRAM_BOT_TOKEN  = os.getenv("AMILLI_BOT_TOKEN", "")
@@ -52,20 +51,22 @@ def odds_band_for(sport: str) -> tuple[int, int]:
 # Which sports the local runner actually fetches, prices, and reports.
 # A sport NOT in this set is fully suppressed: never fetched, never scored, and
 # never shown in the Telegram digest (not even a "skipped: off-season" line).
-# This is the single knob for "which sports are we betting right now" — edit it
-# as seasons change or as new real models come online. Names are lowercase and
-# must match the keys used throughout run_daily.py / RunReport.
-#   mlb — real Anchor+Alpha+Gate probability engine (in season)
-# Off / parked until their season or a real model/API key lands:
-#   nba (off-season; alpha built but unwired), nfl (off-season),
-#   soccer (legacy LLM, no real model), ufc + tennis (need OPTIC_ODDS_API_KEY).
-#   f1  — dropped 2026-08-09. Legacy LLM path with no real model, and BOTH
-#         feedback legs are missing: auto_grade.py cannot grade F1 ("ESPN
-#         grading not supported for this sport") and the legacy path emits no
-#         coherent GameOdds context, so no 'pick' snapshot and therefore no
-#         CLV. It produced picks that could never be scored, graded, or
-#         learned from — 26 permanently-pending bets by the time it was cut.
-#         Re-enable only alongside real grading + snapshot support.
+# This is the single knob for "which sports are we betting right now". Names are
+# lowercase and must match the keys used throughout run_daily.py / RunReport.
+#
+#   mlb — real Anchor+Alpha+Gate probability engine, in season
+#   nba — fetcher only; its alpha was deleted 2026-08-16 as unwired. Season
+#         starts in October, so it needs a real model before it is switched on.
+#   nfl — the build in progress. Turn on only once it has an alpha, a
+#         calibration map, grading, and odds snapshots (see CLAUDE.md
+#         "Adding a New Sport").
+#
+# F1, soccer, tennis, and UFC were RETIRED 2026-08-17, not parked — their
+# fetchers, payload builders, and config entries are deleted. F1 is the
+# cautionary case: it shipped picks that could never be graded or CLV-measured,
+# because auto_grade.py had no grader for it and its path emitted no odds
+# snapshot. It produced 26 bets nobody could score. A sport needs BOTH feedback
+# legs before it belongs in this set.
 ENABLED_SPORTS: set[str] = {"mlb"}
 
 

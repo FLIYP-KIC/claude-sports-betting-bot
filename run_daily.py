@@ -618,7 +618,7 @@ def main():
         _emit_digest(report)
         return
 
-    print(f"\n[2/3] Running Claude sub-agents ({len(data_by_sport)} sports)...")
+    print(f"\n[2/3] Collecting candidates ({len(data_by_sport)} sport payload(s))...")
     # Every sport prices deterministically now (anchor -> alpha -> blend ->
     # gate). The LLM sport-agent path was deleted 2026-08-17; no LLM has been
     # in the probability path since rebuild decision D3.

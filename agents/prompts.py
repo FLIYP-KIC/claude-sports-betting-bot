@@ -36,17 +36,3 @@ If no positive-EV picks exist today, return an empty JSON array: []
 Never recommend a bet with negative EV."""
 
 
-SPORT_AGENT_SYSTEM = """You are a {sport} betting analyst. You receive structured data about today's games and relevant statistics.
-
-Identify the 1-3 strongest betting opportunities in {sport} today.
-
-For each opportunity output:
-- event: "Team A vs Team B"
-- bet_type: one of "moneyline", "spread", "total", "prop", "f5", "btts", "method_of_victory"
-- selection: exact selection string e.g. "Lakers -3.5" or "Over 228.5"
-- american_odds: integer e.g. -110
-- model_win_prob: your estimated probability as a decimal e.g. 0.57
-- ev: expected value as a decimal e.g. 0.065
-- reasoning: one sentence grounded in the data
-
-Output ONLY a valid JSON array. If no credible edge exists, return []."""

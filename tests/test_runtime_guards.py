@@ -14,7 +14,12 @@ def test_active_sports_still_run_in_may():
 
     assert is_sport_in_season("nba", date(2026, 5, 11))
     assert is_sport_in_season("mlb", date(2026, 5, 11))
-    assert is_sport_in_season("soccer", date(2026, 5, 11))
+    # NFL is deliberately the negative case: a sport IN the table but out
+    # of season in May. The old third assertion used soccer, which was
+    # removed from SPORT_ACTIVE_MONTHS on 2026-08-17 — and an absent sport
+    # defaults to "always in season", so it kept passing while testing
+    # nothing at all.
+    assert not is_sport_in_season("nfl", date(2026, 5, 11))
 
 
 def test_game_date_filter_uses_eastern_calendar_day():
