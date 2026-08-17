@@ -1,0 +1,345 @@
+# MASTER NOTE SHEET
+
+The running notebook for this project — both bots. Append, don't rewrite. Newest entries
+at the top of each section.
+
+**How to use this file**
+
+- **Decisions** — anything settled that a future session must not relitigate. Include the
+  *why*, and the date.
+- **Deferred / Owed** — work consciously postponed. Every entry names the phase that owes
+  it. This section is the guard against "we said we'd come back to that."
+- **Measured facts** — numbers established from real data, with how they were measured.
+  Beats re-deriving or trusting a draft doc.
+- **Gotchas** — things that bit us, or will.
+- **Open questions** — unresolved, with the step that resolves them.
+
+Keep entries short. Link out to specs and plans rather than duplicating them.
+
+---
+
+## Decisions
+
+### 2026-08-15 — NFL bot: architecture and terms
+Spec: [docs/superpowers/specs/2026-08-15-nfl-bot-design.md](docs/superpowers/specs/2026-08-15-nfl-bot-design.md)
+
+- **One repo, full restructure up front** into `src/{common,ingest,mlb,nfl,tracker,notify,monitor,agents}`.
+  Chosen over lazy extraction. MLB is live, so: branch-only work, 785 tests green per
+  commit, root entrypoint shims retained until launchd plists are updated and verified.
+- **Separate bankrolls per sport.** NFL starts at $500. Accepted cost: under-sizes vs
+  single-capital Kelly, and combined exposure can exceed either stop-loss alone. Chosen
+  for per-sport P&L attribution.
+- **NFL staking:** 1 unit = **3%** ($15), sub-floor drop at 1%, daily exposure cap
+  **15%** ($75 ≈ 5 units), stop-loss **20%** (halts at $400). Quarter-Kelly capped at one
+  unit — not flat staking.
+- **NFL goes live with real money at P5**, not paper-first. Chosen to obtain real
+  execution data (fills, limits, account behavior). CLV governs whether the unit rises
+  above 3%, not whether betting starts.
+- **nflverse is the free price spine; The Odds API is the execution layer only** (multi-book
+  shopping + closing capture for CLV). Backtest and model fitting cost zero credits.
+- **Week 1 2026 deadline released.** Gates are evidence-based, never calendar-based.
+- **All four markets retained** (ML, totals, spreads, props). Props are modelled free on
+  nflverse usage data; prop *betting* is gated behind a paid odds feed.
+- **`w` (blend weight) will be fitted for NFL, not inherited from MLB.** MLB closed `w` as
+  a judgement call only because its backtest had no historical market anchor. NFL's
+  `load_schedules()` supplies one back to 1999, so the constraint does not apply. Test at P4.
+
+### 2026-08-15 — MLB: blend weight `w` stays a judgement call
+`BLEND_WEIGHTS["mlb"] = 0.25`. The walk-forward harness reconstructs history from statsapi
+and has no market anchor for 2023–25, so it is structurally incapable of producing
+evidence about `w`. Live product `w × a = 0.25 × 0.5097 = 0.127` sits inside the band the
+data cannot distinguish. Do not hand-tune; do not open a task to fit it.
+
+### 2026-08-15 — Trigger.dev retired
+Eleven cloud tasks ran in parallel with the local launchd jobs against the same quotas and
+the same Telegram chat. Production is now **local only**, five launchd jobs. See CLAUDE.md.
+
+---
+
+## Deferred / Owed
+
+> Every entry names the phase that owes it. Nothing here is cancelled.
+
+### Tier B features — excluded from backtest, NOT from the model
+**Owed by:** P1 (capture), P2 (QB), P4 (pricing), P6 (news/inactives), P7 (usage)
+**Spec:** §6.4.1
+
+Injuries, snap counts, depth charts, practice reports, and inactives cannot enter a
+pre-2026 backtest fold — we hold no historical snapshots, and nflverse serves
+already-corrected tables, so a backtest using them is measuring the future. But these are
+among the highest-signal inputs in NFL betting (a starter→backup QB swap is worth 3–7
+points of spread). They are **deferred to the live path, not dropped.**
+
+- **P1 must begin snapshotting Tier B sources immediately**, versioned by `snapshot_ts`.
+  Every uncaptured week is backtest history permanently lost. This starts before the model
+  needs it.
+- Tier B features earn weight from accumulated **forward CLV attribution**, tracked per
+  feature in `common/registry.py`. Never from a backtest.
+- By roughly the 2027 season we hold our own point-in-time archive and Tier B becomes
+  properly backtestable.
+
+### Predicted-closing-line model
+**Owed by:** P6+
+**Spec:** §10.3
+
+`load_schedules()` carries one line per game — no opening line, no book identity — so
+`(opening, features) → closing` cannot be trained on it. Becomes buildable once our own
+odds ledger has accumulated opening/closing history from live capture. Deferred, not cut.
+
+### Prop betting (model is not deferred; betting is)
+**Owed by:** P7 model, paid feed for betting
+**Spec:** §5.4
+
+No free source carries prop odds. The props model is built and validated on free nflverse
+usage data; flipping on actual prop betting requires the ~$99/mo tier with props coverage.
+
+### ⚠️ digest-noon is PAUSED — restore it
+**Owed by:** P0a completion (once the credit guard is live)
+**Paused:** 2026-08-16 · `launchctl bootout gui/$(id -u)/com.amilli.digest-noon`
+
+Unloaded to protect the last 79 Odds API credits while the budget guard is built. The
+plist is untouched at `~/Library/LaunchAgents/com.amilli.digest-noon.plist`.
+
+Restore with:
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amilli.digest-noon.plist
+```
+
+`picks-morning`, `close-capture`, `autograde-nightly`, and `weekly-summary` are still
+running — picks still generate and CLV closing capture is intact.
+
+### ✅ RESOLVED 2026-08-16 — the "extra" Odds API calls are a second bot
+A **separate MLB bot** (a competing model the user runs) shares the same `ODDS_API_KEY`.
+That accounts for the ~10 calls/day beyond our 3. The user is moving that bot to its own
+key.
+
+**Why the guard is unaffected:** it reads `x-requests-remaining` from the API as ground
+truth, which already reflects *both* consumers, so our allowance automatically shrinks to
+whatever the other bot leaves. `budget_state` counts only our own calls, which is correct
+— it is answering "how much of OUR allowance have we spent", not "what is the balance".
+
+Keep the caller-attribution logging regardless: it is cheap and it is how this class of
+question gets answered next time.
+
+### 🔍 (superseded) ~13 Odds API calls/day, only 3 accounted for
+**Resolved above.** Kept for the reasoning trail.
+
+421 credits used in 16 days at a **verified 2 credits/call** = ~210 calls = **~13/day**.
+Only three scheduled `get_odds()` calls exist (picks-morning, digest-noon, close-capture).
+A factor of four is unexplained, and the burn accelerated from ~20/day (Aug 10–14) to
+**~44/day** (Aug 14–16).
+
+Ruled out at zero cost:
+- No rogue processes — only the five launchd jobs; the crontab is unrelated trading bots
+- `GET /sports/` bills **0 credits** (`x-requests-last: 0`), so `get_remaining_credits()`
+  is not the leak
+
+The guard still caps the burn regardless, because it reads actual remaining credits from
+the API as ground truth and every path to the API runs through `OddsClient.get_odds()`.
+**Task 5 must log the calling module** so the next day of production logs identifies the
+caller instead of us guessing.
+
+### MLB launchd plist update
+**Owed by:** P0 merge
+Root entrypoint shims (`run_daily.py` → `src.cli`) exist so the five plists keep working
+through the restructure. Shims are deleted only after plists are updated **and a scheduled
+run is verified green.**
+
+---
+
+## Measured facts
+
+> Numbers established from real data. Prefer these over any draft document.
+
+### 2026-08-15 — nflverse coverage (nflreadpy 0.1.5, `load_schedules()`)
+- 7,548 rows, 46 columns, seasons **1999–2026**
+- `spread_line` + `total_line`: **7,344 games, 1999–2026**
+- `home_moneyline` / `away_moneyline`: **5,363 games, 2006–2026** — *not* 1999
+- 2026: all 272 games present, **68 already carry spread/total/ML** including Week 1
+- Limitation: one line per game, no opener, no book identity
+
+### 2026-08-15 — NFL margin key numbers (2002–2025, n=6,499)
+| \|margin\| | 3 | 7 | 6 | 10 | 4 | 14 |
+|---|---|---|---|---|---|---|
+| freq | **14.94%** | **9.02%** | 6.22% | 5.45% | 4.95% | 4.91% |
+
+Never use a Normal for margins. `test_margin_dist.py` must reproduce the 3 and 7 spikes.
+
+### 2026-08-15 — HFA did NOT decline post-2020
+| Era | HFA | n | sd |
+|---|---|---|---|
+| 2002–2010 | +2.55 | 2,386 | 14.91 |
+| 2011–2019 | +2.41 | 2,365 | 14.50 |
+| **2020** | **+0.17** | 265 | 14.13 |
+| 2021–2025 | **+2.25** | 1,392 | 14.21 |
+
+2020 was the anomaly (empty stadiums), not a trend. **Prior = 2.3 pts**, with an explicit
+empty-stadium covariate for 2020. Any source quoting 1.5–2.0 is anchored on the poisoned
+season.
+
+### 2026-08-15 — σ(margin) ≈ 14.2, not 13.0–13.5
+Modern era (2021–25) sd = **14.21**. An 8% variance understatement systematically
+overprices model confidence at every line.
+
+### 2026-08-15 — Odds API burn, measured from production logs
+351 → 180 credits, Aug 7 → Aug 14. **~21 credits/day for MLB alone** = ~630/month against
+a **500/month free cap**. Free tier exhausts ~**Aug 23**.
+
+Three `get_odds()` calls/day (picks-morning, digest-noon, close-capture) ⇒ **~7 credits
+per call**. The Odds API's documented `markets × regions` formula predicts 2 for our
+config (`h2h,totals` × `us`). **The discrepancy is unexplained — P0a measures it.**
+
+A low-credit **floor** guard exists (`run_daily.ODDS_CREDIT_GUARD_THRESHOLD = 50`), but:
+- it is not a monthly budget and does not pace spend
+- it lives in `run_daily._fetch_odds()`, so `scripts/capture_closing.py:50` and
+  `monitor/line_monitor.py:85` **bypass it entirely** by calling `OddsClient.get_odds()`
+  directly. The guard belongs in the client.
+
+### 2026-08-16 — Odds API probe: books returned and true per-call cost
+Measured by `scripts/probe_books.py`, one live call.
+
+- **Cost of one `get_odds()` call: 2 credits** (`x-requests-last` header)
+- Books returned: fanduel (15 games), betonlineag (15 games), lowvig (15 games),
+  draftkings (15 games), betmgm (15 games), pinnacle (15 games) — 15/15 games for every
+  book that appeared; caesars and pointsbet returned 0 games this call.
+- Sharp books: pinnacle **PRESENT**, lowvig **PRESENT**, betonlineag **PRESENT**
+
+The measured cost matches the documented `markets × regions` formula exactly (2 markets ×
+1 region = 2, for `h2h,totals` × `us`), and all three sharp books ARE returned — the
+working theory that only fanduel/draftkings appear is wrong for this call shape. The
+~7-credits/call figure inferred from production logs (2026-08-15 entry above) is therefore
+**not** explained by this call's markets/regions/bookmakers config; the burn must come from
+elsewhere (a different call shape at capture time, an extra endpoint, or more calls/day
+than assumed). Still open — not this task's scope to chase further.
+
+### ⚠️ 2026-08-16 — at 60 credits, MLB makes NO PICKS (by design)
+`60 // 16 days // 2 per call` = **1 call/day**, and `ODDS_CLOSE_RESERVE` takes it for the
+CLV close capture. So `picks=0, close=1` for MLB, and the run warns loudly rather than
+failing silently.
+
+This is the reserve working as intended — capturing the close on an existing bet beats
+adding one nobody can grade — but it means **picks are dark until the balance recovers to
+~128 credits** (2 calls/day). Expected to resolve as soon as the second MLB bot moves off
+this API key.
+
+### 2026-08-16 — pre-merge review found two blockers I missed
+Recorded because both were failures of *my* analysis, not the implementation.
+
+1. **`ODDS_CREDIT_GUARD_THRESHOLD = 50` was NOT harmless.** The P0a plan said so
+   explicitly. With pacing at ~1 call/day the balance crosses 50 while ~25 days of
+   affordable spend remain, so the floor would have halted all pick generation around
+   Aug 22 while `capture_closing` — which never had a floor — kept spending. Priority
+   exactly inverted, month ending with credits unspent. **Deleted.**
+2. **Close-capture was starved from day one — a regression.** The per-sport allowance was
+   one pool taken by whoever called first; picks-morning at 07:00 always won, and
+   close-capture at 15:45 got `[]`, printed "0 close snapshots stored", and raised
+   nothing. CLV died silently. Before the guard existed, `capture_closing` bypassed it
+   and got its odds. **Fixed with a per-phase reserve.**
+
+Lesson worth keeping: a guard that changes *when* a resource runs out invalidates every
+threshold calibrated against the old rate. Re-derive the thresholds, do not assume they
+still mean what they meant.
+
+### 2026-08-16 — P0a credit guard verified live, at zero cost
+Pre-loaded the day's MLB allowance as spent, then ran `run_daily.py --dry-run`:
+
+```
+[odds] baseball_mlb <- run_daily.py:186 | call 2/1 today | 63 credits left
+[odds] BUDGET REACHED for mlb — skipping fetch
+```
+
+Exit 0. Credits **63 before and after** — the blocked path makes no network call.
+Weather (15 venues), bullpen (30 teams), and the calibration map all still load. This
+verified the launchd entrypoint survives all eight deletions without spending a credit;
+the allow-path gets verified free by the next scheduled 07:00 run.
+
+### 2026-08-16 — per-sport apportionment fixed pre-merge (was over- AND under-spending)
+Caught in the PR #8 pre-merge scan, prompted by "more sports are coming."
+
+Independent per-sport rounding does not respect the daily total. Measured on live numbers
+before the fix:
+
+| sports | credits | affordable | granted | |
+|---|---|---|---|---|
+| 2 | 63 | 1 | 2 | **2× over** |
+| 5 | 63 | 1 | 5 | **5× over** |
+| 2 | 200 | 6 | 5 | 1 call wasted |
+| 5 | 200 | 6 | 5 | 1 call wasted |
+
+Over-spend came from flooring each allocated sport at 1 call; under-spend from plain
+truncation. `apportion_calls()` now uses **largest-remainder (Hamilton) apportionment**,
+which sums to exactly the affordable total in both directions. Ties break by sport name so
+picks-morning and close-capture — separate processes computing this independently — cannot
+disagree about who may fetch.
+
+At very tight budgets the largest allocation wins the only affordable call and smaller
+sports get nothing that day. That is correct: splitting the last call between two sports
+would spend two.
+
+### 2026-08-15 — MLB test baseline
+**785 tests passing in 9.9s.** This was the regression gate for the restructure.
+After P0a's additions and deletions the suite stands at **756 passing** — see the P0a
+plan for the per-task walk (785 → 814 → 756).
+
+---
+
+## Gotchas
+
+- **launchd logs must live in `~/Library/Logs/amilli/`.** TCC blocks `~/Documents`, which
+  silently kills the jobs — this repo already lost five days to it.
+- **Never move `run_daily.py` without a shim.** The plists invoke it by absolute path.
+- **`GET /sports/` on The Odds API is FREE** (`x-requests-last: 0`, verified 2026-08-16).
+  `get_remaining_credits()` can be called freely — including on every fetch.
+- **The Odds API quota resets on the CALENDAR month** (500 remaining on Aug 1). Month
+  arithmetic is correct for pacing; a rolling 30-day window would be wrong.
+- **`nfl_data_py` is deprecated/archived.** Use `nflreadpy`. Note the old API names differ:
+  `pipeline/nfl.py` called `import_schedules`, which does not exist in nflreadpy 0.1.5 —
+  wrapped in a bare `except`, so it silently returned `[]` and nobody noticed.
+- **`load_participation()` is dead in-season** (source died 2023; FTN provides it only
+  post-postseason). Backtest-only, never a production feature.
+- **FTN charting data is CC-BY-SA 4.0** and requires attribution to FTN Data via nflverse.
+- **Team abbreviation churn:** OAK→LV, SD→LAC, STL→LA. Assert it in a test.
+- **Bye weeks break rolling windows.** Rolling features must be game-indexed, not
+  date-indexed.
+- **Never create `analysis/<sport>_model.py`.** Seven existed, all against the retired LLM
+  pricing path, all with zero importers — deleted 2026-08-16. `CLAUDE.md` used to instruct
+  the next agent to create one; that instruction is fixed. The live pattern is
+  `analysis/<sport>_alpha.py` + `analysis/decision.py`.
+- **`monitor/line_monitor.py` fetches under `phase="picks"`**, so it competes with
+  picks-morning for the same bucket. No launchd job runs it today, so it is manual-only —
+  but scheduling it would silently contend with pick generation.
+- **`scripts/calibrate_models.py` regenerated `analysis/calibration.py` from a stale
+  template** that would have clobbered the live isotonic loader. Deleted 2026-08-16.
+- **`run_daily.build_mlb_payload()` is orphaned** — `main()` routes MLB through
+  `build_mlb_candidates()`. Only a test comment still mentions it.
+- **Retracted 2026-08-15:** an earlier note claimed `pipeline/odds.py` imports
+  `agents/chat_agent.py`. It does not — line 208 is a *comment* naming consumers of the
+  legacy facade. There is no layering violation. Kept here because the retraction is
+  cheaper than someone re-discovering the false lead.
+
+---
+
+## Open questions
+
+| # | Question | Resolved by | Status |
+|---|---|---|---|
+| 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | resolved 2026-08-16 — Pinnacle PRESENT |
+| 2 | Is `load_schedules().spread_line` the closing or opening line? Affects how the backtest reads its own baseline. | Sample cross-check in **P1** | open |
+| 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
+
+---
+
+## Phase status
+
+| Phase | Scope | Plan | Status |
+|---|---|---|---|
+| P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **complete** 2026-08-16 |
+| P0b | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written | not started |
+| P1 | Data spine, point-in-time store, feature tiering, Tier B capture, MLB cadence trim | not written | not started |
+| P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
+| P3 | Margin PMF, total distribution, derive all markets | not written | not started |
+| P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
+| P5 | Live at 3% unit + continuous CLV grading | not written | not started |
+| P6 | News triage, inactives handler, runbook | not written | not started |
+| P7 | Props model, one market family at a time | not written | not started |
+| P8 | Drive simulator, correlation, SGP, alt lines | not written | not started |

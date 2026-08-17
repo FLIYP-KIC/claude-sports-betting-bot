@@ -1,20 +1,27 @@
 from __future__ import annotations
 
+import inspect
 import statistics
 from dataclasses import dataclass, field
+from datetime import date as _date
 from datetime import datetime, timezone
+from pathlib import Path as _Path
 from typing import Optional
 
 import requests
 
+from analysis import budget, budget_state
+from analysis.budget import PHASE_PICKS
 from analysis.edge import consensus_probs, implied_prob_from_american, novig_power
 from config import (
     EXECUTABLE_BOOKS,
     ODDS_API_KEY,
     ODDS_BOOKMAKERS,
+    ODDS_CREDITS_PER_CALL,
     ODDS_MARKETS,
     ODDS_REGIONS,
     SHARP_BOOKS,
+    sport_for_key,
 )
 
 BASE_URL = "https://api.the-odds-api.com/v4"
@@ -240,10 +247,89 @@ class OddsClient:
     def __init__(self, api_key: str = ODDS_API_KEY):
         self.api_key = api_key
         self.session = requests.Session()
+        # Why the LAST get_odds() returned [] for budget reasons, or None.
+        # Read by run_daily so a blocked fetch reaches the run digest
+        # instead of only stdout — the digest is what actually gets read.
+        self.last_block_reason: Optional[str] = None
 
-    def get_odds(self, sport_key: str) -> list[OddsGame]:
+    def get_odds(self, sport_key: str, phase: str = "picks") -> list[OddsGame]:
+        """Fetch coherent per-book odds for one sport, under the credit budget.
+
+        ``phase`` is what the fetch is FOR: "picks" (pricing today's slate) or
+        "close" (the CLV closing capture). Each draws on its own reservation —
+        see analysis.budget.phase_allowance — so the 07:00 picks run cannot
+        consume the call the 15:45 close capture needs. It defaults to "picks",
+        leaving every pre-existing caller unchanged.
+
+        The budget check lives HERE rather than in a caller-side helper because
+        run_daily._fetch_odds() was previously the only guarded path, while
+        scripts/capture_closing.py and monitor/line_monitor.py called this
+        method directly and spent credits under no guard at all. A guard a
+        caller can skip is not a guard.
+
+        Returns [] without touching the network when the sport has no
+        allocation, the phase is unrecognised, or the phase has already spent
+        its allowance for today.
+        """
         if not self.api_key:
             return []
+
+        # Normalized once, here. The allowance math and the state key both
+        # lowercase internally, so an odd-cased phase was correctly blocked
+        # but skipped the WARNING below — silently reproducing the exact
+        # failure the warning exists to announce.
+        phase = str(phase or "").strip().lower()
+
+        sport = sport_for_key(sport_key)
+        today = _date.today()
+        self.last_block_reason = None
+        remaining = self.get_remaining_credits()
+        allowed, total = self._budget_allowance(sport, remaining, today, phase)
+        spent = budget_state.calls_today(sport, today, phase) if sport else 0
+        blocked = allowed is not None and spent >= allowed
+
+        if blocked:
+            # Surfaced on the client so callers can put it in the RUN DIGEST,
+            # not just stdout. A budget-blocked fetch renders as "0 odds, 0
+            # picks" — byte-identical to an API outage or a parse regression.
+            # This repo has already lost five days to a failure whose only
+            # signal was a log file nobody reads.
+            self.last_block_reason = (
+                f"odds fetch skipped: {sport or sport_key} {phase} budget spent "
+                f"({spent}/{allowed} today, "
+                f"{remaining if remaining is not None else '?'} credits left)"
+            )
+
+        # A starved picks phase is a budget too tight to serve both legs. Say
+        # so loudly: the reviewed version failed silently here, which is how
+        # the close capture went a month without anyone noticing.
+        if blocked and phase == PHASE_PICKS and allowed == 0 and total:
+            print(
+                f"  [odds] WARNING: {sport or sport_key} can afford only {total} "
+                f"call/day, all of it reserved for the CLV close capture — no "
+                f"picks fetch today. Remedy: add Odds API credits."
+            )
+
+        # Logged AFTER the decision so it reports what happened rather than
+        # what was about to. Caller attribution stays: 421 credits went in 16
+        # days at a measured 2 credits/call against only three known scheduled
+        # calls a day, and this line is what settles where the rest came from.
+        print(
+            f"  [odds] {sport_key} phase={phase} <- {_caller()} | "
+            f"spent {spent}/{allowed if allowed is not None else 'unbudgeted'} today | "
+            f"{remaining if remaining is not None else '?'} credits left | "
+            f"{'BLOCKED' if blocked else 'fetching'}"
+        )
+
+        if blocked:
+            return []
+
+        # Recorded in `finally`, not after a successful response. The API bills
+        # for a call regardless of status code AND regardless of whether we
+        # survive to read it — a ReadTimeout at the 15s mark still reached the
+        # server and still cost credits. Recording inside the try let a slow
+        # API be retried indefinitely against a counter that never moved,
+        # which is the same "spends credits invisibly" hole one layer out.
         try:
             resp = self.session.get(
                 f"{BASE_URL}/sports/{sport_key}/odds/",
@@ -262,6 +348,37 @@ class OddsClient:
             return [g for g in games if _game_is_valid(g)]
         except requests.RequestException:
             return []
+        finally:
+            if sport:
+                budget_state.record_call(sport, today, phase)
+
+    def _budget_allowance(
+        self, sport: str, remaining: int | None, today: "_date", phase: str
+    ) -> tuple[int | None, int | None]:
+        """(calls allowed in ``phase``, calls allowed across all phases).
+
+        The total is returned alongside so the caller can tell the two ways a
+        phase allowance of 0 arises apart: no budget at all, versus a budget
+        entirely consumed by the close reservation. Only the second is worth
+        warning about.
+
+        Returns (0, 0) for an unrecognised/unallocated sport — the safe
+        direction. Returns (None, None), meaning "unbudgeted, proceed", on an
+        unreadable credit count: None means the header was unavailable, not
+        that we are broke, and refusing to fetch on a transient hiccup is
+        strictly worse than one unbudgeted call.
+        """
+        if not sport:
+            return 0, 0
+        if remaining is None or remaining < 0:
+            return None, None
+        total = budget.sport_call_allowance(
+            sport, remaining, today, ODDS_CREDITS_PER_CALL
+        )
+        allowed = budget.phase_allowance(
+            sport, remaining, today, ODDS_CREDITS_PER_CALL, phase
+        )
+        return allowed, total
 
     def get_remaining_credits(self) -> Optional[int]:
         try:
@@ -325,6 +442,23 @@ class OddsClient:
 
 
 # ── Pure parsing helpers (no I/O — directly unit-testable) ───────────────────
+
+def _caller() -> str:
+    """Identify the calling module and line, for credit-burn attribution.
+
+    Walks past this helper and get_odds() to the real caller. Returns
+    "unknown" rather than raising if the stack cannot be read — an
+    observability aid must never be able to break a fetch.
+    """
+    try:
+        for frame in inspect.stack()[1:]:
+            name = _Path(frame.filename).name
+            if name != "odds.py":
+                return f"{name}:{frame.lineno}"
+        return "unknown"
+    except Exception:
+        return "unknown"
+
 
 def _valid_price(price: object) -> bool:
     """Sanity gate: reject missing, zero, or absurd (|odds| > MAX_ABS_ODDS) prices."""

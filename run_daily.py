@@ -16,7 +16,12 @@ from config import (
     OPTIC_ODDS_API_KEY,
     MAX_DAILY_EXPOSURE_PCT,
     TELEGRAM_BOT_TOKEN,
+    # Re-exported: both moved to config so analysis/budget.py can consult them
+    # without importing run_daily. Existing run_daily.SPORT_ACTIVE_MONTHS /
+    # run_daily.is_sport_in_season call sites keep working unchanged.
+    SPORT_ACTIVE_MONTHS,
     is_sport_enabled,
+    is_sport_in_season,
 )
 from pipeline.odds import OddsClient
 from pipeline.run_report import RunReport
@@ -43,38 +48,8 @@ optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
 
 ET = ZoneInfo("America/New_York")
 
-# T3.4 — Odds API credit guard. When get_remaining_credits() reports fewer
-# than this many credits remaining, main() flips _ODDS_FETCH_DISABLED so
-# every odds_client.get_odds() call (routed through _fetch_odds() below)
-# returns [] instead of spending more credits. Payload builders still run —
-# schedules, news, and weather keep flowing — they just see zero books,
-# which drains cleanly through the existing "no coherent market" /
-# "alpha abstains" paths to zero candidates for that sport, never a crash.
-ODDS_CREDIT_GUARD_THRESHOLD = 50
-_ODDS_FETCH_DISABLED = False
-
-SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
-    "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
-    "mlb":    {4, 5, 6, 7, 8, 9, 10},
-    "nfl":    {9, 10, 11, 12, 1, 2},
-    "ufc":    {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
-    "tennis": {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
-    "soccer": {3, 4, 5, 6, 7, 8, 9, 10, 11},
-    "f1":     {3, 4, 5, 6, 7, 8, 9, 10, 11},
-}
-
-
 def today_et() -> date:
     return datetime.now(ET).date()
-
-
-def is_sport_in_season(sport: str, on_date: date | None = None) -> bool:
-    """Return whether a sport should be considered by the local runner."""
-    check_date = on_date or today_et()
-    active_months = SPORT_ACTIVE_MONTHS.get(sport.lower())
-    if active_months is None:
-        return True
-    return check_date.month in active_months
 
 
 def _date_from_value_et(value) -> date | None:
@@ -175,14 +150,13 @@ def maybe_add_sport_data(
 
 
 def _fetch_odds(sport_key: str) -> list:
-    """Route every OddsClient.get_odds() call through the T3.4 credit guard.
+    """Single named seam for run_daily's odds fetches — a plain passthrough.
 
-    Returns [] without touching the network when _ODDS_FETCH_DISABLED is set
-    (main() sets it after a low remaining-credits reading); otherwise
-    delegates to the real client unchanged.
+    It holds no gate of its own. The credit budget lives in
+    OddsClient.get_odds(), where scripts/capture_closing.py and
+    monitor/line_monitor.py are covered by it too; a guard here would only
+    bind the callers that happened to route through this module.
     """
-    if _ODDS_FETCH_DISABLED:
-        return []
     return odds_client.get_odds(sport_key)
 
 
@@ -211,39 +185,6 @@ def build_nba_payload() -> dict:
         "games": enriched,
         "news": get_news_headlines("nba", limit=5),
     }
-
-
-def build_mlb_payload() -> dict:
-    print("  [MLB] Fetching games, pitchers, and weather...")
-    games = filter_games_for_date(mlb_games())
-    odds = filter_games_for_date(_fetch_odds("baseball_mlb"))
-    odds_by_event = {f"{g.home_team} vs {g.away_team}": g for g in odds}
-    enriched = []
-    for g in games:
-        key = f"{g.home_team} vs {g.away_team}"
-        o = odds_by_event.get(key)
-        home_stats = get_pitcher_stats(g.home_pitcher)
-        away_stats = get_pitcher_stats(g.away_pitcher)
-        weather = get_game_weather(g.venue)
-        enriched.append({
-            "event": key,
-            "home_pitcher": g.home_pitcher,
-            "away_pitcher": g.away_pitcher,
-            "home_pitcher_stats": home_stats,
-            "away_pitcher_stats": away_stats,
-            "venue": g.venue,
-            "weather": {
-                "wind_mph": weather.wind_speed_mph,
-                "precip_mm": weather.precipitation_mm,
-                "temp_f": weather.temperature_f,
-                "description": weather.description,
-            } if weather else None,
-            "home_ml": o.best_home_odds if o else None,
-            "away_ml": o.best_away_odds if o else None,
-            "total": o.best_total if o else None,
-            "sportsbook": o.sportsbook if o else "unknown",
-        })
-    return {"games": enriched}
 
 
 def _collect_mlb_weather(games: list) -> int:
@@ -377,6 +318,11 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     sr = report.sport("mlb") if report is not None else None
     if sr is not None:
         sr.games_found = len(games)
+        # A budget-blocked fetch renders as "N games, 0 odds, 0 picks", which
+        # is byte-identical to an API outage or a devig regression. Name the
+        # cause in the digest so the operator is not left guessing.
+        if odds_client.last_block_reason:
+            sr.note(odds_client.last_block_reason)
         # Always narrated, calibrated or not. An unnoticed missing map is not a
         # neutral failure — the raw alpha is over-confident, so it would widen
         # every divergence from the market and produce MORE picks.
@@ -677,19 +623,6 @@ def main():
         bankroll=current_bankroll,
         credits_remaining=credits,
     )
-
-    # T3.4 — credit guard: below the floor, skip every Odds API fetch this
-    # run rather than risk erroring out mid-slate. Builders still execute
-    # (schedules/news/weather keep flowing); they just see zero books, which
-    # drains to zero candidates through the existing abstain/no-market paths.
-    global _ODDS_FETCH_DISABLED
-    if credits is not None and credits < ODDS_CREDIT_GUARD_THRESHOLD:
-        _ODDS_FETCH_DISABLED = True
-        guard_note = f"odds fetch skipped: credits low ({credits})"
-        print(f"  [WARN] {guard_note}")
-        for guarded_sport in ("nba", "mlb", "nfl", "soccer"):
-            if is_sport_enabled(guarded_sport) and is_sport_in_season(guarded_sport, run_date):
-                report.sport(guarded_sport).note(guard_note)
 
     print("[1/3] Fetching sport data...")
     data_by_sport = {}

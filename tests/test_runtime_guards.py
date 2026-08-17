@@ -35,18 +35,3 @@ def test_game_date_filter_uses_eastern_calendar_day():
 def test_legacy_fallback_modules_import_without_api_sports_key():
     for module_name in ("pipeline.soccer", "pipeline.tennis", "pipeline.ufc"):
         assert importlib.import_module(module_name)
-
-
-def test_api_check_lines_uses_monitor_module(monkeypatch):
-    import monitor.line_monitor as line_monitor
-    from api.main import check_lines
-
-    monkeypatch.setattr(
-        line_monitor,
-        "run_line_check",
-        lambda: {"alerts": [], "news": [], "message": None},
-    )
-
-    result = check_lines(None)
-
-    assert result["status"] == "quiet"

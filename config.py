@@ -1,4 +1,8 @@
 import os
+from datetime import date as _date
+from datetime import datetime as _datetime
+from zoneinfo import ZoneInfo as _ZoneInfo
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -69,6 +73,39 @@ ENABLED_SPORTS: set[str] = {"mlb"}
 
 def is_sport_enabled(sport: str) -> bool:
     return sport.lower() in ENABLED_SPORTS
+
+
+# Calendar months in which each sport plays. A sport absent from this map is
+# treated as always in season.
+#
+# This lives in config rather than run_daily because it is not a run_daily
+# concern: analysis/budget.py must know whether a sport can spend a credit
+# today, and importing run_daily from the analysis layer would invert the
+# dependency direction (and circle back, since run_daily imports analysis).
+# run_daily re-exports both names, so its own call sites are unchanged.
+SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
+    "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
+    "mlb":    {4, 5, 6, 7, 8, 9, 10},
+    "nfl":    {9, 10, 11, 12, 1, 2},
+    "ufc":    {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+    "tennis": {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+    "soccer": {3, 4, 5, 6, 7, 8, 9, 10, 11},
+    "f1":     {3, 4, 5, 6, 7, 8, 9, 10, 11},
+}
+
+
+def is_sport_in_season(sport: str, on_date: "_date | None" = None) -> bool:
+    """Return whether a sport should be considered by the local runner.
+
+    Defaults to today's ET calendar date, matching run_daily.today_et(): the
+    whole pipeline dates its slate by ET, so a sport's season must roll over
+    on the same clock the picks do.
+    """
+    check_date = on_date or _datetime.now(_ZoneInfo("America/New_York")).date()
+    active_months = SPORT_ACTIVE_MONTHS.get(sport.lower())
+    if active_months is None:
+        return True
+    return check_date.month in active_months
 
 
 # The Odds API sport keys
@@ -152,3 +189,46 @@ BLEND_WEIGHTS: dict[str, float] = {"mlb": 0.25}
 # Deterministic decision gate (analysis/decision.py): minimum EV at the best
 # executable price. Replaces MIN_EV_THRESHOLD in the live path.
 DECISION_MIN_EV = 0.03
+
+# ── Odds API credit budget (P0a) ──────────────────────────────────────────────
+# The free tier allows 500 credits/month, resetting on the calendar month.
+# Measured burn ran far above what that affords, exhausting the allowance around
+# the 23rd. These constants pace the whole month instead. They replaced an
+# emergency FLOOR in run_daily (stop below 50 credits), which is now deleted:
+# once pacing was in place the balance crossed 50 with most of the month still
+# affordable, so the floor only halted picks early.
+
+# Measured directly from the x-requests-last header by scripts/probe_books.py
+# on 2026-08-16: one get_odds() call with markets='h2h,totals' and regions='us'
+# costs exactly 2 credits, matching the documented markets x regions formula.
+ODDS_CREDITS_PER_CALL = 2
+
+# Share of each day's affordable calls per sport. Keys are lowercase sport
+# names. A sport absent from this map gets ZERO calls — that is the mechanism
+# by which a disabled or unfunded sport cannot spend credits at all.
+ODDS_SPORT_ALLOCATION: dict[str, float] = {
+    "mlb": 0.60,
+    "nfl": 0.40,
+}
+
+# Calls per sport per day held for the CLV closing capture. The close leg is
+# what makes a pick measurable at all — an ungradeable pick teaches nothing,
+# and CLV is the only metric that converges on a single season's sample — so
+# it is reserved off the top rather than left to whoever calls first.
+# picks-morning runs at 07:00 and close-capture at 15:45, so without a
+# reservation the morning job takes the whole allowance every single day.
+ODDS_CLOSE_RESERVE = 1
+
+# Reverse of SPORT_KEYS, for turning an Odds API sport key back into our
+# lowercase sport name. Needed by the credit budget, which allocates per sport
+# while OddsClient.get_odds() is called with the API's key.
+SPORT_KEY_TO_SPORT: dict[str, str] = {v: k for k, v in SPORT_KEYS.items()}
+
+
+def sport_for_key(sport_key: str) -> str:
+    """Our sport name for an Odds API sport key, or '' if unrecognised.
+
+    An empty result means 'no allocation', so an unrecognised key spends
+    nothing — the safe direction for a budget.
+    """
+    return SPORT_KEY_TO_SPORT.get(str(sport_key or "").strip(), "")

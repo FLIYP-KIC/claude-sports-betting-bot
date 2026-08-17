@@ -1,10 +1,10 @@
 """MLB venue weather (2026-08-09).
 
-Weather was previously reachable only through build_mlb_payload(), which was
-dead code — never called in production — and resolved venues against
-weather.STADIUMS, a dict of NFL stadiums. On a typical 15-game slate 10 parks
-were unmapped, so even the dead path would have returned None for two thirds
-of games.
+Weather was previously reachable only through build_mlb_payload() (deleted
+2026-08-16), which was dead code — never called in production — and resolved
+venues against weather.STADIUMS, a dict of NFL stadiums. On a typical 15-game
+slate 10 parks were unmapped, so even the dead path would have returned None
+for two thirds of games. The live path is build_mlb_candidates().
 
 Coordinates now come from statsapi by venue_id, which is authoritative, covers
 every park, and never needs hand-maintenance. Collection is unconditional: the

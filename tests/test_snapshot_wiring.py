@@ -66,10 +66,19 @@ def test_close_capture_and_clv_end_to_end(monkeypatch, tmp_path):
 
     # close leg: market moved toward us (home now stronger)
     class StubClient:
-        def get_odds(self, sport_key):
+        def __init__(self):
+            self.phases = []
+
+        def get_odds(self, sport_key, phase="picks"):
+            self.phases.append(phase)
             return [_odds_game(home_odds=-125, away_odds=105)]
 
-    assert capture_closing_snapshots(odds_client=StubClient()) == 1
+    stub = StubClient()
+    assert capture_closing_snapshots(odds_client=stub) == 1
+    # The close leg must draw on its own reserved allowance. Fetching as
+    # "picks" would compete with the 07:00 run, which already spent it — the
+    # exact regression that silently killed CLV.
+    assert stub.phases == ["close"]
     clv = database.update_bet_clv_from_snapshots(bet_id, event, sel)
     assert clv is not None and clv > 0  # closing prob > pick prob = beat the close
 
@@ -84,7 +93,7 @@ def test_close_capture_skips_missing_market(monkeypatch, tmp_path):
     database.insert_bet(Bet(pick_id=pick_id, amount_wagered=5.0, american_odds=100))
 
     class EmptyClient:
-        def get_odds(self, sport_key):
+        def get_odds(self, sport_key, phase="picks"):
             return []  # game started or pulled
 
     assert capture_closing_snapshots(odds_client=EmptyClient()) == 0
