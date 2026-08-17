@@ -41,10 +41,9 @@ MAX_PICKS_PER_DAY = 12                  # was hard-coded 4 in orchestrator promp
 ODDS_MIN_AMERICAN = -200               # was -150
 ODDS_MAX_AMERICAN = 300                # was +200
 
-# Per-sport odds band overrides — (min_american, max_american)
-SPORT_ODDS_OVERRIDES: dict[str, tuple[int, int]] = {
-    "f1": (-200, 1000),                # podium props + longshot winners
-}
+# Per-sport odds band overrides — (min_american, max_american). Empty today;
+# F1's entry went with the F1 path (2026-08-17).
+SPORT_ODDS_OVERRIDES: dict[str, tuple[int, int]] = {}
 
 
 def odds_band_for(sport: str) -> tuple[int, int]:
@@ -90,7 +89,6 @@ SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
     "ufc":    {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
     "tennis": {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
     "soccer": {3, 4, 5, 6, 7, 8, 9, 10, 11},
-    "f1":     {3, 4, 5, 6, 7, 8, 9, 10, 11},
 }
 
 

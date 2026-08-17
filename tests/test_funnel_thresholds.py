@@ -28,12 +28,21 @@ def test_odds_band_for_mlb_uses_default():
     assert config.odds_band_for("mlb") == (-200, 300)
 
 
-def test_odds_band_for_f1_override():
-    assert config.odds_band_for("f1") == (-200, 1000)
+def test_odds_band_for_override(monkeypatch):
+    """A configured sport gets its own band, not the default.
+
+    Monkeypatched rather than asserted against live config: these tests cover
+    the override MECHANISM, and pinning them to whichever sports happen to be
+    configured makes an unrelated config edit fail them. That is exactly what
+    happened when F1 — their original fixture — was retired.
+    """
+    monkeypatch.setattr(config, "SPORT_ODDS_OVERRIDES", {"widesport": (-200, 1000)})
+    assert config.odds_band_for("widesport") == (-200, 1000)
 
 
-def test_odds_band_for_is_case_insensitive():
-    assert config.odds_band_for("F1") == (-200, 1000)
+def test_odds_band_for_is_case_insensitive(monkeypatch):
+    monkeypatch.setattr(config, "SPORT_ODDS_OVERRIDES", {"widesport": (-200, 1000)})
+    assert config.odds_band_for("WIDESPORT") == (-200, 1000)
 
 
 def test_odds_band_for_unknown_sport_default():
