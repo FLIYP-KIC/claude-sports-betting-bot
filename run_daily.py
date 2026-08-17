@@ -28,7 +28,6 @@ from pipeline.espn import get_schedule, get_news_headlines
 from pipeline.nba import get_todays_games as nba_games
 from pipeline.mlb import get_todays_games as mlb_games, get_pitcher_stats
 from pipeline.weather import get_game_weather
-from agents.sport_agents import run_all_sport_agents
 from agents.orchestrator import orchestrate_daily_picks
 from tracker.excel_export import export_to_excel
 from tracker.clv_export import export_clv_tracker
@@ -620,7 +619,10 @@ def main():
         return
 
     print(f"\n[2/3] Running Claude sub-agents ({len(data_by_sport)} sports)...")
-    candidates = run_all_sport_agents(data_by_sport)
+    # Every sport prices deterministically now (anchor -> alpha -> blend ->
+    # gate). The LLM sport-agent path was deleted 2026-08-17; no LLM has been
+    # in the probability path since rebuild decision D3.
+    candidates: dict[str, list[dict]] = {}
     if is_sport_enabled("mlb"):
         candidates["mlb"] = mlb_candidates
     total = sum(len(v) for v in candidates.values())
