@@ -27,6 +27,12 @@ openpyxl>=3.1.0
 # Scheduler
 apscheduler>=3.10.4
 
+# Web server (web/server.py, launched by scripts/start_web.sh)
+# NOT for the retired Trigger.dev webhook target — that was api/, deleted
+# 2026-08-16. These were briefly dropped with it; web/server.py still needs them.
+fastapi>=0.111.0
+uvicorn[standard]>=0.29.0
+
 # Notifications
 python-telegram-bot==20.7
 

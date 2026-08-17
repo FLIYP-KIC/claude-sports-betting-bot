@@ -212,6 +212,34 @@ working theory that only fanduel/draftkings appear is wrong for this call shape.
 elsewhere (a different call shape at capture time, an extra endpoint, or more calls/day
 than assumed). Still open — not this task's scope to chase further.
 
+### ⚠️ 2026-08-16 — at 60 credits, MLB makes NO PICKS (by design)
+`60 // 16 days // 2 per call` = **1 call/day**, and `ODDS_CLOSE_RESERVE` takes it for the
+CLV close capture. So `picks=0, close=1` for MLB, and the run warns loudly rather than
+failing silently.
+
+This is the reserve working as intended — capturing the close on an existing bet beats
+adding one nobody can grade — but it means **picks are dark until the balance recovers to
+~128 credits** (2 calls/day). Expected to resolve as soon as the second MLB bot moves off
+this API key.
+
+### 2026-08-16 — pre-merge review found two blockers I missed
+Recorded because both were failures of *my* analysis, not the implementation.
+
+1. **`ODDS_CREDIT_GUARD_THRESHOLD = 50` was NOT harmless.** The P0a plan said so
+   explicitly. With pacing at ~1 call/day the balance crosses 50 while ~25 days of
+   affordable spend remain, so the floor would have halted all pick generation around
+   Aug 22 while `capture_closing` — which never had a floor — kept spending. Priority
+   exactly inverted, month ending with credits unspent. **Deleted.**
+2. **Close-capture was starved from day one — a regression.** The per-sport allowance was
+   one pool taken by whoever called first; picks-morning at 07:00 always won, and
+   close-capture at 15:45 got `[]`, printed "0 close snapshots stored", and raised
+   nothing. CLV died silently. Before the guard existed, `capture_closing` bypassed it
+   and got its odds. **Fixed with a per-phase reserve.**
+
+Lesson worth keeping: a guard that changes *when* a resource runs out invalidates every
+threshold calibrated against the old rate. Re-derive the thresholds, do not assume they
+still mean what they meant.
+
 ### 2026-08-16 — P0a credit guard verified live, at zero cost
 Pre-loaded the day's MLB allowance as spent, then ran `run_daily.py --dry-run`:
 
@@ -273,8 +301,15 @@ plan for the per-task walk (785 → 814 → 756).
 - **Team abbreviation churn:** OAK→LV, SD→LAC, STL→LA. Assert it in a test.
 - **Bye weeks break rolling windows.** Rolling features must be game-indexed, not
   date-indexed.
-- **`scripts/calibrate_models.py` regenerates `analysis/calibration.py` from a stale
-  template** that would clobber the live isotonic loader. Slated for deletion in P0a.
+- **Never create `analysis/<sport>_model.py`.** Seven existed, all against the retired LLM
+  pricing path, all with zero importers — deleted 2026-08-16. `CLAUDE.md` used to instruct
+  the next agent to create one; that instruction is fixed. The live pattern is
+  `analysis/<sport>_alpha.py` + `analysis/decision.py`.
+- **`monitor/line_monitor.py` fetches under `phase="picks"`**, so it competes with
+  picks-morning for the same bucket. No launchd job runs it today, so it is manual-only —
+  but scheduling it would silently contend with pick generation.
+- **`scripts/calibrate_models.py` regenerated `analysis/calibration.py` from a stale
+  template** that would have clobbered the live isotonic loader. Deleted 2026-08-16.
 - **`run_daily.build_mlb_payload()` is orphaned** — `main()` routes MLB through
   `build_mlb_candidates()`. Only a test comment still mentions it.
 - **Retracted 2026-08-15:** an earlier note claimed `pipeline/odds.py` imports

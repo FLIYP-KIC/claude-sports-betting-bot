@@ -64,7 +64,7 @@ Each module is a self-contained fetcher returning dataclasses — never raw dict
 - `odds.py` — The Odds API (500 free credits/month). `OddsClient.get_odds(sport_key)` → `list[OddsGame]`
 - `optic_odds.py` — **Primary source for UFC, Tennis, Soccer, and player props.** `OpticOddsClient.build_sport_payload(sport_key)` → enriched dict. Requires `OPTIC_ODDS_API_KEY`.
 - `espn.py` — ESPN hidden API (no key). Injuries, schedules, news RSS.
-- `nba.py`, `mlb.py`, `nfl.py` — Sport-specific stat fetchers using `nba_api`, `MLB-StatsAPI`, `nflreadpy`. NBA detects back-to-back games automatically.
+- `nba.py`, `mlb.py` — Sport-specific stat fetchers using `nba_api` and `MLB-StatsAPI`. NBA detects back-to-back games automatically. The NFL fetcher was deleted 2026-08-16 (it called a nflreadpy function that does not exist); the real one arrives with the NFL build.
 - `weather.py` — Open-Meteo (no key). Keyed by stadium name → (lat, lon) in `STADIUMS` dict.
 
 ### 2. Analysis Models (`analysis/`)
@@ -74,8 +74,8 @@ Pure functions — no I/O, no API calls.
 - `edge.py` — Core math: `calculate_ev()`, `vig_adjusted_prob()`, `has_edge()`
 - `bankroll.py` — `BankrollState` + `kelly_fraction()` + `size_bet()` (25% fractional Kelly, capped 1–3%) + `is_drawdown_halted()` (20% stop-loss)
 - `calibration.py` — Two independent mechanisms. (1) Legacy per-context multipliers, empty by default. (2) The live calibration stage: `calibrate_alpha(sport, alpha)` maps a model probability through a fitted monotone curve loaded from `analysis/calibration_maps/<sport>.json`. Fails open to the identity — no map means pricing is unchanged — and `None` (abstention) always passes through untouched. Fit the map with `scripts/fit_calibration.py`; see `docs/superpowers/plans/2026-08-14-calibration-live-pricing.md`.
-- `nba_model.py`, `mlb_model.py`, etc. — Sport-specific edge detection with domain logic
-- `f1_model.py` — F1 race winner + podium finish edge model. Grid position → historical win/podium rates, championship form multipliers. Activates only on race weekends.
+- `mlb_alpha.py` — the MLB alpha: log5 team strength, HFA, starter/bullpen FIP. Abstains (returns `None`) rather than guessing.
+- `budget.py` / `budget_state.py` — Odds API credit budget: month pacing, per-sport apportionment, per-phase reserve. See §Credit budget.
 
 ### 3. Agent Layer (`agents/`)
 
@@ -173,13 +173,81 @@ All constants in `config.py` (loaded from `.env`):
 | `LANGFUSE_SECRET_KEY` | Langfuse project API key | Python tracing |
 | `LANGFUSE_BASE_URL` | Langfuse region URL | `https://us.cloud.langfuse.com` for US region |
 
+## Credit budget (Odds API)
+
+The free tier is **500 credits per calendar month**. One `get_odds()` call costs
+**2 credits**; `GET /sports/` (the remaining-credits read) costs **0**. Both
+measured, not inferred — see `scripts/probe_books.py`.
+
+Enforcement lives **inside `OddsClient.get_odds()`**, not in a caller-side
+helper. It used to sit in `run_daily._fetch_odds()`, which meant
+`scripts/capture_closing.py` and `monitor/line_monitor.py` called the client
+directly and spent credits under no guard at all. A guard a caller can skip is
+not a guard.
+
+How the daily allowance is derived:
+
+1. `remaining_credits // days_left_in_month // ODDS_CREDITS_PER_CALL` → calls
+   affordable today. The quota resets on the **calendar month**.
+2. `apportion_calls()` splits that across sports by **largest-remainder
+   (Hamilton)** apportionment, so the per-sport allowances sum to exactly the
+   affordable total. Independent rounding does not — flooring each sport at one
+   call let five sports take five calls when one was affordable.
+3. Only sports that are **enabled AND in season** participate. An ineligible
+   sport's share is redistributed, never sequestered.
+4. Each sport's allowance splits by **phase**: `close` gets
+   `ODDS_CLOSE_RESERVE` calls off the top, `picks` gets the rest. Without the
+   reserve, picks-morning (07:00) took the whole allowance and close-capture
+   (15:45) silently got nothing — killing CLV, the primary KPI.
+
+Counts persist per `(sport, phase)` in `data/odds_budget.json` (gitignored)
+because picks-morning, digest-noon, and close-capture are three separate
+processes sharing one day's allowance. Writes go through `os.replace` so a
+crash cannot leave a torn file that reads as a fresh allowance.
+
+**Fails open** on an unreadable credit header: `None` means the header was
+unavailable, not that the account is broke.
+
+When a sport's total allowance is 1, the close reserve takes it and picks gets
+0 — deliberately. Capturing the close on an existing bet is worth more than
+adding a bet nobody can grade. The run warns loudly when this happens; the
+remedy is more credits.
+
 ## Adding a New Sport
 
-1. Add fetcher in `pipeline/<sport>.py` returning a dict with `"games"` key
-2. Add model in `analysis/<sport>_model.py` using `edge.vig_adjusted_prob()` and `edge.calculate_ev()`
-3. Add sport context to `agents/prompts.py:SPORT_CONTEXTS`
-4. Add `build_<sport>_payload()` in `run_daily.py` and wire into `main()`
-5. Add Optic Odds identifiers to `pipeline/optic_odds.py:SPORT_LEAGUES`
+**Follow the MLB path — Anchor + Alpha + Gate. Do NOT create
+`analysis/<sport>_model.py`.** Seven of those existed, all written against the
+retired LLM pricing path, all with zero importers; they were deleted 2026-08-16.
+The live architecture is deterministic and none of it goes through an LLM.
+
+1. Fetcher in `pipeline/<sport>.py` returning dataclasses, never raw dicts.
+   Wrap every API call so a failure returns empty rather than raising.
+2. **Alpha model** in `analysis/<sport>_alpha.py` — an independent probability
+   estimate. It MUST honor the abstention contract: return `None`, never a
+   guess, when inputs are missing. `analysis/blend.py` reads `None` as w=0
+   (pure market anchor → no divergence → no pick), which is what stops
+   "no data" from becoming a bet. Copy `analysis/mlb_alpha.py`'s shape.
+3. `config.SPORT_KEYS` — The Odds API sport key.
+4. `config.SPORT_ACTIVE_MONTHS` — season months, so off-season costs nothing.
+5. `config.ENABLED_SPORTS` — the single on/off switch. A sport not in this set
+   is never fetched, scored, or reported.
+6. `config.BLEND_WEIGHTS` — the alpha's weight in the logit blend. Absent or
+   0.0 means pure market anchor, which can never diverge from the books and so
+   produces no picks. That is the correct default until the alpha is fitted.
+7. **`config.ODDS_SPORT_ALLOCATION`** — share of the daily API credit budget.
+   A sport absent from this map gets zero calls. Rebalance the existing shares;
+   they are relative weights, so they need not sum to 1.0.
+8. `build_<sport>_candidates()` in `run_daily.py`, modeled on
+   `build_mlb_candidates()`: fetch odds → devig to a consensus anchor →
+   compute alpha → `calibration.calibrate_alpha()` → `blend.logit_blend()` →
+   `decision.evaluate_game()`. Wire it into `main()`.
+9. Fit a calibration map with `scripts/fit_calibration.py` once enough graded
+   games exist. Until then pricing runs uncalibrated, which the run digest
+   reports explicitly.
+10. Grading: `scripts/auto_grade.py` must support the sport, and the pipeline
+    must emit odds snapshots, or picks can never be graded or CLV-measured.
+    A sport without both legs produces permanently-pending bets — that is why
+    F1 was dropped.
 
 ## Test Patterns
 
@@ -189,7 +257,7 @@ Tests use `monkeypatch` to redirect `tracker.database.DB_PATH` to `tmp_path` —
 
 ```
 pipeline/       data fetchers (odds, ESPN, NBA, MLB, NFL, F1, weather)
-analysis/       pure math (EV, Kelly, 7 sport models incl. F1)
+analysis/       pure math (EV, Kelly, blend, calibration, credit budget, MLB alpha)
 agents/         Claude AI (orchestrator, sport agents, chat agent)
 tracker/        SQLite DB, Excel/Sheets export
 monitor/        line movement + injury checking
