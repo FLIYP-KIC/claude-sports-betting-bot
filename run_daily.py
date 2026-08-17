@@ -43,16 +43,6 @@ optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
 
 ET = ZoneInfo("America/New_York")
 
-# T3.4 — Odds API credit guard. When get_remaining_credits() reports fewer
-# than this many credits remaining, main() flips _ODDS_FETCH_DISABLED so
-# every odds_client.get_odds() call (routed through _fetch_odds() below)
-# returns [] instead of spending more credits. Payload builders still run —
-# schedules, news, and weather keep flowing — they just see zero books,
-# which drains cleanly through the existing "no coherent market" /
-# "alpha abstains" paths to zero candidates for that sport, never a crash.
-ODDS_CREDIT_GUARD_THRESHOLD = 50
-_ODDS_FETCH_DISABLED = False
-
 SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
     "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
     "mlb":    {4, 5, 6, 7, 8, 9, 10},
@@ -175,14 +165,13 @@ def maybe_add_sport_data(
 
 
 def _fetch_odds(sport_key: str) -> list:
-    """Route every OddsClient.get_odds() call through the T3.4 credit guard.
+    """Single named seam for run_daily's odds fetches — a plain passthrough.
 
-    Returns [] without touching the network when _ODDS_FETCH_DISABLED is set
-    (main() sets it after a low remaining-credits reading); otherwise
-    delegates to the real client unchanged.
+    It holds no gate of its own. The credit budget lives in
+    OddsClient.get_odds(), where scripts/capture_closing.py and
+    monitor/line_monitor.py are covered by it too; a guard here would only
+    bind the callers that happened to route through this module.
     """
-    if _ODDS_FETCH_DISABLED:
-        return []
     return odds_client.get_odds(sport_key)
 
 
@@ -644,19 +633,6 @@ def main():
         bankroll=current_bankroll,
         credits_remaining=credits,
     )
-
-    # T3.4 — credit guard: below the floor, skip every Odds API fetch this
-    # run rather than risk erroring out mid-slate. Builders still execute
-    # (schedules/news/weather keep flowing); they just see zero books, which
-    # drains to zero candidates through the existing abstain/no-market paths.
-    global _ODDS_FETCH_DISABLED
-    if credits is not None and credits < ODDS_CREDIT_GUARD_THRESHOLD:
-        _ODDS_FETCH_DISABLED = True
-        guard_note = f"odds fetch skipped: credits low ({credits})"
-        print(f"  [WARN] {guard_note}")
-        for guarded_sport in ("nba", "mlb", "nfl", "soccer"):
-            if is_sport_enabled(guarded_sport) and is_sport_in_season(guarded_sport, run_date):
-                report.sport(guarded_sport).note(guard_note)
 
     print("[1/3] Fetching sport data...")
     data_by_sport = {}
