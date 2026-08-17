@@ -273,3 +273,94 @@ def test_todays_real_configuration_gives_mlb_the_whole_budget(real_eligibility):
     total = daily_call_allowance(60, today, 2)
     assert sport_call_allowance("mlb", 60, today, 2) == total
     assert sport_call_allowance("nfl", 60, today, 2) == 0
+
+
+# ── Phase reservation: the CLV close leg is held off the top ──────────────────
+#
+# The per-sport allowance used to be one undifferentiated pool taken by whoever
+# called first. picks-morning runs at 07:00 and took it; close-capture at 15:45
+# got [], found no games, and reported "0 close snapshots stored" with no
+# exception and no alert — so CLV, the primary KPI, died silently.
+
+from analysis.budget import phase_allowance
+
+_TODAY = date(2026, 8, 15)  # 17 days left in the month
+
+
+@pytest.fixture
+def only_mlb_allocated(monkeypatch):
+    """mlb takes the whole day's budget, so the numbers below isolate the
+    phase split from the per-sport apportionment."""
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+
+
+def _phases(remaining: int) -> tuple[int, int]:
+    """(picks, close) allowances for mlb at ``remaining`` credits."""
+    return (
+        phase_allowance("mlb", remaining, _TODAY, 1, "picks"),
+        phase_allowance("mlb", remaining, _TODAY, 1, "close"),
+    )
+
+
+@pytest.mark.parametrize(
+    "remaining, expected_picks, expected_close",
+    [
+        (0, 0, 0),     # nothing affordable: no reserve to hold
+        (17, 0, 1),    # 1 call/day: close takes it, picks starves — deliberate
+        (34, 1, 1),    # 2 calls/day
+        (170, 9, 1),   # 10 calls/day
+        (510, 29, 1),  # 30 calls/day — the reserve stays flat, not proportional
+    ],
+)
+def test_close_gets_its_reserve_and_picks_gets_the_remainder(
+    only_mlb_allocated, remaining, expected_picks, expected_close
+):
+    assert _phases(remaining) == (expected_picks, expected_close)
+
+
+def test_at_a_single_affordable_call_close_wins_and_picks_gets_zero(only_mlb_allocated):
+    """The deliberate starve, called out on its own because it is the whole
+    design decision: capturing the close on a bet already placed is worth more
+    than adding one nobody can ever grade."""
+    assert sport_call_allowance("mlb", 17, _TODAY, 1) == 1
+    picks, close = _phases(17)
+    assert close == 1
+    assert picks == 0
+
+
+@pytest.mark.parametrize("remaining", [0, 17, 34, 170, 510])
+def test_the_phases_together_spend_exactly_the_sport_total(only_mlb_allocated, remaining):
+    """Reserving must move calls between phases, never create or destroy them."""
+    total = sport_call_allowance("mlb", remaining, _TODAY, 1)
+    picks, close = _phases(remaining)
+    assert picks + close == total
+
+
+@pytest.mark.parametrize("phase", ["", "closing", "pick", "unknown", None])
+def test_an_unrecognised_phase_gets_nothing(only_mlb_allocated, phase):
+    """Zero is the safe direction: a typo must not mint a fresh allowance."""
+    assert phase_allowance("mlb", 170, _TODAY, 1, phase) == 0
+
+
+@pytest.mark.parametrize("phase", ["PICKS", " picks ", "Picks"])
+def test_phase_matching_is_case_and_whitespace_insensitive(only_mlb_allocated, phase):
+    """Must agree with budget_state's key normalisation exactly.
+
+    If one side normalised and the other did not, a phase spelled with odd
+    casing would be granted an allowance under one key and counted under
+    another — an unbounded allowance that no test would notice.
+    """
+    assert phase_allowance("mlb", 170, _TODAY, 1, phase) == 9
+
+
+def test_the_reserve_never_exceeds_the_total_allowance(only_mlb_allocated, monkeypatch):
+    """A reserve larger than the budget cannot push the picks phase negative."""
+    monkeypatch.setattr("analysis.budget.ODDS_CLOSE_RESERVE", 5)
+    picks, close = _phases(17)  # only 1 call affordable
+    assert close == 1
+    assert picks == 0
+
+
+def test_an_unallocated_sport_gets_nothing_in_either_phase(only_mlb_allocated):
+    assert phase_allowance("nba", 170, _TODAY, 1, "picks") == 0
+    assert phase_allowance("nba", 170, _TODAY, 1, "close") == 0

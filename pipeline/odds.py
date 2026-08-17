@@ -247,8 +247,14 @@ class OddsClient:
         self.api_key = api_key
         self.session = requests.Session()
 
-    def get_odds(self, sport_key: str) -> list[OddsGame]:
+    def get_odds(self, sport_key: str, phase: str = "picks") -> list[OddsGame]:
         """Fetch coherent per-book odds for one sport, under the credit budget.
+
+        ``phase`` is what the fetch is FOR: "picks" (pricing today's slate) or
+        "close" (the CLV closing capture). Each draws on its own reservation —
+        see analysis.budget.phase_allowance — so the 07:00 picks run cannot
+        consume the call the 15:45 close capture needs. It defaults to "picks",
+        leaving every pre-existing caller unchanged.
 
         The budget check lives HERE rather than in a caller-side helper because
         run_daily._fetch_odds() was previously the only guarded path, while
@@ -257,7 +263,8 @@ class OddsClient:
         caller can skip is not a guard.
 
         Returns [] without touching the network when the sport has no
-        allocation or has already spent its allowance for today.
+        allocation, the phase is unrecognised, or the phase has already spent
+        its allowance for today.
         """
         if not self.api_key:
             return []
@@ -265,21 +272,32 @@ class OddsClient:
         sport = sport_for_key(sport_key)
         today = _date.today()
         remaining = self.get_remaining_credits()
-        allowed = self._budget_allowance(sport, remaining, today)
-        spent = budget_state.calls_today(sport, today) if sport else 0
+        allowed, total = self._budget_allowance(sport, remaining, today, phase)
+        spent = budget_state.calls_today(sport, today, phase) if sport else 0
+        blocked = allowed is not None and spent >= allowed
 
-        # Caller attribution: 421 credits were consumed in 16 days at a
-        # measured 2 credits/call (~13 calls/day), but only three scheduled
-        # calls per day are known to exist. This line names the caller so the
-        # next day of production logs settles it instead of us guessing.
+        # A starved picks phase is a budget too tight to serve both legs. Say
+        # so loudly: the reviewed version failed silently here, which is how
+        # the close capture went a month without anyone noticing.
+        if blocked and phase == "picks" and allowed == 0 and total:
+            print(
+                f"  [odds] WARNING: {sport or sport_key} can afford only {total} "
+                f"call/day, all of it reserved for the CLV close capture — no "
+                f"picks fetch today. Remedy: add Odds API credits."
+            )
+
+        # Logged AFTER the decision so it reports what happened rather than
+        # what was about to. Caller attribution stays: 421 credits went in 16
+        # days at a measured 2 credits/call against only three known scheduled
+        # calls a day, and this line is what settles where the rest came from.
         print(
-            f"  [odds] {sport_key} <- {_caller()} | "
-            f"call {spent + 1}/{allowed if allowed is not None else 'unbudgeted'} today | "
-            f"{remaining if remaining is not None else '?'} credits left"
+            f"  [odds] {sport_key} phase={phase} <- {_caller()} | "
+            f"spent {spent}/{allowed if allowed is not None else 'unbudgeted'} today | "
+            f"{remaining if remaining is not None else '?'} credits left | "
+            f"{'BLOCKED' if blocked else 'fetching'}"
         )
 
-        if allowed is not None and spent >= allowed:
-            print(f"  [odds] BUDGET REACHED for {sport or sport_key} — skipping fetch")
+        if blocked:
             return []
 
         try:
@@ -298,7 +316,7 @@ class OddsClient:
             # regardless of response code, so counting only successes would
             # let a run of errors drain the month invisibly.
             if sport:
-                budget_state.record_call(sport, today)
+                budget_state.record_call(sport, today, phase)
             if resp.status_code != 200:
                 return []
             games = [self._parse_game(g) for g in resp.json()]
@@ -307,23 +325,32 @@ class OddsClient:
             return []
 
     def _budget_allowance(
-        self, sport: str, remaining: int | None, today: "_date"
-    ) -> int | None:
-        """Calls ``sport`` may make today, or None when the budget cannot apply.
+        self, sport: str, remaining: int | None, today: "_date", phase: str
+    ) -> tuple[int | None, int | None]:
+        """(calls allowed in ``phase``, calls allowed across all phases).
 
-        Returns 0 for an unrecognised/unallocated sport — the safe direction.
-        Returns None (meaning "unbudgeted, proceed") on an unreadable credit
-        count: None means the header was unavailable, not that we are broke,
-        and refusing to fetch on a transient hiccup is strictly worse than one
-        unbudgeted call.
+        The total is returned alongside so the caller can tell the two ways a
+        phase allowance of 0 arises apart: no budget at all, versus a budget
+        entirely consumed by the close reservation. Only the second is worth
+        warning about.
+
+        Returns (0, 0) for an unrecognised/unallocated sport — the safe
+        direction. Returns (None, None), meaning "unbudgeted, proceed", on an
+        unreadable credit count: None means the header was unavailable, not
+        that we are broke, and refusing to fetch on a transient hiccup is
+        strictly worse than one unbudgeted call.
         """
         if not sport:
-            return 0
+            return 0, 0
         if remaining is None or remaining < 0:
-            return None
-        return budget.sport_call_allowance(
+            return None, None
+        total = budget.sport_call_allowance(
             sport, remaining, today, ODDS_CREDITS_PER_CALL
         )
+        allowed = budget.phase_allowance(
+            sport, remaining, today, ODDS_CREDITS_PER_CALL, phase
+        )
+        return allowed, total
 
     def get_remaining_credits(self) -> Optional[int]:
         try:

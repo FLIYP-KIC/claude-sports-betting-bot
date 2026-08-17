@@ -47,7 +47,12 @@ def capture_closing_snapshots(odds_client: OddsClient | None = None) -> int:
             if not sport_key:
                 continue
             if sport not in odds_cache:
-                games = client.get_odds(sport_key)
+                # phase="close" draws on the reservation held for this leg
+                # (config.ODDS_CLOSE_RESERVE). Fetching as "picks" would
+                # compete with the 07:00 run, which has already spent it —
+                # this script then saw no games and stored nothing, silently
+                # costing the CLV on every pick that day.
+                games = client.get_odds(sport_key, phase="close")
                 odds_cache[sport] = {
                     f"{g.home_team} vs {g.away_team}": g for g in games
                 }

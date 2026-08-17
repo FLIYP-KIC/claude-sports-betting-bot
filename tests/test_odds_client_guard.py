@@ -25,6 +25,16 @@ def _forbid_network(monkeypatch, client):
     monkeypatch.setattr(client.session, "get", boom)
 
 
+class FakeResponse:
+    status_code = 200
+    headers: dict = {}
+    text = ""
+
+    @staticmethod
+    def json():
+        return []
+
+
 def test_get_odds_returns_empty_when_the_sport_has_no_allocation(monkeypatch, client):
     monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
     _forbid_network(monkeypatch, client)
@@ -34,7 +44,7 @@ def test_get_odds_returns_empty_when_the_sport_has_no_allocation(monkeypatch, cl
 def test_get_odds_returns_empty_once_the_daily_allowance_is_spent(monkeypatch, client):
     monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
     monkeypatch.setattr(
-        "pipeline.odds.budget_state.calls_today", lambda sport, today: 999
+        "pipeline.odds.budget_state.calls_today", lambda sport, today, phase: 999
     )
     _forbid_network(monkeypatch, client)
     assert client.get_odds("baseball_mlb") == []
@@ -42,25 +52,16 @@ def test_get_odds_returns_empty_once_the_daily_allowance_is_spent(monkeypatch, c
 
 def test_get_odds_records_the_call_when_it_proceeds(monkeypatch, client):
     monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
-    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t: 0)
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
     recorded = []
     monkeypatch.setattr(
         "pipeline.odds.budget_state.record_call",
-        lambda sport, today: recorded.append(sport),
+        lambda sport, today, phase: recorded.append((sport, phase)),
     )
-
-    class FakeResponse:
-        status_code = 200
-        headers: dict = {}
-
-        @staticmethod
-        def json():
-            return []
-
     monkeypatch.setattr(client.session, "get", lambda *a, **k: FakeResponse())
 
     client.get_odds("baseball_mlb")
-    assert recorded == ["mlb"]
+    assert recorded == [("mlb", "picks")]
 
 
 def test_a_non_200_response_still_records_the_call(monkeypatch, client):
@@ -70,26 +71,21 @@ def test_a_non_200_response_still_records_the_call(monkeypatch, client):
     month while our own accounting insisted nothing had been spent.
     """
     monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
-    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t: 0)
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
     recorded = []
     monkeypatch.setattr(
         "pipeline.odds.budget_state.record_call",
-        lambda sport, today: recorded.append(sport),
+        lambda sport, today, phase: recorded.append((sport, phase)),
     )
 
-    class FakeResponse:
+    class Failing(FakeResponse):
         status_code = 429
-        headers: dict = {}
         text = "quota exceeded"
 
-        @staticmethod
-        def json():
-            return []
-
-    monkeypatch.setattr(client.session, "get", lambda *a, **k: FakeResponse())
+    monkeypatch.setattr(client.session, "get", lambda *a, **k: Failing())
 
     assert client.get_odds("baseball_mlb") == []
-    assert recorded == ["mlb"]
+    assert recorded == [("mlb", "picks")]
 
 
 def test_unknown_credit_reading_fails_open_and_still_fetches(monkeypatch, client):
@@ -100,19 +96,10 @@ def test_unknown_credit_reading_fails_open_and_still_fetches(monkeypatch, client
     """
     monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
     monkeypatch.setattr(client, "get_remaining_credits", lambda: None)
-    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t: 0)
-    monkeypatch.setattr("pipeline.odds.budget_state.record_call", lambda s, t: None)
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
+    monkeypatch.setattr("pipeline.odds.budget_state.record_call", lambda s, t, p: None)
 
     called = []
-
-    class FakeResponse:
-        status_code = 200
-        headers: dict = {}
-
-        @staticmethod
-        def json():
-            return []
-
     monkeypatch.setattr(
         client.session, "get", lambda *a, **k: (called.append(1), FakeResponse())[1]
     )
@@ -133,3 +120,104 @@ def test_caller_attribution_names_a_real_file_and_line():
     result = _caller()
     assert ":" in result
     assert result != "unknown"
+
+
+# ── Phase plumbing: the close leg has its own reservation ────────────────────
+#
+# The regression this pins: picks-morning at 07:00 took the whole per-sport
+# allowance, so close-capture at 15:45 got [], stored nothing, and printed
+# "0 close snapshots stored" with no exception and no alert. CLV — the only
+# metric that converges on a single season's sample — died in silence.
+
+
+class _FixedToday:
+    """Pins get_odds()'s notion of today, so the allowance arithmetic in these
+    tests does not drift with the calendar (17 days left in August)."""
+
+    @staticmethod
+    def today():
+        return date(2026, 8, 15)
+
+
+@pytest.fixture
+def one_call_client(monkeypatch):
+    """A client whose mlb allowance is exactly 1 call for the day."""
+    c = OddsClient(api_key="test-key")
+    # 17 days left in August; 34 credits at 2/call = 1 call a day.
+    monkeypatch.setattr(c, "get_remaining_credits", lambda: 34)
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    monkeypatch.setattr("pipeline.odds._date", _FixedToday)
+    return c
+
+
+def test_the_close_phase_keeps_its_call_when_picks_has_none(
+    monkeypatch, one_call_client
+):
+    """At a total allowance of 1, close fetches and picks does not."""
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
+    monkeypatch.setattr("pipeline.odds.budget_state.record_call", lambda s, t, p: None)
+
+    hits = []
+    monkeypatch.setattr(
+        one_call_client.session,
+        "get",
+        lambda *a, **k: (hits.append(1), FakeResponse())[1],
+    )
+
+    assert one_call_client.get_odds("baseball_mlb", phase="picks") == []
+    assert hits == [], "picks must not spend the call reserved for the close"
+
+    one_call_client.get_odds("baseball_mlb", phase="close")
+    assert hits == [1], "the close leg must still get its reserved call"
+
+
+def test_the_starved_picks_phase_says_so_loudly(monkeypatch, one_call_client, capsys):
+    """Silence is what made the original bug invisible for a full month."""
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
+    _forbid_network(monkeypatch, one_call_client)
+
+    one_call_client.get_odds("baseball_mlb", phase="picks")
+
+    out = capsys.readouterr().out
+    assert "WARNING" in out
+    assert "close" in out.lower()
+    assert "credits" in out.lower(), "the warning must name the remedy"
+
+
+def test_the_phase_defaults_to_picks(monkeypatch, client):
+    """Every pre-existing caller keeps working unchanged."""
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
+    recorded = []
+    monkeypatch.setattr(
+        "pipeline.odds.budget_state.record_call",
+        lambda sport, today, phase: recorded.append(phase),
+    )
+    monkeypatch.setattr(client.session, "get", lambda *a, **k: FakeResponse())
+
+    client.get_odds("baseball_mlb")
+    assert recorded == ["picks"]
+
+
+def test_an_unrecognised_phase_fetches_nothing(monkeypatch, client):
+    """Zero is the safe direction — a typo must not mint a fresh allowance."""
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 1.0})
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
+    _forbid_network(monkeypatch, client)
+
+    assert client.get_odds("baseball_mlb", phase="closing") == []
+
+
+def test_the_odds_log_line_reports_what_actually_happened(
+    monkeypatch, one_call_client, capsys
+):
+    """The line used to print "call {spent+1}/{allowed}" BEFORE the budget
+    check, so a blocked call logged as though it were about to happen."""
+    monkeypatch.setattr("pipeline.odds.budget_state.calls_today", lambda s, t, p: 0)
+    _forbid_network(monkeypatch, one_call_client)
+
+    one_call_client.get_odds("baseball_mlb", phase="picks")
+
+    out = capsys.readouterr().out
+    assert "spent 0/0" in out, "must report the real counts, not a hypothetical call"
+    assert "call 1/0" not in out

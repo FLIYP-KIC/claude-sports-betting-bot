@@ -193,8 +193,10 @@ DECISION_MIN_EV = 0.03
 # ── Odds API credit budget (P0a) ──────────────────────────────────────────────
 # The free tier allows 500 credits/month, resetting on the calendar month.
 # Measured burn ran far above what that affords, exhausting the allowance around
-# the 23rd. ODDS_CREDIT_GUARD_THRESHOLD in run_daily is a FLOOR (stop below 50);
-# these constants pace the whole month so that floor is never reached at all.
+# the 23rd. These constants pace the whole month instead. They replaced an
+# emergency FLOOR in run_daily (stop below 50 credits), which is now deleted:
+# once pacing was in place the balance crossed 50 with most of the month still
+# affordable, so the floor only halted picks early.
 
 # Measured directly from the x-requests-last header by scripts/probe_books.py
 # on 2026-08-16: one get_odds() call with markets='h2h,totals' and regions='us'
@@ -208,6 +210,14 @@ ODDS_SPORT_ALLOCATION: dict[str, float] = {
     "mlb": 0.60,
     "nfl": 0.40,
 }
+
+# Calls per sport per day held for the CLV closing capture. The close leg is
+# what makes a pick measurable at all — an ungradeable pick teaches nothing,
+# and CLV is the only metric that converges on a single season's sample — so
+# it is reserved off the top rather than left to whoever calls first.
+# picks-morning runs at 07:00 and close-capture at 15:45, so without a
+# reservation the morning job takes the whole allowance every single day.
+ODDS_CLOSE_RESERVE = 1
 
 # Reverse of SPORT_KEYS, for turning an Odds API sport key back into our
 # lowercase sport name. Needed by the credit budget, which allocates per sport

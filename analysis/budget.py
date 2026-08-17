@@ -21,7 +21,17 @@ from __future__ import annotations
 import calendar
 from datetime import date
 
-from config import ODDS_SPORT_ALLOCATION, is_sport_enabled, is_sport_in_season
+from config import (
+    ODDS_CLOSE_RESERVE,
+    ODDS_SPORT_ALLOCATION,
+    is_sport_enabled,
+    is_sport_in_season,
+)
+
+# The two things a fetch can be for. picks-morning prices tomorrow's slate;
+# close-capture records the closing line that makes those picks gradeable.
+PHASE_PICKS = "picks"
+PHASE_CLOSE = "close"
 
 
 def days_left_in_month(today: date) -> int:
@@ -151,3 +161,42 @@ def sport_call_allowance(
         return 0
     total = daily_call_allowance(remaining_credits, today, cost_per_call)
     return apportion_calls(total, today).get(key, 0)
+
+
+def phase_allowance(
+    sport: str,
+    remaining_credits: int,
+    today: date,
+    cost_per_call: int,
+    phase: str,
+) -> int:
+    """Calls ``sport`` may make today in ``phase`` ("picks" or "close").
+
+    The sport's whole-day allowance is split, not shared: ``close`` gets
+    ODDS_CLOSE_RESERVE calls off the top (capped at the total, so the picks
+    phase can never go negative) and ``picks`` gets whatever is left. The two
+    phases therefore still sum to exactly the day's allowance.
+
+    Reserving rather than first-come-first-served is the entire point. The
+    allowance used to be one undifferentiated pool: picks-morning ran at 07:00
+    and took it, and close-capture at 15:45 got nothing, found no games, and
+    reported "0 close snapshots stored" without an exception or an alert. CLV
+    is the primary KPI and the only one that converges on a single season of
+    data, so losing it silently is the worst outcome available.
+
+    WHEN total == 1 THE PICKS PHASE GETS 0. That is deliberate, not an edge
+    case to smooth over: capturing the close on a bet already placed is worth
+    more than adding a bet nobody can ever grade. It also means the budget is
+    too tight to serve both legs, which the caller should say out loud.
+
+    An unrecognised phase gets 0 — the safe direction, so a typo starves a
+    fetch rather than minting a fresh allowance.
+    """
+    total = sport_call_allowance(sport, remaining_credits, today, cost_per_call)
+    reserve = min(ODDS_CLOSE_RESERVE, total)
+    normalized = str(phase or "").strip().lower()
+    if normalized == PHASE_CLOSE:
+        return reserve
+    if normalized == PHASE_PICKS:
+        return total - reserve
+    return 0
