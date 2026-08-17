@@ -50,7 +50,6 @@ def _wire_common(monkeypatch, credits: int | None):
     monkeypatch.setattr(run_daily, "mlb_games", lambda: [])
     monkeypatch.setattr(run_daily, "get_schedule", lambda *a, **k: [])
     monkeypatch.setattr(run_daily, "get_news_headlines", lambda *a, **k: [])
-    monkeypatch.setattr(run_daily, "optic_client", None)
     monkeypatch.setattr(mlb_alpha_module, "fetch_mlb_team_records", lambda: {})
     monkeypatch.setattr(run_daily.odds_client, "get_remaining_credits", lambda: credits)
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 from datetime import date, datetime, timezone
 
 
@@ -30,8 +29,3 @@ def test_game_date_filter_uses_eastern_calendar_day():
     filtered = filter_games_for_date(games, date(2026, 5, 11))
 
     assert [g["name"] for g in filtered] == ["late on May 11 ET", "May 11 UTC and ET"]
-
-
-def test_legacy_fallback_modules_import_without_api_sports_key():
-    for module_name in ("pipeline.soccer", "pipeline.tennis", "pipeline.ufc"):
-        assert importlib.import_module(module_name)

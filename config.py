@@ -9,7 +9,6 @@ load_dotenv()
 
 ODDS_API_KEY        = os.getenv("ODDS_API_KEY", "")
 ANTHROPIC_API_KEY   = os.getenv("ANTHROPIC_API_KEY", "")
-OPTIC_ODDS_API_KEY  = os.getenv("OPTIC_ODDS_API_KEY", "")
 API_SPORTS_KEY      = os.getenv("API_SPORTS_KEY", "")  # legacy fallback fetchers
 STARTING_BANKROLL   = float(os.getenv("STARTING_BANKROLL", "500.00"))
 SLACK_WEBHOOK_URL   = os.getenv("SLACK_WEBHOOK_URL", "")
@@ -86,9 +85,6 @@ SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
     "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
     "mlb":    {4, 5, 6, 7, 8, 9, 10},
     "nfl":    {9, 10, 11, 12, 1, 2},
-    "ufc":    {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
-    "tennis": {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
-    "soccer": {3, 4, 5, 6, 7, 8, 9, 10, 11},
 }
 
 
@@ -111,9 +107,6 @@ SPORT_KEYS = {
     "nba":    "basketball_nba",
     "mlb":    "baseball_mlb",
     "nfl":    "americanfootball_nfl",
-    "ufc":    "mma_mixed_martial_arts",
-    "soccer": "soccer_usa_mls",
-    "tennis": "tennis_atp_french_open",
 }
 
 ODDS_REGIONS = "us"
