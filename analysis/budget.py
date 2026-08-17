@@ -1,10 +1,12 @@
 """Month-paced Odds API credit budgeting. Pure math, no I/O beyond reading
 config constants.
 
-The pre-existing guard (run_daily.ODDS_CREDIT_GUARD_THRESHOLD) is a FLOOR: it
-stops fetching below 50 remaining credits. That is an emergency brake roughly
-two days from zero and does nothing to make a 500/month allowance last a month
-— measured burn ran several times the rate the cap affords.
+There used to be a FLOOR guard in run_daily that stopped fetching below 50
+remaining credits. That was an emergency brake roughly two days from zero and
+did nothing to make a 500/month allowance last a month — measured burn ran
+several times the rate the cap affords. Worse, once this module was pacing at
+~1 call/day the balance crossed 50 with most of the month still affordable, so
+the floor halted picks outright; it has since been deleted.
 
 This module answers a different question: how many calls may be made TODAY so
 the remaining credits last until the billing month rolls over. The quota is
@@ -19,7 +21,7 @@ from __future__ import annotations
 import calendar
 from datetime import date
 
-from config import ODDS_SPORT_ALLOCATION
+from config import ODDS_SPORT_ALLOCATION, is_sport_enabled, is_sport_in_season
 
 
 def days_left_in_month(today: date) -> int:
@@ -59,8 +61,34 @@ def daily_call_allowance(
     return credits_today // cost_per_call
 
 
-def apportion_calls(total: int) -> dict[str, int]:
-    """Split ``total`` calls across allocated sports by largest remainder.
+def eligible_allocation(today: date) -> dict[str, float]:
+    """Allocated sports that can actually spend a call on ``today``.
+
+    A share is only real if the sport is BOTH enabled (config.ENABLED_SPORTS)
+    and in season (config.SPORT_ACTIVE_MONTHS). Apportioning to a sport that
+    is neither does not save the credits — it sequesters them, because no
+    caller will ever fetch that sport to spend them.
+
+    Measured live on 2026-08-16: NFL held a 40% reservation against a budget
+    of ~1 call/day while disabled AND out of season for August, so MLB — the
+    only sport that could fetch at all — went short by exactly that share.
+    """
+    return {
+        sport: weight
+        for sport, weight in ODDS_SPORT_ALLOCATION.items()
+        if weight
+        and weight > 0
+        and is_sport_enabled(sport)
+        and is_sport_in_season(sport, today)
+    }
+
+
+def apportion_calls(total: int, today: date) -> dict[str, int]:
+    """Split ``total`` calls across eligible sports by largest remainder.
+
+    Only sports eligible on ``today`` participate (see eligible_allocation);
+    an ineligible sport's share is redistributed to those that remain rather
+    than held against a budget nothing can draw on.
 
     Hamilton apportionment: give each sport the whole part of its exact share,
     then hand the leftover calls to the largest fractional parts. The result is
@@ -84,11 +112,7 @@ def apportion_calls(total: int) -> dict[str, int]:
     close-capture compute this independently in separate processes; a
     nondeterministic tie-break would let them disagree about who may fetch.
     """
-    allocated = {
-        sport: weight
-        for sport, weight in ODDS_SPORT_ALLOCATION.items()
-        if weight and weight > 0
-    }
+    allocated = eligible_allocation(today)
     if not allocated or total <= 0:
         return {sport: 0 for sport in allocated}
 
@@ -113,10 +137,12 @@ def sport_call_allowance(
     """Calls ``sport`` may make today under its configured allocation.
 
     A sport absent from ODDS_SPORT_ALLOCATION gets zero — that absence is the
-    mechanism by which a disabled or unfunded sport spends nothing at all,
-    rather than quietly sharing in the pool.
+    mechanism by which an unfunded sport spends nothing at all, rather than
+    quietly sharing in the pool. A sport that is present but disabled or out
+    of season likewise gets zero, and its share goes to the sports that can
+    actually use it (see eligible_allocation).
 
-    Allocated sports split the day's budget by apportion_calls, which
+    Eligible sports split the day's budget by apportion_calls, which
     guarantees the per-sport allowances sum to exactly what the day affords.
     """
     key = str(sport or "").strip().lower()
@@ -124,4 +150,4 @@ def sport_call_allowance(
     if not share or share <= 0:
         return 0
     total = daily_call_allowance(remaining_credits, today, cost_per_call)
-    return apportion_calls(total).get(key, 0)
+    return apportion_calls(total, today).get(key, 0)

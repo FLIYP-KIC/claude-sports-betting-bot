@@ -16,7 +16,12 @@ from config import (
     OPTIC_ODDS_API_KEY,
     MAX_DAILY_EXPOSURE_PCT,
     TELEGRAM_BOT_TOKEN,
+    # Re-exported: both moved to config so analysis/budget.py can consult them
+    # without importing run_daily. Existing run_daily.SPORT_ACTIVE_MONTHS /
+    # run_daily.is_sport_in_season call sites keep working unchanged.
+    SPORT_ACTIVE_MONTHS,
     is_sport_enabled,
+    is_sport_in_season,
 )
 from pipeline.odds import OddsClient
 from pipeline.run_report import RunReport
@@ -43,28 +48,8 @@ optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
 
 ET = ZoneInfo("America/New_York")
 
-SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
-    "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
-    "mlb":    {4, 5, 6, 7, 8, 9, 10},
-    "nfl":    {9, 10, 11, 12, 1, 2},
-    "ufc":    {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
-    "tennis": {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
-    "soccer": {3, 4, 5, 6, 7, 8, 9, 10, 11},
-    "f1":     {3, 4, 5, 6, 7, 8, 9, 10, 11},
-}
-
-
 def today_et() -> date:
     return datetime.now(ET).date()
-
-
-def is_sport_in_season(sport: str, on_date: date | None = None) -> bool:
-    """Return whether a sport should be considered by the local runner."""
-    check_date = on_date or today_et()
-    active_months = SPORT_ACTIVE_MONTHS.get(sport.lower())
-    if active_months is None:
-        return True
-    return check_date.month in active_months
 
 
 def _date_from_value_et(value) -> date | None:

@@ -1,4 +1,8 @@
 import os
+from datetime import date as _date
+from datetime import datetime as _datetime
+from zoneinfo import ZoneInfo as _ZoneInfo
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -69,6 +73,39 @@ ENABLED_SPORTS: set[str] = {"mlb"}
 
 def is_sport_enabled(sport: str) -> bool:
     return sport.lower() in ENABLED_SPORTS
+
+
+# Calendar months in which each sport plays. A sport absent from this map is
+# treated as always in season.
+#
+# This lives in config rather than run_daily because it is not a run_daily
+# concern: analysis/budget.py must know whether a sport can spend a credit
+# today, and importing run_daily from the analysis layer would invert the
+# dependency direction (and circle back, since run_daily imports analysis).
+# run_daily re-exports both names, so its own call sites are unchanged.
+SPORT_ACTIVE_MONTHS: dict[str, set[int]] = {
+    "nba":    {10, 11, 12, 1, 2, 3, 4, 5, 6},
+    "mlb":    {4, 5, 6, 7, 8, 9, 10},
+    "nfl":    {9, 10, 11, 12, 1, 2},
+    "ufc":    {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+    "tennis": {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+    "soccer": {3, 4, 5, 6, 7, 8, 9, 10, 11},
+    "f1":     {3, 4, 5, 6, 7, 8, 9, 10, 11},
+}
+
+
+def is_sport_in_season(sport: str, on_date: "_date | None" = None) -> bool:
+    """Return whether a sport should be considered by the local runner.
+
+    Defaults to today's ET calendar date, matching run_daily.today_et(): the
+    whole pipeline dates its slate by ET, so a sport's season must roll over
+    on the same clock the picks do.
+    """
+    check_date = on_date or _datetime.now(_ZoneInfo("America/New_York")).date()
+    active_months = SPORT_ACTIVE_MONTHS.get(sport.lower())
+    if active_months is None:
+        return True
+    return check_date.month in active_months
 
 
 # The Odds API sport keys

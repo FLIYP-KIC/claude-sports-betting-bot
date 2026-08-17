@@ -5,6 +5,22 @@ import pytest
 from analysis.budget import days_left_in_month, daily_call_allowance
 
 
+@pytest.fixture(autouse=True)
+def all_sports_eligible(monkeypatch):
+    """Neutralize the eligibility filter for the pure-math tests.
+
+    apportion_calls() only apportions to sports that are enabled AND in
+    season. That filter is real behavior with its own tests below, but it
+    would otherwise silently zero out most of the allocations these
+    apportionment tests use (only mlb is enabled, and nfl/nba are out of
+    season in August), turning tests about rounding into tests about
+    configuration. Tests that care about the filter opt back in by
+    monkeypatching these names themselves.
+    """
+    monkeypatch.setattr("analysis.budget.is_sport_enabled", lambda sport: True)
+    monkeypatch.setattr("analysis.budget.is_sport_in_season", lambda sport, on: True)
+
+
 def test_days_left_in_month_counts_today_as_remaining():
     # Aug 15 through Aug 31 inclusive = 17 days.
     assert days_left_in_month(date(2026, 8, 15)) == 17
@@ -146,3 +162,114 @@ def test_apportionment_is_deterministic_across_calls(monkeypatch):
     first = [sport_call_allowance(s, 130, today, 2) for s in ("mlb", "nfl")]
     for _ in range(5):
         assert [sport_call_allowance(s, 130, today, 2) for s in ("mlb", "nfl")] == first
+
+
+# ── Eligibility: only sports that can actually spend get a share ──────────────
+#
+# apportion_calls() used to split the budget across every configured sport
+# regardless of whether it was enabled or in season. Live that meant NFL held a
+# 40% reservation against a critical budget while disabled AND out of season for
+# August — nothing could spend it, and MLB went short by exactly that much.
+
+from analysis.budget import apportion_calls, eligible_allocation
+
+
+@pytest.fixture
+def real_eligibility(monkeypatch):
+    """Undo the autouse neutralizer — these tests are about the filter."""
+    import config
+
+    from analysis import budget
+
+    monkeypatch.setattr(budget, "is_sport_enabled", config.is_sport_enabled)
+    monkeypatch.setattr(budget, "is_sport_in_season", config.is_sport_in_season)
+    return config
+
+
+def test_a_disabled_sport_gets_nothing_and_its_share_redistributes(
+    monkeypatch, real_eligibility
+):
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.6, "nfl": 0.4}
+    )
+    # Both in season in October; only mlb is enabled.
+    monkeypatch.setattr(real_eligibility, "ENABLED_SPORTS", {"mlb"})
+    today = date(2026, 10, 10)
+
+    granted = apportion_calls(10, today)
+
+    assert granted == {"mlb": 10}, "nfl's 40% must not be sequestered"
+
+
+def test_an_out_of_season_sport_gets_nothing_and_its_share_redistributes(
+    monkeypatch, real_eligibility
+):
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.6, "nfl": 0.4}
+    )
+    # Both enabled; August is out of season for nfl and in season for mlb.
+    monkeypatch.setattr(real_eligibility, "ENABLED_SPORTS", {"mlb", "nfl"})
+    today = date(2026, 8, 16)
+
+    granted = apportion_calls(10, today)
+
+    assert granted == {"mlb": 10}
+
+
+def test_everything_is_zero_when_no_sport_is_eligible(monkeypatch, real_eligibility):
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.6, "nfl": 0.4}
+    )
+    monkeypatch.setattr(real_eligibility, "ENABLED_SPORTS", set())
+    today = date(2026, 8, 16)
+
+    assert apportion_calls(10, today) == {}
+    assert sport_call_allowance("mlb", 500, today, 2) == 0
+    assert sport_call_allowance("nfl", 500, today, 2) == 0
+
+
+def test_eligible_allocation_requires_both_enabled_and_in_season(
+    monkeypatch, real_eligibility
+):
+    monkeypatch.setattr(
+        "analysis.budget.ODDS_SPORT_ALLOCATION", {"mlb": 0.6, "nfl": 0.4}
+    )
+    monkeypatch.setattr(real_eligibility, "ENABLED_SPORTS", {"nfl"})
+
+    # nfl enabled but out of season in August -> nothing eligible.
+    assert eligible_allocation(date(2026, 8, 16)) == {}
+    # nfl enabled and in season in October -> eligible.
+    assert eligible_allocation(date(2026, 10, 10)) == {"nfl": 0.4}
+
+
+@pytest.mark.parametrize("credits", [0, 1, 4, 63, 200, 500])
+def test_the_sum_invariant_still_holds_under_filtering(
+    monkeypatch, real_eligibility, credits
+):
+    """Filtering must not create or destroy calls, only move them.
+
+    The eligible sports together must still spend exactly the day's total —
+    the whole point of the fix is that a filtered-out sport's share is
+    redistributed rather than sequestered or lost.
+    """
+    allocation = {"mlb": 0.4, "nfl": 0.3, "nba": 0.2, "ufc": 0.1}
+    monkeypatch.setattr("analysis.budget.ODDS_SPORT_ALLOCATION", allocation)
+    monkeypatch.setattr(real_eligibility, "ENABLED_SPORTS", {"mlb", "ufc"})
+    today = date(2026, 8, 16)  # mlb + ufc in season, nfl + nba are not
+
+    total = daily_call_allowance(credits, today, 2)
+    granted = sum(sport_call_allowance(s, credits, today, 2) for s in allocation)
+    assert granted == total
+
+
+def test_todays_real_configuration_gives_mlb_the_whole_budget(real_eligibility):
+    """Production sanity check against the shipped config, not a stub.
+
+    Only mlb is enabled and it is the only allocated sport in season in
+    August, so the entire day's budget is spendable by it.
+    """
+    today = date(2026, 8, 16)
+    assert eligible_allocation(today) == {"mlb": 0.60}
+    total = daily_call_allowance(60, today, 2)
+    assert sport_call_allowance("mlb", 60, today, 2) == total
+    assert sport_call_allowance("nfl", 60, today, 2) == 0
