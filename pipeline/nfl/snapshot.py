@@ -70,6 +70,18 @@ def write_snapshot(
         # Some tables (teams) are season-less; partition them under the
         # capture year so the layout stays uniform.
         stamped = stamped.with_columns(pl.lit(snapshot_ts.year).alias("season"))
+    else:
+        # A null season would be LOST, not just misfiled: the per-season loop
+        # below selects with `pl.col("season") == value`, and that comparison
+        # is null — never true — for a null row. The row would silently vanish
+        # and the resulting `season=None` directory would make every later
+        # read of this table raise ComputeError on the hive value. In a store
+        # whose one invariant is that no row is ever lost, that must not be
+        # reachable. No registered table has null seasons today; this keeps it
+        # that way if an upstream schema drifts.
+        stamped = stamped.with_columns(
+            pl.col("season").fill_null(snapshot_ts.year)
+        )
 
     root = _table_root(table)
     snapshot_date_str = snapshot_ts.date().isoformat()
