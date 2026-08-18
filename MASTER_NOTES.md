@@ -223,26 +223,42 @@ run is verified green.**
 
 ## Measured facts
 
-### 2026-08-18 — new Odds API key: leakage stopped, quota NOT reset
-The competing MLB bot was moved off this key, so all consumption is now ours alone.
+### 2026-08-18 — new Odds API key IS a fresh account; production was reading the old one
+**Supersedes an earlier entry that claimed the quota had not reset. That was wrong** — it
+measured the main checkout, which still held the old key.
 
-**But the new key is on the same account and shares the same monthly pool.** Measured
-immediately after the swap: `used 479 / remaining 21`. Switching keys stopped the other
-bot's spend; it did not buy a fresh 500.
+Two keys existed simultaneously:
 
-Consequence, from `analysis/budget.py` at real numbers:
+| location | key | used | remaining |
+|---|---|---|---|
+| main checkout `.env` — **what launchd runs** | `...2183e2` | 479 | 21 |
+| worktree `.env` — where the new key was added | `...5e49ab` | 0 | **500** |
 
-| | credits | days left | affordable/day | mlb picks / close |
+The new key is a genuinely fresh account and email, so the leakage is gone AND the quota
+is full. But it had only been written to the worktree, and **production runs from the main
+checkout**, so the 07:00 job would have kept using the exhausted key. Copied across
+2026-08-18; main `.env` backed up first.
+
+Allowance now, from `analysis/budget.py`:
+
+| | credits | days left | calls/day | mlb picks / close |
 |---|---|---|---|---|
-| Aug 18 | 21 | 14 | **0** | 0 / 0 |
-| Sept 1 (reset) | 500 | 30 | **8** | **7 / 1** |
+| Aug 18 | 500 | 14 | **17** | 16 / 1 |
+| Sept 1 | 500 | 30 | 8 | 7 / 1 |
+| Sept 9 (Week 1, ~400 left) | 400 | 22 | 9 | 8 / 1 |
 
-So **MLB produces no picks until 2026-09-01**, when the calendar-month quota resets and
-the guard opens up to 8 calls/day on its own. No intervention needed — and the digest
-names the cause rather than showing a bare "0 picks".
+MLB picks resume on the **next scheduled run** — no waiting for September.
 
-From September the burn should finally match the model: ~3 calls/day of a 8/day
-allowance, comfortably inside 500/month, with the whole allowance ours.
+**Gotcha to keep:** `.env` lives in the main checkout AND in each worktree, and they drift.
+`config.py` calls `load_dotenv()`, which reads whichever `.env` is in the process's working
+directory — so a key updated in a worktree does not reach production. Always update the
+main checkout's `.env`; that is the one launchd uses.
+
+**Watch on 2026-09-01:** the old key's quota was observed resetting on the calendar 1st
+(481 remaining on Aug 1). A brand-new account may instead reset on its signup anniversary
+(~the 17th). `analysis/budget.days_left_in_month()` assumes calendar-month. If remaining
+does not jump to 500 on Sept 1, that assumption is wrong for this account and the pacing
+math needs an anchor date.
 
 
 > Numbers established from real data. Prefer these over any draft document.
