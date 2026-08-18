@@ -27,3 +27,6 @@ data/*.backup-*
 data/cache/
 
 data/odds_budget.json
+
+# NFL snapshot store (pipeline/nfl/snapshot.py) — append-only parquet, never committed
+data/nfl/
