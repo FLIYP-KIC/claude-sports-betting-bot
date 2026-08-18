@@ -20,6 +20,49 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-17 — Supabase stays DORMANT; revisit at P5
+**It does not help the model.** Pricing is deterministic math over odds and stats; where
+results are stored has zero effect on prediction quality.
+
+Measured state when the question was asked:
+- `data/bets.db` (SQLite) is the real source of truth — 41 picks/bets, newest 2026-08-13
+- Supabase is **unreachable**: `tracker/supabase_db.py` raises `KeyError: 'SUPABASE_URL'`
+- Nothing writes it (`--cloud` unscheduled since Trigger.dev), but `web/server.py:45` and
+  `monitor/line_monitor.py:26` still **read** it — so the web dashboard queries a database
+  that is neither written nor reachable. Broken, and silently.
+
+**The one real argument for it, deferred to P5:** `data/bets.db` is a single gitignored
+file on one Mac, and TCC already took this system down for five days once. Losing that disk
+loses the entire CLV record every promotion decision depends on. The Google Sheets sync is
+off-machine and carries picks + results, so the exposure is partial rather than total.
+Revisit when real money is live and "off-machine durability + a phone-readable dashboard"
+is an actual requirement rather than speculative infrastructure.
+
+### 2026-08-17 — NBA deferred, chat_agent retained
+- **NBA:** fetcher only (its alpha went in P0a). October season. Revisit then.
+- **`agents/chat_agent.py`:** zero importers, zero tests — kept deliberately. It is the
+  local half of the interactive Telegram bot, wanted later for texting back bets to place.
+  Do not delete it as dead code; it is parked, not abandoned.
+
+### 2026-08-17 — 28 unscoreable bets deleted from the ledger
+26 F1 (all `void`) and 2 pending soccer. Both sets were **$0 realized P&L**, so the
+bottom line is unchanged: 13 bets, $38.28, still 9W-4L. The 3 *graded* soccer bets were
+KEPT — real settled money, not in scope.
+
+Backup before the edit: `data/bets.db.backup-20260817-232826`. `PRAGMA integrity_check` ok
+afterwards; 0 orphaned picks; 1 stale odds_snapshot removed with them.
+
+**What the F1 rows showed, worth remembering:** the same Hungarian GP was re-picked on six
+consecutive days, model probabilities were all round numbers (68.0%, 72.0%, 58.0% …), and
+EVs ran +29.8% to +33.7%. Real edges are 2-5%. Those numbers were invented by the LLM that
+also "confirmed" them — the circularity the deterministic anchor→alpha→blend→gate rebuild
+exists to prevent. Deleting the rows costs nothing because the lesson lives in
+`config.ENABLED_SPORTS` and here.
+
+Standing caution: **13 graded bets at 34.9% ROI is noise, not evidence.** Per spec §0.1,
+ROI cannot validate anything on this sample. CLV is the metric.
+
+
 ### 2026-08-17 — F1, soccer, tennis, and UFC are RETIRED, not parked
 P0b-1. Their fetchers, the Optic Odds client, the payload builders, the LLM sport-agent
 pick path, and the Kaggle loader are all deleted. 27 files, −1,812 lines. Suite 842 → 825;
