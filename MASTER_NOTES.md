@@ -223,6 +223,28 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-18 — new Odds API key: leakage stopped, quota NOT reset
+The competing MLB bot was moved off this key, so all consumption is now ours alone.
+
+**But the new key is on the same account and shares the same monthly pool.** Measured
+immediately after the swap: `used 479 / remaining 21`. Switching keys stopped the other
+bot's spend; it did not buy a fresh 500.
+
+Consequence, from `analysis/budget.py` at real numbers:
+
+| | credits | days left | affordable/day | mlb picks / close |
+|---|---|---|---|---|
+| Aug 18 | 21 | 14 | **0** | 0 / 0 |
+| Sept 1 (reset) | 500 | 30 | **8** | **7 / 1** |
+
+So **MLB produces no picks until 2026-09-01**, when the calendar-month quota resets and
+the guard opens up to 8 calls/day on its own. No intervention needed — and the digest
+names the cause rather than showing a bare "0 picks".
+
+From September the burn should finally match the model: ~3 calls/day of a 8/day
+allowance, comfortably inside 500/month, with the whole allowance ours.
+
+
 > Numbers established from real data. Prefer these over any draft document.
 
 ### 2026-08-15 — nflverse coverage (nflreadpy 0.1.5, `load_schedules()`)
