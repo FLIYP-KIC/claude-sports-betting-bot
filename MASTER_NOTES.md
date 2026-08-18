@@ -20,6 +20,45 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-18 — P1a: we write NFL history down ourselves, because nobody else does
+
+**The finding that forced this.** nflverse serves the **current state** of its tables,
+not a version history. Measured: in `load_injuries([2024])`, **6,211 of 6,213
+player-weeks carry exactly one row**, holding the *final* designation; only 2 have
+more than one distinct `date_modified`. So the Wednesday-DNP → Friday-Questionable
+sequence — which *is* the signal, since a veteran rest-day DNP is noise while a
+rookie's new DNP is not — **is not in the archive at all.**
+
+A backtest reading those tables for a 2019 game therefore sees Friday's injury
+report on a Tuesday-priced bet. That is not a leak to patch; the point-in-time data
+does not exist upstream. Hence the Tier A / Tier B split in `pipeline/nfl/tiers.py`:
+Tier B is barred from pre-2026 folds and earns weight only from forward CLV
+attribution. `tier_of()` raises on an unregistered table rather than defaulting to
+backtestable, so a forgotten registration fails loudly.
+
+**Consequence:** every day not captured is history that can never be recovered.
+That is why capture shipped before any model code.
+
+**Loaders never pass a season.** `nflreadpy.get_current_season()` flips to the new
+year only on the Thursday after Labor Day — **2026-09-10** — but the Week 1 opener
+is **2026-09-09**. In that window `load_injuries([2026])` raises *"Season must be
+between 2009 and 2025"* while the data is live. The no-arg form dodges the
+validation entirely. So: ask for current, record what arrived.
+
+**No DuckDB.** The spec named it as a query layer; polars already does the whole
+job, and it is not installed. Verified that a hive layout round-trips through
+`scan_parquet(hive_partitioning=True)` with partition columns recovered and as-of
+filtering intact. A second query engine would earn nothing. **Do not add it.**
+
+**`partition_by` is not used, despite what the plan said.** It reuses one generated
+filename per call, so a second same-day capture silently clobbered the first. Writes
+build the hive layout manually and the filename carries a wall-clock suffix. Sundays
+are the case that matters: inactives land ~90 minutes before kickoff and the
+morning snapshot must survive.
+
+**The launchd job is committed but NOT installed.** `scripts/launchd/com.amilli.nfl-capture.plist`,
+08:00 daily. Installing is a production change, left deliberately to a human.
+
 ### 2026-08-17 — Supabase stays DORMANT; revisit at P5
 **It does not help the model.** Pricing is deterministic math over odds and stats; where
 results are stored has zero effect on prediction quality.
@@ -134,6 +173,28 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 > Every entry names the phase that owes it. Nothing here is cancelled.
 
+### Snapshot-store hardening — reviewed, deliberately deferred (owed by P1b)
+
+Code review of P1a surfaced these in `pipeline/nfl/snapshot.py`. One was fixed
+(a null `season` silently dropped the row — `9792280`); the rest were consciously
+deferred to keep P1a to the plan. **They matter most before the launchd job runs
+unattended**, since that is the context where a killed write actually happens:
+
+- **Writes are not atomic.** A crash, OOM, or full disk mid-write leaves a truncated
+  parquet that breaks *all* reads for that table. `data/odds_budget.json` already uses
+  `os.replace` for exactly this — same fix, same reason.
+- **`latest_snapshot_date()` reports success for a failed write.** It reads directory
+  names, and `mkdir` runs *before* `write_parquet`. The one failure it exists to catch
+  — a table that silently stopped updating — is the one it misreports.
+- **`rosters_weekly` is the only Tier B table no test pins.** Flipping it to Tier A
+  leaves the whole suite green *and* silently drops it from the default capture set,
+  because that set is derived from `TIER_MAP`. Both halves are silent.
+- **The empty `LazyFrame` has no schema**, so a caller that filters gets
+  `ColumnNotFoundError` rather than an empty result. P1b's `as_of()` will filter.
+- **`as_of` does not prune files** — it filters on a data column, so all partitions are
+  scanned. A hive prefilter on `snapshot_date` first cuts 40 sources to 3. P1b makes
+  this the hot path.
+
 ### Tier B features — excluded from backtest, NOT from the model
 **Owed by:** P1 (capture), P2 (QB), P4 (pricing), P6 (news/inactives), P7 (usage)
 **Spec:** §6.4.1
@@ -222,6 +283,53 @@ run is verified green.**
 ---
 
 ## Measured facts
+
+### 2026-08-18 — nflverse loader row counts: the P1a plan's storage table was wrong
+
+Measured with the **no-arg** call form (what the capture job actually uses),
+nflreadpy 0.1.5:
+
+| Table | Plan said | Actual | Cols |
+|---|---|---|---|
+| `schedules` | 7,548 | 7,548 | 46 |
+| `pbp` | 49,492 | 48,771 | 372 |
+| `player_stats` | 18,983 | 19,422 | 150 |
+| `snap_counts` | 26,615 | 26,612 | 16 |
+| `rosters_weekly` | 46,579 | 46,849 | 36 |
+| `depth_charts` | 37,312 | **446,130** | 12 (not 15) |
+| `injuries` | (absent) | 6,068 | 16 |
+| `teams` | (absent) | 36 | 16 |
+
+Everything except `depth_charts` is within a few percent. **`depth_charts` is off by
+~12×** and the plan's figure is wrong for *any* season — a completed cycle,
+`load_depth_charts(seasons=[2025])`, is **554,215 rows**. nflverse publishes depth
+charts at near-daily granularity (~150–220 timestamped pulls per cycle), not the
+coarser cadence 37,312 implies.
+
+**Storage conclusion still holds, though.** Twelve narrow repetitive columns compress
+hard: one capture of all four Tier B tables is **1.4 MB**, against the plan's ~1.3
+MB/day estimate. ~168 MB/season vs the predicted ~150 MB.
+
+### 2026-08-18 — nflverse has TWO season-rollover rules, and mixed schemas per call form
+
+Three things that will bite anyone touching `pipeline/nfl/`:
+
+1. **Two rollovers.** `get_current_season()` → **2025**; `get_current_season(roster=True)`
+   → **2026**. The roster variant flips on **March 15**, not the Thursday after Labor
+   Day. `load_depth_charts()` resolves through the roster variant, so today it returns
+   the partial, still-accumulating 2026 cycle while `injuries`/`snap_counts`/
+   `rosters_weekly` return 2025. The P1a plan's whole Week-1-trap argument is built on
+   the Labor Day rule and silently does not apply to depth_charts.
+2. **depth_charts dropped its `season` column** from 2025 onward (2009–2024 have it as
+   Int32). That is why the live store files it under the *capture* year via
+   `write_snapshot()`'s missing-column fallback — the fallback working as designed, but
+   it means depth_charts partitions are capture-year, not data-season.
+3. **The multi-season and no-arg call forms return incompatible schemas for the same
+   table.** Measured: `injuries.week` Int32 vs Float64; `rosters_weekly.jersey_number`
+   **Int32 vs String**; depth_charts columns present in one form, absent in the other.
+   Polars scan cast options bridge int↔float, but **nothing bridges int↔string**. This
+   is why the baseline backfill lives in its own root rather than in `data/nfl/raw/` —
+   mixing them made three of four tables unreadable.
 
 ### 2026-08-18 — new Odds API key IS a fresh account; production was reading the old one
 **Supersedes an earlier entry that claimed the quota had not reset. That was wrong** — it
@@ -397,6 +505,16 @@ plan for the per-task walk (785 → 814 → 756).
 
 ## Gotchas
 
+- **`data/nfl/` is gitignored, so the NFL store does NOT travel with the branch.** The
+  P1a live snapshots and the 23 MB baseline backfill were written inside the
+  **worktree**, not the main checkout. Production runs from the main checkout by
+  absolute path, so after merging, the baseline has to be re-run there once:
+  `python scripts/nfl_backfill.py`. The daily job rebuilds the live store on its own;
+  the baseline will not reappear by itself.
+- **Row counts in the P1a plan's storage table were measured per-season, not per-call.**
+  `depth_charts` is ~12× the plan's figure. The plan's storage *conclusion* survives
+  anyway (see Measured facts 2026-08-18) — but do not trust those row counts.
+
 - **Grep predictions in plans are not evidence.** P0b-1's Task 1 predicted F1 appeared in
   three files; a trial run found **9 test failures** across three more. Task 2 then repeated
   the mistake — its pattern (`OPTIC_ODDS`) missed the lowercase attribute `optic_client` in a
@@ -448,6 +566,7 @@ plan for the per-task walk (785 → 814 → 756).
 | 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | resolved 2026-08-16 — Pinnacle PRESENT |
 | 2 | Is `load_schedules().spread_line` the closing or opening line? Affects how the backtest reads its own baseline. | Sample cross-check in **P1** | open |
 | 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
+| 4 | Should the pre-2026 Tier B baseline be backfilled? Buys nothing for modelling (still barred from folds) but gives a diff baseline. | **P1a** | resolved 2026-08-18 — **yes, ran it.** 2,708,405 rows across 2002–2025, 23 MB, in `data/nfl/backfill/` |
 
 ---
 
@@ -458,7 +577,9 @@ plan for the per-task walk (785 → 814 → 756).
 | P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **merged + deployed** 2026-08-17 (PR #8, `344d350`) |
 | P0b-1 | Retire the parked sports and the LLM pick path | [plan](docs/superpowers/plans/2026-08-17-p0b1-retire-parked-sports.md) | **complete** 2026-08-17 (842 → 825 tests) |
 | P0b-2 | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written — write after P0b-1 lands | not started |
-| P1 | Data spine, point-in-time store, feature tiering, Tier B capture, MLB cadence trim | not written | not started |
+| P1a | Feature tiering, append-only point-in-time store, Tier B capture + schedule | [plan](docs/superpowers/plans/2026-08-17-p1a-nfl-snapshot-capture.md) | **complete** 2026-08-18 (825 → 852 tests); plist committed, **not installed** |
+| P1b | Feature store `as_of(game_id, ts)`, leakage tests, import boundary, weather ingest | not written | not started |
+| P1 (rest) | MLB cadence trim — carried over from P0a, still owed | not written | not started |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
