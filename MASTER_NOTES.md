@@ -20,6 +20,37 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-17 — F1, soccer, tennis, and UFC are RETIRED, not parked
+P0b-1. Their fetchers, the Optic Odds client, the payload builders, the LLM sport-agent
+pick path, and the Kaggle loader are all deleted. 27 files, −1,812 lines. Suite 842 → 825;
+every removed test went with its subject.
+
+**The bar for a sport entering `ENABLED_SPORTS`** — now written into `config.py` beside the
+set — is BOTH feedback legs: `auto_grade.py` must grade it, and the pipeline must emit odds
+snapshots. F1 is the cautionary case; it shipped 26 bets nobody could ever score.
+
+Retained deliberately: `agents/prompts.ORCHESTRATOR_SYSTEM` (live orchestrator imports it),
+NBA's fetcher, and Supabase. See Open decisions.
+
+### 2026-08-17 — the per-sport odds-band override survives, decoupled from prod config
+Five tests asserted `odds_band_for` against `SPORT_ODDS_OVERRIDES["f1"]`. Retiring F1 broke
+them. They were **rewritten to monkeypatch a fixture, not deleted**, because:
+
+- Coupling tests to *production config* is the real defect — a config edit should never
+  break unrelated tests.
+- The mechanism is not dead. NFL props price outside the default `(-200, 300)` band
+  (anytime TD lands near +400), so it gets used again shortly.
+
+Found in passing: `test_f1_rejects_plus_1001` was **vacuous** — +1001 also exceeds the
+default +300, so it passed without ever exercising the override it named.
+
+### 2026-08-17 — P0a merged and DEPLOYED to the production checkout
+PR #8 squashed to `344d350`. The production checkout (`.../Claude Sports Betting Bot`,
+which launchd invokes by absolute path) was **pulled to that commit** — merging alone
+would not have made the guard live, since the jobs run from the checkout, not from the
+worktree. 842 tests green there; all entrypoints import; no budget-state pollution.
+All five launchd jobs loaded, including the restored `digest-noon`.
+
 ### 2026-08-15 — NFL bot: architecture and terms
 Spec: [docs/superpowers/specs/2026-08-15-nfl-bot-design.md](docs/superpowers/specs/2026-08-15-nfl-bot-design.md)
 
@@ -93,8 +124,8 @@ odds ledger has accumulated opening/closing history from live capture. Deferred,
 No free source carries prop odds. The props model is built and validated on free nflverse
 usage data; flipping on actual prop betting requires the ~$99/mo tier with props coverage.
 
-### ⚠️ digest-noon is PAUSED — restore it
-**Owed by:** P0a completion (once the credit guard is live)
+### ✅ RESOLVED — digest-noon restored 2026-08-17
+**Was owed by:** P0a completion. Done: the guard is live, so the job cannot over-spend.
 **Paused:** 2026-08-16 · `launchctl bootout gui/$(id -u)/com.amilli.digest-noon`
 
 Unloaded to protect the last 79 Odds API credits while the budget guard is built. The
@@ -285,6 +316,16 @@ plan for the per-task walk (785 → 814 → 756).
 
 ## Gotchas
 
+- **Grep predictions in plans are not evidence.** P0b-1's Task 1 predicted F1 appeared in
+  three files; a trial run found **9 test failures** across three more. Task 2 then repeated
+  the mistake — its pattern (`OPTIC_ODDS`) missed the lowercase attribute `optic_client` in a
+  shared test fixture, costing another 5 failures. **Run the grep while writing the plan, not
+  while executing it**, and grep for lowercase attribute names as well as constants.
+- **A test asserting against production config is a latent breakage.** Two separate cases hit
+  this: the F1 odds-band tests, and `test_active_sports_still_run_in_may` asserting
+  `is_sport_in_season("soccer")` — which kept passing **vacuously** after soccer left
+  `SPORT_ACTIVE_MONTHS`, because an absent sport defaults to always-in-season.
+
 - **launchd logs must live in `~/Library/Logs/amilli/`.** TCC blocks `~/Documents`, which
   silently kills the jobs — this repo already lost five days to it.
 - **Never move `run_daily.py` without a shim.** The plists invoke it by absolute path.
@@ -333,8 +374,9 @@ plan for the per-task walk (785 → 814 → 756).
 
 | Phase | Scope | Plan | Status |
 |---|---|---|---|
-| P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **complete** 2026-08-16 |
-| P0b | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written | not started |
+| P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **merged + deployed** 2026-08-17 (PR #8, `344d350`) |
+| P0b-1 | Retire the parked sports and the LLM pick path | [plan](docs/superpowers/plans/2026-08-17-p0b1-retire-parked-sports.md) | **complete** 2026-08-17 (842 → 825 tests) |
+| P0b-2 | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written — write after P0b-1 lands | not started |
 | P1 | Data spine, point-in-time store, feature tiering, Tier B capture, MLB cadence trim | not written | not started |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |

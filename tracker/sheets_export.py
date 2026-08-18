@@ -1,7 +1,7 @@
 """
 Google Sheets sync — OnePage_EV_Kelly_CLV format.
 
-Creates tabs: All Sports, NBA, MLB, NFL, UFC, Tennis, Soccer
+Creates tabs: All Sports, NBA, MLB, NFL
 Each tab matches the 22-column CLV structure with formulas.
 
 Auth (cloud): GOOGLE_SERVICE_ACCOUNT_B64 env var (base64-encoded service account JSON)
@@ -26,10 +26,9 @@ SCOPES = [
 
 SPORT_MAP = {
     "nba": ("NBA", "NBA"), "mlb": ("MLB", "MLB"), "nfl": ("NFL", "NFL"),
-    "ufc": ("MMA", "UFC"), "tennis": ("Tennis", "ATP"), "soccer": ("Soccer", "MLS"),
 }
 
-SPORT_TABS = ["NBA", "MLB", "NFL", "MMA", "Tennis", "Soccer"]
+SPORT_TABS = ["NBA", "MLB", "NFL"]
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 

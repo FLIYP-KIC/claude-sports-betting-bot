@@ -60,7 +60,6 @@ pipeline/ → analysis/ → agents/ → tracker/ → notifications/
 Each module is a self-contained fetcher returning dataclasses — never raw dicts. All API calls are wrapped in `try/except` and return empty lists on failure so a broken source never crashes the pipeline.
 
 - `odds.py` — The Odds API (500 free credits/month). `OddsClient.get_odds(sport_key)` → `list[OddsGame]`
-- `optic_odds.py` — **Primary source for UFC, Tennis, Soccer, and player props.** `OpticOddsClient.build_sport_payload(sport_key)` → enriched dict. Requires `OPTIC_ODDS_API_KEY`.
 - `espn.py` — ESPN hidden API (no key). Injuries, schedules, news RSS.
 - `nba.py`, `mlb.py` — Sport-specific stat fetchers using `nba_api` and `MLB-StatsAPI`. NBA detects back-to-back games automatically. The NFL fetcher was deleted 2026-08-16 (it called a nflreadpy function that does not exist); the real one arrives with the NFL build.
 - `weather.py` — Open-Meteo (no key). Keyed by stadium name → (lat, lon) in `STADIUMS` dict.
@@ -77,12 +76,13 @@ Pure functions — no I/O, no API calls.
 
 ### 3. Agent Layer (`agents/`)
 
-Two-tier Claude API architecture:
+**No LLM is in the probability path.** Pricing is deterministic (anchor → alpha →
+blend → gate); the models below only filter, annotate, and explain. The per-sport
+LLM candidate generator (`sport_agents.py`) was deleted 2026-08-17.
 
-- `sport_agents.py` — `claude-haiku-4-5` per sport. Receives structured payload + sport context from `prompts.py`. Returns JSON candidate picks.
 - `orchestrator.py` — `claude-opus-4-7`. Enforces 4% EV minimum, max 2 picks/sport, max 4 total, Kelly sizing. Returns final picks.
 - `chat_agent.py` — Interactive Q&A for Telegram. Fetches live odds + ESPN news, applies strategy rules, answers game questions.
-- `prompts.py` — `SPORT_CONTEXTS` dict with analysis rules per sport.
+- `prompts.py` — `ORCHESTRATOR_SYSTEM`, the orchestrator's system prompt. `SPORT_CONTEXTS` and `SPORT_AGENT_SYSTEM` went with `sport_agents.py` (2026-08-17).
 - `tracing.py` — Optional Langfuse tracing wrapper. Must remain best-effort so tracing failures never break picks.
 
 ### 4. Tracker (`tracker/`)
@@ -91,7 +91,7 @@ Two-tier Claude API architecture:
 - `database.py` — SQLite at `data/bets.db`. `DB_PATH` monkeypatched in tests to `tmp_path`.
 - `excel_export.py` — Local Excel: `data/betting_tracker_YYYY-MM-DD.xlsx`
 - `clv_export.py` — CLV-format Excel matching `docs/reference/OnePage_EV_Kelly_CLV.xlsx` template
-- `sheets_export.py` — Google Sheets sync. Auth: `GOOGLE_SERVICE_ACCOUNT_B64` (cloud) or `credentials/google_token.json` (local). Creates 7 tabs: All Sports, NBA, MLB, NFL, MMA, Tennis, Soccer.
+- `sheets_export.py` — Google Sheets sync. Auth: `GOOGLE_SERVICE_ACCOUNT_B64` (cloud) or `credentials/google_token.json` (local). Creates 5 tabs: All Sports, NBA, MLB, NFL, Summary. MMA/Tennis/Soccer stopped being created 2026-08-17 with those sports; existing tabs are untouched.
 - `supabase_db.py` — Cloud persistence for `--cloud` mode only. Nothing schedules `--cloud` since the Trigger.dev project was retired (2026-08-15); the launchd jobs all run local mode.
 
 ### 5. Monitor (`monitor/`)
@@ -151,7 +151,6 @@ All constants in `config.py` (loaded from `.env`):
 |-----|--------|---------|
 | `ANTHROPIC_API_KEY` | console.anthropic.com | `agents/` |
 | `ODDS_API_KEY` | the-odds-api.com | `pipeline/odds.py` |
-| `OPTIC_ODDS_API_KEY` | opticodds.com | `pipeline/optic_odds.py` |
 | `AMILLI_BOT_TOKEN` | @BotFather on Telegram | `notifications/sender.py` |
 | `AMILLI_CHAT_ID` | 1948991814 | `notifications/sender.py` |
 | `GOOGLE_SHEET_ID` | Google Sheets URL | `tracker/sheets_export.py` |
@@ -246,7 +245,7 @@ Tests use `monkeypatch` to redirect `tracker.database.DB_PATH` to `tmp_path` —
 ## Folder Reference
 
 ```
-pipeline/       data fetchers (odds, ESPN, NBA, MLB, NFL, F1, weather)
+pipeline/       data fetchers (odds, ESPN, NBA, MLB, weather)
 analysis/       pure math (EV, Kelly, blend, calibration, credit budget, MLB alpha)
 agents/         Codex AI (orchestrator, sport agents, chat agent)
 tracker/        SQLite DB, Excel/Sheets export

@@ -13,7 +13,6 @@ from zoneinfo import ZoneInfo
 
 from config import (
     STARTING_BANKROLL,
-    OPTIC_ODDS_API_KEY,
     MAX_DAILY_EXPOSURE_PCT,
     TELEGRAM_BOT_TOKEN,
     # Re-exported: both moved to config so analysis/budget.py can consult them
@@ -25,12 +24,10 @@ from config import (
 )
 from pipeline.odds import OddsClient
 from pipeline.run_report import RunReport
-from pipeline.optic_odds import OpticOddsClient
 from pipeline.espn import get_schedule, get_news_headlines
 from pipeline.nba import get_todays_games as nba_games
 from pipeline.mlb import get_todays_games as mlb_games, get_pitcher_stats
 from pipeline.weather import get_game_weather
-from agents.sport_agents import run_all_sport_agents
 from agents.orchestrator import orchestrate_daily_picks
 from tracker.excel_export import export_to_excel
 from tracker.clv_export import export_clv_tracker
@@ -44,7 +41,6 @@ if CLOUD_MODE:
 else:
     from tracker.database import init_db, insert_pick, insert_bet, get_performance_summary
 odds_client = OddsClient()
-optic_client = OpticOddsClient() if OPTIC_ODDS_API_KEY else None
 
 ET = ZoneInfo("America/New_York")
 
@@ -393,45 +389,6 @@ def build_nfl_payload() -> dict:
     }
 
 
-def build_soccer_payload() -> dict:
-    print("  [SOCCER] Fetching fixtures...")
-    if optic_client:
-        return optic_client.build_sport_payload("soccer")
-    # fallback: ESPN schedule + The Odds API
-    schedule = filter_games_for_date(get_schedule("soccer", limit=8))
-    odds = filter_games_for_date(_fetch_odds("soccer_usa_mls"))
-    return {"games": schedule, "odds": [vars(o) for o in odds]}
-
-
-def build_ufc_payload() -> dict:
-    print("  [UFC] Fetching fight card...")
-    if optic_client:
-        return optic_client.build_sport_payload("ufc")
-    return {}
-
-
-def build_tennis_payload() -> dict:
-    print("  [TENNIS] Fetching matches...")
-    if optic_client:
-        return optic_client.build_sport_payload("tennis")
-    return {}
-
-
-def build_f1_payload() -> dict:
-    print("  [F1] Checking race weekend...")
-    try:
-        from pipeline.f1 import build_f1_payload as _f1_payload
-        payload = _f1_payload()
-        if payload:
-            print(f"  [F1] Active weekend: {payload.get('event', '?')} — race {payload.get('race_date', '?')}")
-        else:
-            print("  [F1] No active race weekend")
-        return payload
-    except Exception as e:
-        print(f"  [F1] skipped: {e}")
-        return {}
-
-
 # ── Bankroll helpers ─────────────────────────────────────────────────────────
 
 def get_current_bankroll() -> float:
@@ -629,28 +586,6 @@ def main():
 
     maybe_add_sport_data(data_by_sport, "nba", build_nba_payload, run_date, report)
     maybe_add_sport_data(data_by_sport, "nfl", build_nfl_payload, run_date, report)
-    maybe_add_sport_data(data_by_sport, "soccer", build_soccer_payload, run_date, report)
-
-    if optic_client:
-        maybe_add_sport_data(data_by_sport, "ufc", build_ufc_payload, run_date, report)
-        maybe_add_sport_data(data_by_sport, "tennis", build_tennis_payload, run_date, report)
-    elif is_sport_enabled("ufc") or is_sport_enabled("tennis"):
-        # Only surface the missing-key notice for sports we actually want to run.
-        if is_sport_enabled("ufc"):
-            report.sport("ufc").note("skipped: OPTIC_ODDS_API_KEY not set")
-        if is_sport_enabled("tennis"):
-            report.sport("tennis").note("skipped: OPTIC_ODDS_API_KEY not set")
-
-    # F1 — active on race weekends only (FastF1 detects this automatically)
-    if is_sport_enabled("f1"):
-        try:
-            f1 = build_f1_payload()
-            if f1.get("event"):          # F1 payload keyed by event, not games
-                data_by_sport["f1"] = f1
-                report.sport("f1").note(f"race weekend: {f1.get('event')} (event payload, no games list)")
-        except Exception as e:
-            print(f"  [F1] skipped: {e}")
-            report.sport("f1").note(f"skipped: {e}")
 
     # MLB: deterministic engine, no LLM in the probability path (T2.4)
     mlb_candidates: list[dict] = []
@@ -683,8 +618,11 @@ def main():
         _emit_digest(report)
         return
 
-    print(f"\n[2/3] Running Claude sub-agents ({len(data_by_sport)} sports)...")
-    candidates = run_all_sport_agents(data_by_sport)
+    print(f"\n[2/3] Collecting candidates ({len(data_by_sport)} sport payload(s))...")
+    # Every sport prices deterministically now (anchor -> alpha -> blend ->
+    # gate). The LLM sport-agent path was deleted 2026-08-17; no LLM has been
+    # in the probability path since rebuild decision D3.
+    candidates: dict[str, list[dict]] = {}
     if is_sport_enabled("mlb"):
         candidates["mlb"] = mlb_candidates
     total = sum(len(v) for v in candidates.values())

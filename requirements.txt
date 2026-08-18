@@ -11,13 +11,11 @@ pybaseball>=2.2.7
 MLB-StatsAPI>=1.7.2
 nflreadpy>=0.0.10
 oddsapi>=0.1.0
-fastf1>=3.8.3
 
 # Analysis
 pandas>=2.2.0
 numpy>=1.26.0
 scipy>=1.13.0
-kaggle>=1.6.0
 
 # Dashboard
 streamlit>=1.35.0

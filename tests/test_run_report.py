@@ -173,16 +173,16 @@ def test_to_text_uses_singular_pick_for_exactly_one():
 def test_to_text_renders_notes_as_indented_bullets():
     report = RunReport(run_date=date(2026, 7, 12), mode="dry-run")
     sr = report.sport("ufc")
-    sr.note("OPTIC_ODDS_API_KEY not set")
+    sr.note("skipped: off-season")
 
     text = report.to_text()
     lines = text.splitlines()
-    bullet_lines = [l for l in lines if "OPTIC_ODDS_API_KEY not set" in l]
+    bullet_lines = [l for l in lines if "skipped: off-season" in l]
 
     assert len(bullet_lines) == 1
     bullet = bullet_lines[0]
     assert bullet != bullet.lstrip()  # indented relative to the sport line
-    assert bullet.strip() == "- OPTIC_ODDS_API_KEY not set"
+    assert bullet.strip() == "- skipped: off-season"
 
 
 def test_to_text_renders_multiple_sports():

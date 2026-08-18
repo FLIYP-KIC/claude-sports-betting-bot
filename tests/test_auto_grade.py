@@ -1,8 +1,7 @@
 """Tests for scripts/auto_grade.py (T3.2): local ESPN-finals auto-grader.
 
 Pure grading-logic helpers are tested directly (no I/O). `_fetch_final_scores`
-is tested with an injected fake session (no network — same pattern as
-pipeline/sport_keys.py's tests). `run_auto_grade` is tested end-to-end
+is tested with an injected fake session (no network). `run_auto_grade` is tested end-to-end
 against a tmp_path SQLite DB with `_fetch_final_scores` monkeypatched, and
 `notifications.sender.send_message` is ALWAYS monkeypatched to a no-op
 recorder so a test run can never place a real Telegram call.
