@@ -1,0 +1,192 @@
+"""ONE-TIME baseline backfill of the NFL Tier B tables. Not scheduled.
+
+This is deliberately NOT the daily capture path, and it breaks that path's one
+rule on purpose: it DOES pass explicit seasons, because it is asking for
+history rather than "current". Run it by hand, once, outside the Week 1
+rollover window. `scripts/nfl_capture.py` remains the scheduled job and still
+never names a season.
+
+WHAT THIS BUYS, AND WHAT IT DOES NOT
+------------------------------------
+Pre-2026 Tier B data is final-state only, so it stays barred from backtest
+folds by pipeline/nfl/tiers.assert_backtestable() — this backfill does not
+change that and is not trying to. What it buys is a diff baseline: with it,
+"did this designation change?" is answerable from the first in-season capture
+instead of the second.
+
+It is also safe against leaking into a point-in-time read, structurally rather
+than by convention. Every backfilled row carries TODAY's snapshot_ts, so a
+read like read_snapshots("injuries", as_of=2019-09-01) filters it straight out
+— we did not observe this data in 2019, and the store says so.
+
+WHY THIS WRITES TO ITS OWN ROOT AND NOT INTO data/nfl/raw/
+----------------------------------------------------------
+Measured 2026-08-18: the multi-season call form and the no-arg form return
+genuinely INCOMPATIBLE schemas for the same table, so the two cannot share a
+directory. Writing the baseline into the live store made three of the four
+tables unreadable:
+
+    injuries         week          Int32  vs Float64
+    rosters_weekly   jersey_number Int32  vs String
+    depth_charts     whole columns present in one form, absent in the other
+
+The first and third are survivable with polars scan cast options. The second
+is not — no read-side option bridges integer against string. So the baseline
+lives under data/nfl/backfill/, and `snapshot.read_snapshots()` over the live
+root stays clean and uniform. Diffing a capture against the baseline means
+reading two roots deliberately, which is the honest shape: these are two
+different observations made by two different call forms, not one series.
+
+TWO MORE UPSTREAM QUIRKS THIS HAS TO ABSORB (same measurement)
+-------------------------------------------------------------
+1. `load_injuries(seasons=True)` returns `season` as Float64, while
+   `load_injuries()` returns Int32 — with zero nulls either way, so it is a
+   concat artifact upstream, not missing data. Left alone it would produce
+   `season=2009.0` partition directories. Every frame is cast to Int64 before
+   writing so the partition layout stays uniform.
+
+2. `load_depth_charts(seasons=True)` raises
+   `TypeError: '<' not supported between instances of 'int' and 'NoneType'`
+   inside nflreadpy. Cause is quirk 3. So depth_charts is pulled one season at
+   a time, with failures isolated and reported.
+
+3. depth_charts from 2025 onward has NO `season` column at all (2009-2024 do,
+   as Int32). Without help, snapshot.write_snapshot()'s missing-column fallback
+   would file every one of those rows under the CAPTURE year, collapsing all
+   the modern seasons into one partition. So when the column is absent, the
+   requested season is injected explicitly.
+
+Costs zero Odds API credits. nflverse is free.
+
+    python scripts/nfl_backfill.py            # all four Tier B tables
+    python scripts/nfl_backfill.py --table injuries
+    python scripts/nfl_backfill.py --dry-run  # measure, write nothing
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import polars as pl  # noqa: E402
+
+import nflreadpy as nfl  # noqa: E402
+
+from pipeline.nfl import capture, nflverse, snapshot  # noqa: E402
+
+# Earliest season worth asking any Tier B table for. Individual tables start
+# later (snap_counts 2013, injuries 2009, rosters_weekly 2002); asking below a
+# table's floor just fails that season, which is reported and skipped.
+EARLIEST_SEASON = 2002
+
+# Pulled season-by-season because seasons=True raises upstream (quirk 2).
+PER_SEASON_TABLES = {"depth_charts"}
+
+# The baseline gets its own root, sibling to the live store — see the module
+# docstring for the measured schema incompatibility that forces this.
+BACKFILL_ROOT = snapshot.RAW_ROOT.parent / "backfill"
+
+
+def _normalize_season(df: pl.DataFrame, season: int | None) -> pl.DataFrame:
+    """Give ``df`` an Int64 ``season`` column so partitions stay uniform.
+
+    Absent column -> inject ``season`` when we know which one we asked for
+    (quirk 3). Float or other numeric dtype -> cast (quirk 1). The store's own
+    fallback handles a genuinely season-less table; this only overrides it
+    where we have better information than the capture year.
+    """
+    if "season" not in df.columns:
+        if season is None:
+            return df  # let snapshot.write_snapshot() use the capture year
+        return df.with_columns(pl.lit(season, dtype=pl.Int64).alias("season"))
+    return df.with_columns(pl.col("season").cast(pl.Int64, strict=False))
+
+
+def _load_all_seasons(table: str) -> pl.DataFrame:
+    """Full history in one call, for the tables where that works."""
+    loader = nflverse.LOADERS[table]
+    return _normalize_season(loader(seasons=True), None)
+
+
+def _load_per_season(table: str, latest: int) -> pl.DataFrame:
+    """Full history one season at a time, isolating per-season failures."""
+    loader = nflverse.LOADERS[table]
+    frames: list[pl.DataFrame] = []
+    for season in range(EARLIEST_SEASON, latest + 1):
+        try:
+            df = loader(seasons=[season])
+        except Exception as e:  # noqa: BLE001 — a missing season is expected
+            print(f"    {season}: unavailable ({type(e).__name__})")
+            continue
+        if df is None or df.is_empty():
+            continue
+        frames.append(_normalize_season(df, season))
+    if not frames:
+        return pl.DataFrame()
+    return pl.concat(frames, how="diagonal_relaxed")
+
+
+def backfill_table(table: str, latest: int, dry_run: bool) -> dict:
+    print(f"  {table}:")
+    try:
+        if table in PER_SEASON_TABLES:
+            df = _load_per_season(table, latest)
+        else:
+            df = _load_all_seasons(table)
+    except Exception as e:  # noqa: BLE001 — one dead source must not kill the run
+        print(f"    FAILED: {type(e).__name__}: {e}")
+        return {"rows": 0, "written": False, "seasons": 0}
+
+    seasons = (
+        sorted(s for s in df["season"].unique().to_list() if s is not None)
+        if "season" in df.columns and not df.is_empty()
+        else []
+    )
+    span = f"{seasons[0]}-{seasons[-1]} ({len(seasons)})" if seasons else "none"
+    print(f"    {df.height:,} rows, {df.width} cols, seasons {span}")
+
+    if dry_run:
+        return {"rows": df.height, "written": False, "seasons": len(seasons)}
+
+    stamp = datetime.now(timezone.utc)
+    path = snapshot.write_snapshot(table, df, stamp)
+    return {"rows": df.height, "written": path is not None, "seasons": len(seasons)}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--table", action="append", dest="tables",
+                    help="backfill only this table (repeatable)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="measure and report without writing")
+    args = ap.parse_args()
+
+    targets = args.tables or capture.tier_b_tables()
+    latest = nfl.utils_date.get_current_season()
+
+    # Redirect the store to the baseline root for the duration of this run.
+    # Same mechanism the tests use; snapshot.py needs no knowledge of backfill.
+    snapshot.RAW_ROOT = BACKFILL_ROOT
+
+    print(f"[nfl-backfill] one-time baseline, seasons {EARLIEST_SEASON}-{latest}"
+          f"{' (DRY RUN)' if args.dry_run else ''}")
+    print(f"               writing to {BACKFILL_ROOT}")
+    report = {t: backfill_table(t, latest, args.dry_run) for t in targets}
+
+    print("\n[nfl-backfill] summary")
+    for table in sorted(report):
+        r = report[table]
+        mark = "ok  " if r["written"] else ("dry " if args.dry_run else "EMPTY")
+        print(f"  {mark} {table:<16} {r['rows']:>9,} rows   "
+              f"{r['seasons']:>2} seasons   latest={snapshot.latest_snapshot_date(table) or 'never'}")
+
+    if args.dry_run:
+        return 0
+    return 0 if any(r["written"] for r in report.values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
