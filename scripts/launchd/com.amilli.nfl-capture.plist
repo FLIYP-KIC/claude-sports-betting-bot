@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.amilli.nfl-capture (P1a)
+
+  Daily point-in-time capture of the nflverse Tier B tables (injuries,
+  snap_counts, depth_charts, rosters_weekly).
+
+  WHY DAILY, AND WHY IT CANNOT BE BACKFILLED: nflverse serves the CURRENT
+  state of these tables, never a version history. Measured 2026-08-17 —
+  6,211 of 6,213 player-weeks in load_injuries([2024]) carry exactly one
+  row, holding the FINAL designation. The Wednesday-DNP -> Friday-
+  Questionable sequence, which is the actual signal, exists only if we
+  write it down as it happens. A day not captured is gone permanently.
+
+  Costs no Odds API credits — nflverse is free.
+
+  08:00 local, after the overnight nflverse refresh and staggered clear of
+  picks-morning (07:00) so the logs stay readable. Nothing is shared
+  between them; the stagger is for humans.
+
+  ── Why the logs live in ~/Library/Logs/amilli, not in the project ────────
+  launchd's xpcproxy opens StandardOutPath/StandardErrorPath BEFORE exec'ing
+  the program. The project tree is under ~/Documents, which macOS protects
+  with TCC; once a log file there carries a stale com.apple.macl grant,
+  xpcproxy is denied file-read-data, posix_spawn fails with EPERM, and the
+  job dies in ~20ms having produced NO output anywhere except the unified
+  system log. That silently killed every scheduled run between 2026-07-17
+  and 2026-07-22. ~/Library/Logs is not TCC-protected, so it cannot recur.
+  ────────────────────────────────────────────────────────────────────────
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amilli.nfl-capture</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv/bin/python</string>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/scripts/nfl_capture.py</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot</string>
+
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>8</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+
+	<key>StandardOutPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/nfl-capture.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/nfl-capture.err.log</string>
+
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>
