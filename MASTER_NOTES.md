@@ -58,6 +58,50 @@ morning snapshot must survive.
 
 **The launchd job is committed but NOT installed.** `scripts/launchd/com.amilli.nfl-capture.plist`,
 08:00 daily. Installing is a production change, left deliberately to a human.
+### 2026-08-18 — P0b-2 (the `src/` restructure) is CLOSED, won't-do
+
+Spec §3.1 proposed moving everything under `src/`. It has been "deferred and
+possibly skipped" since P0b-1 landed, which made it a phantom dependency — every
+phase adds files that would supposedly have to move later, so the notional cost
+grew while nobody intended to pay it. Closing it.
+
+**Why not:** MLB is live and runs from `run_daily.py` via **five launchd plists that
+invoke it by absolute path**. Restructuring means touching all five plus every
+entrypoint — precisely the failure mode that already cost five silent days
+(see Gotchas: the TCC log-path outage). It buys zero model accuracy, and the
+existing `pipeline/` / `analysis/` / `tracker/` convention is working: P1a added
+`pipeline/nfl/` under it cleanly, with no friction.
+
+**What replaces it:** nothing. New sports follow the existing top-level package
+convention. If a restructure is ever genuinely wanted, it should be its own
+project with its own production-verification plan, not a side effect of a
+modelling phase.
+
+### 2026-08-18 — phase execution runs on pinned subagents, not ad-hoc dispatch
+
+P1a was implemented with `superpowers:subagent-driven-development` and hit a spend
+ceiling mid-phase: ~945k subagent tokens across three tasks. The diagnosis was not
+"too many agents" — it was that **every spec reviewer independently rewrote the
+plan's code blocks to scratch files and ran `diff` by hand**, ~120k tokens each, to
+conclude "byte-for-byte identical."
+
+So the mechanical half is now a script and the agents keep their full three-stage
+rigor:
+
+- `scripts/plan_task_diff.py` — extracts each file the plan specifies verbatim and
+  diffs it against the tree. Deterministic, free, and it cannot miscount whitespace.
+  Validated against the P1a plan: it reproduces the Task 1 reviewer's verdict and
+  correctly surfaces Task 2's sanctioned deviation while confirming its test file
+  was untouched.
+- `.claude/agents/phase-implementer.md` (sonnet), `phase-spec-reviewer.md` (sonnet,
+  consumes the diff), `phase-quality-reviewer.md` (opus, adversarial probing).
+- `.claude/skills/execute-phase-plan/SKILL.md` — the loop, plus this repo's traps:
+  the main-checkout venv, MLB isolation, and the test-count contract.
+
+**The quality reviewer keeps opus deliberately.** It is the agent that found P1a's
+null-`season` row-loss bug, and it found it by *constructing an adversarial input*,
+not by reading — three careful readings had missed it.
+
 
 ### 2026-08-17 — Supabase stays DORMANT; revisit at P5
 **It does not help the model.** Pricing is deterministic math over odds and stats; where
@@ -576,7 +620,7 @@ plan for the per-task walk (785 → 814 → 756).
 |---|---|---|---|
 | P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **merged + deployed** 2026-08-17 (PR #8, `344d350`) |
 | P0b-1 | Retire the parked sports and the LLM pick path | [plan](docs/superpowers/plans/2026-08-17-p0b1-retire-parked-sports.md) | **complete** 2026-08-17 (842 → 825 tests) |
-| P0b-2 | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | not written — write after P0b-1 lands | not started |
+| P0b-2 | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | — | **WON'T DO** — closed 2026-08-18, see Decisions |
 | P1a | Feature tiering, append-only point-in-time store, Tier B capture + schedule | [plan](docs/superpowers/plans/2026-08-17-p1a-nfl-snapshot-capture.md) | **complete** 2026-08-18 (825 → 852 tests); plist committed, **not installed** |
 | P1b | Feature store `as_of(game_id, ts)`, leakage tests, import boundary, weather ingest | not written | not started |
 | P1 (rest) | MLB cadence trim — carried over from P0a, still owed | not written | not started |
