@@ -56,9 +56,14 @@ TWO MORE UPSTREAM QUIRKS THIS HAS TO ABSORB (same measurement)
    the modern seasons into one partition. So when the column is absent, the
    requested season is injected explicitly.
 
+Three of the seven Tier B tables — ff_rankings, players, contracts — have no
+`seasons` parameter at all, so there is nothing to backfill: they only ever
+describe now. They fail per-table here and are skipped, which is correct and
+is why failures are isolated rather than fatal.
+
 Costs zero Odds API credits. nflverse is free.
 
-    python scripts/nfl_backfill.py            # all four Tier B tables
+    python scripts/nfl_backfill.py            # the backfillable Tier B tables
     python scripts/nfl_backfill.py --table injuries
     python scripts/nfl_backfill.py --dry-run  # measure, write nothing
 """
