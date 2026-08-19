@@ -24,14 +24,28 @@ import nflreadpy as nfl
 
 # table name -> zero-argument loader. Keys MUST match pipeline/nfl/tiers.TIER_MAP.
 LOADERS = {
+    # Tier A — registered so they are tiered and available; not captured daily,
+    # because capture.run_capture() defaults to Tier B and these stay
+    # reconstructable from game-dated facts forever.
     "schedules": nfl.load_schedules,
     "pbp": nfl.load_pbp,
     "player_stats": nfl.load_player_stats,
     "teams": nfl.load_teams,
+    "participation": nfl.load_participation,
+    "ff_opportunity": nfl.load_ff_opportunity,
+    "ftn_charting": nfl.load_ftn_charting,
+    "nextgen_stats": nfl.load_nextgen_stats,
+    "pfr_advstats": nfl.load_pfr_advstats,
+    "team_stats": nfl.load_team_stats,
+    "officials": nfl.load_officials,
+    # Tier B — captured daily.
     "injuries": nfl.load_injuries,
     "snap_counts": nfl.load_snap_counts,
     "depth_charts": nfl.load_depth_charts,
     "rosters_weekly": nfl.load_rosters_weekly,
+    "ff_rankings": nfl.load_ff_rankings,
+    "players": nfl.load_players,
+    "contracts": nfl.load_contracts,
 }
 
 

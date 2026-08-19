@@ -53,3 +53,68 @@ def test_every_registered_table_has_a_loader_name():
     """The registry and the loader module must not drift apart."""
     assert tiers.ALL_TABLES == set(tiers.TIER_MAP)
     assert len(tiers.ALL_TABLES) >= 6
+
+
+def test_the_tier_b_set_is_exactly_these_seven():
+    """Pin Tier B membership by literal, never by deriving it from TIER_MAP.
+
+    A table quietly moved to Tier A is doubly silent: it becomes admissible in
+    a pre-2026 backtest fold AND it drops out of the default capture set, since
+    capture.tier_b_tables() derives that set from TIER_MAP. The second half
+    loses history that cannot be recovered. Deriving the expectation from the
+    same dict would make this test incapable of noticing.
+    """
+    assert {t for t, v in tiers.TIER_MAP.items() if v == tiers.TIER_B} == {
+        "injuries",
+        "snap_counts",
+        "depth_charts",
+        "rosters_weekly",
+        "ff_rankings",
+        "players",
+        "contracts",
+    }
+
+
+def test_game_anchored_tables_are_tier_a():
+    """A row identifying a specific game or play is reconstructable."""
+    for table in (
+        "participation",
+        "ff_opportunity",
+        "ftn_charting",
+        "nextgen_stats",
+        "pfr_advstats",
+        "team_stats",
+        "officials",
+    ):
+        assert tiers.tier_of(table) == tiers.TIER_A, table
+
+
+def test_current_state_tables_are_tier_b():
+    """No game anchor means no historical version exists upstream."""
+    for table in ("ff_rankings", "players", "contracts"):
+        assert tiers.tier_of(table) == tiers.TIER_B, table
+
+
+def test_participation_is_tier_a_despite_having_no_season_column():
+    """The discriminator is a GAME ANCHOR, not the presence of `season`.
+
+    Measured 2026-08-18: load_participation() carries nflverse_game_id and
+    play_id but no season column. It is per-play data from completed games, so
+    it is reconstructable point-in-time. Tiering it B on the strength of the
+    missing column would needlessly bar 45,184 rows of personnel data from
+    every backtest.
+    """
+    assert tiers.tier_of("participation") == tiers.TIER_A
+
+
+def test_ff_rankings_is_tier_b_because_nobody_archives_it():
+    """Weekly expert consensus, overwritten in place, never versioned.
+
+    This is the props-relevant Tier B table: if it is not captured on the day,
+    that week's consensus is gone.
+    """
+    assert tiers.tier_of("ff_rankings") == tiers.TIER_B
+
+
+def test_the_registry_covers_every_table_we_intend_to_capture():
+    assert len(tiers.ALL_TABLES) == 18
