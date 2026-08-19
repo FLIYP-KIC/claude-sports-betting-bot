@@ -20,6 +20,39 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-19 — P1a-2: tier by GAME ANCHOR, not by the presence of a `season` column
+
+nflverse exposes 25 loaders; P1a registered 8. Ten more are now registered so the
+props-relevant surface starts accruing before Week 1.
+
+**The rule, corrected.** An earlier note the same week treated a missing `season`
+column as the signature of current-state-only data. That is wrong. The discriminator
+is whether a row is anchored to a specific **game or play** (`game_id`,
+`nflverse_game_id`, `play_id`, or `season`+`week`) — anchored means reconstructable
+point-in-time, therefore Tier A. `participation` proves it: no `season` column, but
+`nflverse_game_id` and `play_id` are zero-null across 45,184 rows, so it is per-play
+data from completed games. Tiering it B on the missing column would have needlessly
+barred it from every backtest.
+
+Tier A gained `participation`, `ff_opportunity`, `ftn_charting`, `nextgen_stats`,
+`pfr_advstats`, `team_stats`, `officials` — registered and tiered but NOT captured
+daily, since `run_capture()` defaults to Tier B and these stay reconstructable
+forever. Tier B gained `ff_rankings`, `players`, `contracts`, taking the daily job
+from four tables to seven.
+
+**Tier B membership is now pinned by literal**, not derived from `TIER_MAP`. A table
+quietly moved to Tier A is doubly silent — admissible in a pre-2026 fold, AND dropped
+from the default capture set. The pre-existing capture test derives its expectation
+from the same dict and is structurally incapable of noticing; `rosters_weekly` could
+be flipped with the whole suite staying green. It cannot now.
+
+**`contracts` is captured without `season_history`/`contract_history`.** Those two
+nested columns were 91% of the table and 83% of the entire daily job. They are
+upstream's *own* history, and re-snapshotting a full history every day is precisely
+what Tier B capture exists to replace — our snapshot series already carries the change
+record. Current deal state (value, apy, years, is_active, guaranteed) is retained.
+
+
 ### 2026-08-18 — P1a: we write NFL history down ourselves, because nobody else does
 
 **The finding that forced this.** nflverse serves the **current state** of its tables,
@@ -328,6 +361,47 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-19 — two capture bugs review caught that reading did not
+
+**`ff_rankings` was capturing the draft board.** `load_ff_rankings` defaults to
+`type="draft"` — season-long fantasy draft data. Registering the zero-argument form
+captured that instead of the weekly consensus, and it failed **silently WRONG rather
+than silently zero**: the report read `ok ff_rankings 5,849 rows` and would have kept
+reading that through Week 1 while the weekly consensus went unrecorded permanently.
+`type="week"` gives 809 rows with `start_sit_grade`, `player_opponent`, `pos_rank`,
+`player_ecr_delta`, `recommendation` — 19 columns the draft slice lacks.
+
+The general lesson: **a loader default is a silent decision.** Check every default
+argument on a loader whose output you are trusting, not just whether it returns rows.
+
+**`nextgen_stats` could not keep its Tier A promise.** 42 of 605 rows carry `week=0`
+and are full-season totals (verified: `week=0` attempts equal the sum over `week>0`
+for 22 of 40 players exactly, the rest differing only by leaderboard qualification
+minimums). A point-in-time filter of the obvious shape — `season == S and week < W` —
+includes `week=0` and hands the model totals covering games played *after* the bet.
+Now filtered at the loader. Unique to this table; the other six new Tier A tables have
+no `week=0` rows.
+
+### 2026-08-19 — expanded daily capture: 5.1 MB/day
+
+Seven Tier B tables, ~9s wall time:
+
+| table | rows | MB |
+|---|---|---|
+| `players` | 25,046 | 2.10 |
+| `contracts` | 51,975 | 1.50 |
+| `rosters_weekly` | 46,849 | 0.56 |
+| `depth_charts` | 449,396 | 0.55 |
+| `snap_counts` | 26,612 | 0.25 |
+| `injuries` | 6,068 | 0.08 |
+| `ff_rankings` | 809 | 0.08 |
+| **total** | | **5.1 MB/day** (~1.9 GB/yr) |
+
+Before dropping the `contracts` history columns this was **21.6 MB/day (7.9 GB/yr)**,
+which tripped the plan's own 10 MB/day stop-and-report gate. `contracts` alone was
+17.9 MB of it.
+
+
 ### 2026-08-18 — nflverse loader row counts: the P1a plan's storage table was wrong
 
 Measured with the **no-arg** call form (what the capture job actually uses),
@@ -622,6 +696,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P0b-1 | Retire the parked sports and the LLM pick path | [plan](docs/superpowers/plans/2026-08-17-p0b1-retire-parked-sports.md) | **complete** 2026-08-17 (842 → 825 tests) |
 | P0b-2 | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | — | **WON'T DO** — closed 2026-08-18, see Decisions |
 | P1a | Feature tiering, append-only point-in-time store, Tier B capture + schedule | [plan](docs/superpowers/plans/2026-08-17-p1a-nfl-snapshot-capture.md) | **complete** 2026-08-18 (825 → 852 tests); plist committed, **not installed** |
+| P1a-2 | Capture surface expansion — 8 → 18 tables, 7 captured daily | [plan](docs/superpowers/plans/2026-08-18-p1a2-capture-surface-expansion.md) | **complete** 2026-08-19 (852 → 862 tests) |
 | P1b | Feature store `as_of(game_id, ts)`, leakage tests, import boundary, weather ingest | not written | not started |
 | P1 (rest) | MLB cadence trim — carried over from P0a, still owed | not written | not started |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |

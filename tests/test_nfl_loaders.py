@@ -84,3 +84,32 @@ def test_nextgen_stats_drops_the_season_aggregate_rows(monkeypatch):
     )
     got = nflverse.load_table("nextgen_stats")
     assert got["week"].to_list() == [1, 2], "week=0 season aggregates must be dropped"
+
+
+def test_contracts_drops_upstream_embedded_history(monkeypatch):
+    """season_history/contract_history are 91% of the contracts payload.
+
+    They are upstream's OWN history, and re-snapshotting a full history every
+    day is what Tier B capture exists to replace — our snapshot series already
+    carries the change record. Current deal state is retained.
+    """
+    monkeypatch.setattr(
+        nflverse.nfl, "load_contracts",
+        lambda: pl.DataFrame({
+            "player": ["p"], "apy": [1.0], "is_active": [True],
+            "season_history": [[1]], "contract_history": [[2]],
+        }),
+    )
+    got = nflverse.load_table("contracts")
+    assert "season_history" not in got.columns
+    assert "contract_history" not in got.columns
+    assert got["apy"].to_list() == [1.0], "current deal state must survive"
+
+
+def test_contracts_survives_upstream_dropping_those_columns(monkeypatch):
+    """Tolerant drop — a renamed column must not fail the whole table."""
+    monkeypatch.setattr(
+        nflverse.nfl, "load_contracts",
+        lambda: pl.DataFrame({"player": ["p"], "apy": [2.0]}),
+    )
+    assert nflverse.load_table("contracts")["apy"].to_list() == [2.0]
