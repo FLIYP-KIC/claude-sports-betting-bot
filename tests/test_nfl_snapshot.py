@@ -141,3 +141,38 @@ def test_latest_snapshot_date_is_none_when_every_directory_is_empty():
     (snapshot.RAW_ROOT / "injuries" / "season=2026" /
      "snapshot_date=2026-09-30").mkdir(parents=True)
     assert snapshot.latest_snapshot_date("injuries") is None
+
+
+def test_reading_a_never_captured_table_survives_being_filtered():
+    """The empty LazyFrame needs a schema, or a filtering caller crashes.
+
+    read_snapshots promises a caller mid-season is not crashed by a source
+    that has not started publishing. Without a schema that holds only for a
+    caller who does nothing but .collect(); anyone who filters gets
+    ColumnNotFoundError. P1b's as_of(game_id, ts) filters.
+    """
+    lf = snapshot.read_snapshots("injuries")
+    got = lf.filter(pl.col(snapshot.SNAPSHOT_TS_COL) <= _ts(9)).collect()
+    assert got.height == 0
+
+
+def test_the_empty_read_declares_the_columns_every_row_carries():
+    schema = snapshot.read_snapshots("injuries").collect_schema()
+    assert snapshot.SNAPSHOT_TS_COL in schema
+    assert snapshot.SNAPSHOT_DATE_COL in schema
+
+
+def test_as_of_still_excludes_later_snapshots_across_a_date_boundary():
+    """The hive prefilter must not change as-of semantics.
+
+    Filtering snapshot_date first is strictly coarser than filtering
+    snapshot_ts, so the combined result is identical — this pins that.
+    """
+    snapshot.write_snapshot("injuries", _frame(2026, "Questionable"), _ts(9))
+    snapshot.write_snapshot("injuries", _frame(2026, "Out"), _ts(10))
+
+    # Same calendar day as the second write, but earlier than it.
+    midday = datetime(2026, 9, 10, 6, 0, tzinfo=timezone.utc)
+    got = snapshot.read_snapshots("injuries", as_of=midday).collect()
+    assert got.height == 1
+    assert got["status"][0] == "Questionable"

@@ -119,16 +119,31 @@ def read_snapshots(table: str, as_of: datetime | None = None) -> pl.LazyFrame:
     """Every captured row for ``table``, optionally as of a timestamp.
 
     ``as_of`` is INCLUSIVE: a snapshot taken at exactly that instant was
-    available then. Returns an empty LazyFrame when the table has never been
-    captured, so a caller mid-season is not crashed by a source that has not
-    started publishing yet.
+    available then. Returns an EMPTY-BUT-TYPED LazyFrame when the table has
+    never been captured, so a caller mid-season is not crashed by a source
+    that has not started publishing yet — including a caller that filters,
+    which a bare pl.LazyFrame() would fail with ColumnNotFoundError.
     """
     root = _table_root(table)
     if not root.exists() or not any(root.rglob("*.parquet")):
-        return pl.LazyFrame()
+        # Typed, not bare: a bare pl.LazyFrame() has no schema, so any caller
+        # that filters gets ColumnNotFoundError instead of an empty result.
+        return pl.LazyFrame(
+            schema={
+                SNAPSHOT_TS_COL: pl.Datetime("us", "UTC"),
+                SNAPSHOT_DATE_COL: pl.String,
+            }
+        )
 
     scan = pl.scan_parquet(root / "**/*.parquet", hive_partitioning=True)
     if as_of is not None:
+        # Prune whole partitions first. snapshot_date is a hive key, so this
+        # skips directories without opening them; snapshot_ts is a data column
+        # and can only reach row-group statistics. The date filter is strictly
+        # coarser than the timestamp filter, so the result is unchanged.
+        scan = scan.filter(
+            pl.col(SNAPSHOT_DATE_COL) <= as_of.date().isoformat()
+        )
         scan = scan.filter(pl.col(SNAPSHOT_TS_COL) <= as_of)
     return scan
 
