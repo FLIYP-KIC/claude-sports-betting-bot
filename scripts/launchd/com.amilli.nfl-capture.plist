@@ -4,7 +4,8 @@
   com.amilli.nfl-capture (P1a)
 
   Daily point-in-time capture of the nflverse Tier B tables (injuries,
-  snap_counts, depth_charts, rosters_weekly).
+  snap_counts, depth_charts, rosters_weekly, ff_rankings, players,
+  contracts).
 
   WHY DAILY, AND WHY IT CANNOT BE BACKFILLED: nflverse serves the CURRENT
   state of these tables, never a version history. Measured 2026-08-17 —

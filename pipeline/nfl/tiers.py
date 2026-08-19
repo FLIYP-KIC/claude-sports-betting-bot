@@ -29,17 +29,34 @@ TIER_B = "B"
 CAPTURE_ERA_START = 2026
 
 TIER_MAP: dict[str, str] = {
-    # Tier A — every value is dated by the game itself, so the state at any
-    # earlier timestamp is reconstructable by filtering on game date.
+    # ── Tier A — every row is anchored to a specific game or play, so the
+    # state at any earlier timestamp is reconstructable by filtering on game
+    # date. The anchor is what matters, NOT the presence of a `season` column:
+    # participation has no season column and is still Tier A because it
+    # carries nflverse_game_id and play_id (measured 2026-08-18).
     "schedules": TIER_A,
     "pbp": TIER_A,
     "player_stats": TIER_A,
     "teams": TIER_A,
-    # Tier B — the archive holds only the final revision.
+    "participation": TIER_A,
+    "ff_opportunity": TIER_A,
+    "ftn_charting": TIER_A,
+    "nextgen_stats": TIER_A,
+    "pfr_advstats": TIER_A,
+    "team_stats": TIER_A,
+    "officials": TIER_A,
+    # ── Tier B — describes the world right now, with no game anchor, so the
+    # archive holds only the latest revision. Captured daily; barred from
+    # pre-CAPTURE_ERA_START folds.
     "injuries": TIER_B,
     "snap_counts": TIER_B,
     "depth_charts": TIER_B,
     "rosters_weekly": TIER_B,
+    # Weekly expert consensus, overwritten in place and archived nowhere. The
+    # props-relevant one: an uncaptured week is gone.
+    "ff_rankings": TIER_B,
+    "players": TIER_B,
+    "contracts": TIER_B,
 }
 
 ALL_TABLES = set(TIER_MAP)
