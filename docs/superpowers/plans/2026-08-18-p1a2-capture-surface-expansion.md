@@ -191,6 +191,7 @@ Replace the `TIER_MAP` literal with the following. Leave every other line of the
 — the module docstring, constants, `tier_of`, `assert_backtestable` — exactly as it is.
 
 ```python
+# pipeline/nfl/tiers.py (fragment — replace the TIER_MAP literal only)
 TIER_MAP: dict[str, str] = {
     # ── Tier A — every row is anchored to a specific game or play, so the
     # state at any earlier timestamp is reconstructable by filtering on game
@@ -228,6 +229,7 @@ TIER_MAP: dict[str, str] = {
 Replace the `LOADERS` literal. Leave the module docstring and `load_table` untouched.
 
 ```python
+# pipeline/nfl/nflverse.py (fragment — replace the LOADERS literal only)
 LOADERS = {
     # Tier A — registered so they are tiered and available; not captured daily,
     # because capture.run_capture() defaults to Tier B and these stay

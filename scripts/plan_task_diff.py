@@ -38,13 +38,25 @@ TASK_HEADING = re.compile(r"^##\s+Task\s+(\d+[a-z]?)\s*[:—-]\s*(.+?)\s*$", re.
 
 # A fenced block whose first line names a file, e.g. "# pipeline/nfl/tiers.py".
 # The language tag is optional so ```python and bare ``` both work.
+#
+# An optional parenthesised mode follows the path:
+#   (fragment) — the body must appear verbatim SOMEWHERE in the file, rather
+#                than being the whole file. Plans that edit an existing file
+#                specify fragments; only plans creating new files can give
+#                whole contents. Anything else in the parens is prose and is
+#                ignored, so "(APPEND — leave existing tests alone)" reads as a
+#                fragment too.
 FENCED = re.compile(
     r"^```[a-zA-Z0-9_+-]*\n"      # opening fence
-    r"(#\s*(?P<path>[\w./-]+\.(?:py|toml|cfg|ini|txt|json|md))\s*\n)"  # path line
+    r"#[ \t]*(?P<path>[\w./-]+\.(?:py|toml|cfg|ini|txt|json|md))"  # path
+    r"(?P<mode>[ \t]*\([^)\n]*\))?[ \t]*\n"                        # optional mode
     r"(?P<body>.*?)"
     r"^```\s*$",                   # closing fence
     re.M | re.S,
 )
+
+# Modes that mean "this is part of the file", not "this is the file".
+FRAGMENT_HINTS = ("fragment", "append", "partial", "excerpt", "add", "replace")
 
 
 def split_tasks(plan_text: str) -> dict[str, tuple[str, str]]:
@@ -57,20 +69,53 @@ def split_tasks(plan_text: str) -> dict[str, tuple[str, str]]:
     return out
 
 
-def blocks_in(section: str) -> list[tuple[str, str]]:
-    """(declared path, body) for every file-declaring fenced block.
+def blocks_in(section: str) -> list[tuple[str, str, bool]]:
+    """(declared path, body, is_fragment) for every file-declaring block.
 
     The path comment is part of the plan's prose, not of the intended file
     contents, so it is stripped — implementations are not expected to carry it.
     """
-    return [(m.group("path"), m.group("body")) for m in FENCED.finditer(section)]
+    out = []
+    for m in FENCED.finditer(section):
+        mode = (m.group("mode") or "").lower()
+        is_fragment = any(h in mode for h in FRAGMENT_HINTS)
+        out.append((m.group("path"), m.group("body"), is_fragment))
+    return out
 
 
-def compare(expected: str, actual_path: Path) -> tuple[bool, str]:
+def _norm(text: str) -> list[str]:
+    return [ln.rstrip() for ln in text.rstrip().splitlines()]
+
+
+def compare(expected: str, actual_path: Path, is_fragment: bool) -> tuple[bool, str]:
     if not actual_path.exists():
         return False, f"    MISSING: {actual_path} does not exist"
 
     actual = actual_path.read_text()
+
+    if is_fragment:
+        exp, act = _norm(expected), _norm(actual)
+        if not exp:
+            return True, ""
+        # Does the fragment appear verbatim as a contiguous run of lines?
+        for i in range(len(act) - len(exp) + 1):
+            if act[i:i + len(exp)] == exp:
+                return True, ""
+        # Not found — show what the closest run looks like so the reviewer can
+        # see whether it is a real divergence or just moved.
+        best, best_i = 0.0, 0
+        for i in range(max(1, len(act) - len(exp) + 1)):
+            window = act[i:i + len(exp)]
+            score = difflib.SequenceMatcher(None, exp, window).ratio()
+            if score > best:
+                best, best_i = score, i
+        diff = difflib.unified_diff(
+            exp, act[best_i:best_i + len(exp)],
+            fromfile=f"PLAN fragment for {actual_path.name}",
+            tofile=f"TREE closest run (line {best_i + 1}, {best:.0%} similar)",
+            lineterm="", n=2,
+        )
+        return False, "\n".join(f"    {ln}" for ln in diff)
     # Compare on stripped trailing whitespace per line; a plan block and a real
     # file legitimately differ on the final newline alone.
     exp_lines = [ln.rstrip() for ln in expected.rstrip().splitlines()]
@@ -108,7 +153,9 @@ def main() -> int:
 
     if args.list_tasks:
         for tid, (title, section) in tasks.items():
-            paths = ", ".join(p for p, _ in blocks_in(section)) or "(no code blocks)"
+            paths = ", ".join(
+                f"{p}{' [fragment]' if frag else ''}" for p, _, frag in blocks_in(section)
+            ) or "(no file-declaring code blocks)"
             print(f"  Task {tid}: {title}\n      {paths}")
         return 0
 
@@ -130,13 +177,14 @@ def main() -> int:
         return 0
 
     failures = 0
-    for path, body in blocks:
-        ok, detail = compare(body, args.root / path)
+    for path, body, is_fragment in blocks:
+        ok, detail = compare(body, args.root / path, is_fragment)
+        kind = "fragment" if is_fragment else "whole file"
         if ok:
-            print(f"  MATCH     {path}")
+            print(f"  MATCH     {path}  ({kind})")
         else:
             failures += 1
-            print(f"  DIFFERS   {path}")
+            print(f"  DIFFERS   {path}  ({kind})")
             print(detail)
 
     print()
