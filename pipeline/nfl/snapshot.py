@@ -25,6 +25,7 @@ semantics.
 from __future__ import annotations
 
 import time
+import os
 from datetime import date, datetime
 from pathlib import Path
 
@@ -98,9 +99,19 @@ def write_snapshot(
             / f"{SNAPSHOT_DATE_COL}={snapshot_date_str}"
         )
         partition_dir.mkdir(parents=True, exist_ok=True)
+        # Write to a temp name and rename. os.replace is atomic within a
+        # filesystem, so a reader sees either no file or a complete one —
+        # never a half-written parquet. A crash leaves a *.tmp, which the
+        # *.parquet read glob ignores. Without this a killed write left a
+        # TRUNCATED .parquet, and polars then raised ComputeError on every
+        # later read of that table until a human deleted it. Same fix and
+        # reasoning as data/odds_budget.json.
+        final = partition_dir / filename
+        tmp = partition_dir / f"{filename}.tmp"
         stamped.filter(pl.col("season") == season_value).write_parquet(
-            partition_dir / filename, compression="zstd"
+            tmp, compression="zstd"
         )
+        os.replace(tmp, final)
     return root
 
 
@@ -125,8 +136,11 @@ def read_snapshots(table: str, as_of: datetime | None = None) -> pl.LazyFrame:
 def latest_snapshot_date(table: str) -> date | None:
     """Most recent capture date for ``table``, or None if never captured.
 
-    Used by the capture job's staleness report — a table that silently stopped
-    updating is the failure mode that costs history nobody can get back.
+    Counts a date only if its directory actually holds a parquet file.
+    ``mkdir`` runs before ``write_parquet``, so a write that died leaves the
+    directory behind; treating that as a capture would make this report a
+    success for the exact failure it exists to catch — a table that silently
+    stopped updating, which costs history nobody can get back.
     """
     root = _table_root(table)
     if not root.exists():
@@ -134,7 +148,7 @@ def latest_snapshot_date(table: str) -> date | None:
     dates = [
         p.name.split("=", 1)[1]
         for p in root.rglob(f"{SNAPSHOT_DATE_COL}=*")
-        if p.is_dir()
+        if p.is_dir() and any(p.glob("*.parquet"))
     ]
     if not dates:
         return None

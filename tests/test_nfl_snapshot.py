@@ -1,5 +1,6 @@
 """The raw store is append-only and point-in-time readable."""
 from datetime import datetime, timezone
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -85,3 +86,58 @@ def test_latest_snapshot_date_reports_the_most_recent_capture():
     snapshot.write_snapshot("injuries", _frame(2026, "Out"), _ts(9))
     snapshot.write_snapshot("injuries", _frame(2026, "Out"), _ts(11))
     assert snapshot.latest_snapshot_date("injuries") == _ts(11).date()
+
+
+def test_a_write_that_dies_midway_leaves_no_readable_parquet():
+    """Atomicity: a reader sees a complete file or none, never a torn one.
+
+    Without temp-then-rename, write_parquet writes STRAIGHT to foo.parquet, so
+    a crash, OOM, or full disk leaves a truncated foo.parquet — which matches
+    the read glob and makes polars raise ComputeError on every later read of
+    that table until a human finds and deletes it.
+
+    Note a `.tmp` file is not what this guards: `.tmp` never matched the glob.
+    The hazard is debris at the FINAL path, which is what renaming prevents.
+    """
+    snapshot.write_snapshot("injuries", _frame(2026, "Questionable"), _ts(9))
+
+    def die_after_writing_garbage(self, path, **kw):
+        Path(path).write_bytes(b"PAR1 truncated garbage")
+        raise OSError("simulated: disk full mid-write")
+
+    # A scoped context, NOT the test's monkeypatch fixture: that instance is
+    # shared with the autouse `store` fixture, so undo() would also revert
+    # RAW_ROOT to the real store and silently read the wrong directory.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pl.DataFrame, "write_parquet", die_after_writing_garbage)
+        with pytest.raises(OSError):
+            snapshot.write_snapshot("injuries", _frame(2026, "Out"), _ts(11))
+
+    got = snapshot.read_snapshots("injuries").collect()
+    assert got.height == 1, "the earlier good capture must still be readable"
+    assert got["status"][0] == "Questionable"
+
+
+def test_a_successful_write_leaves_no_temp_files():
+    snapshot.write_snapshot("injuries", _frame(2026, "Out"), _ts(9))
+    assert list(snapshot.RAW_ROOT.rglob("*.tmp")) == []
+
+
+def test_latest_snapshot_date_ignores_a_directory_with_no_data():
+    """mkdir runs before write_parquet, so a failed write leaves an empty dir.
+
+    Reporting that as a successful capture means the staleness check lies about
+    precisely the failure it exists to catch.
+    """
+    snapshot.write_snapshot("injuries", _frame(2026, "Out"), _ts(9))
+    # The debris of a write that died after mkdir.
+    (snapshot.RAW_ROOT / "injuries" / "season=2026" /
+     "snapshot_date=2026-09-30").mkdir(parents=True)
+
+    assert snapshot.latest_snapshot_date("injuries") == _ts(9).date()
+
+
+def test_latest_snapshot_date_is_none_when_every_directory_is_empty():
+    (snapshot.RAW_ROOT / "injuries" / "season=2026" /
+     "snapshot_date=2026-09-30").mkdir(parents=True)
+    assert snapshot.latest_snapshot_date("injuries") is None
