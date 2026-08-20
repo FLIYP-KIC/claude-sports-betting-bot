@@ -20,6 +20,49 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-20 — the MLB cadence item was a RETIMING, not a trim
+
+P0a deferred this as "reducing MLB's cadence (the digest-noon re-fetch)",
+pending a measured per-call cost. With the measurement in hand, both halves of
+the premise turned out to be false, and the change went the other way.
+
+**Cost.** One `get_odds()` call is 2 credits, and the second MLB bot has moved
+off this key. Today's log: `spent 1/18 today | 494 credits left` — two calls
+against an allowance of eighteen. The second pass is ~12% of the monthly
+budget, not a scarcity problem. `orchestrate_daily_picks` is deterministic
+unless `ORCHESTRATOR_LLM=1`, so its marginal LLM cost is the Haiku veto sweep
+and the explainer only.
+
+**Redundancy.** Across 12 logged `digest-noon` runs reaching the save step, 6
+produced net-new picks — 9 in total. `save_picks` already dedupes on
+(sport, event, selection, game_date), so those are additions, not
+double-counts.
+
+**Mechanism.** `mlb_alpha` abstains on missing starter data, `blend` reads
+`None` as `w=0`, and a pure market anchor cannot diverge from the books. No
+confirmed starter means no pick, not a weak pick. MLB confirms probables
+through the morning — so the second pass finds picks *because* it runs later.
+The 09:00 run was still abstaining on four games for missing starter data.
+
+**Decision.** Retime 09:00 → 11:00 local (14:00 ET) rather than delete. Keep
+the `digest-noon` Label: a launchd Label is the job's identity, and a
+half-applied rename leaves two jobs running, each spending credits. Accept
+losing the 13:05 ET day-game cohort, which `_game_is_valid` drops as already
+underway — those games have the least starter-confirmation time.
+
+**Also added:** `tests/test_launchd_plists.py`, the first tests to read
+`scripts/launchd/` at all. Guards the TCC log-path outage, dead entrypoints,
+Label/filename mismatch, and hour collisions between the two `run_daily.py`
+passes.
+
+**Not installed.** The plist is committed only. Loading it is the user's:
+
+```bash
+launchctl bootout gui/$(id -u)/com.amilli.digest-noon
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amilli.digest-noon.plist
+```
+
+
 ### 2026-08-20 — P1b: the feature store, and why a denylist was not enough
 
 `as_of(game_id, ts)` is the only supported way to obtain a feature vector.
@@ -758,6 +801,16 @@ plan for the per-task walk (785 → 814 → 756).
 
 ## Gotchas
 
+- **`scripts/plan_task_diff.py` will not see a plan written by the `writing-plans`
+  skill without two edits.** Its `TASK_HEADING` regex is `^##\s+Task`, so the
+  skill's `### Task N` headings parse as **zero tasks** and `--list` exits 2. And
+  `FENCED` only matches a code block whose first line is a `# path/to/file.py`
+  comment, which the tool strips before comparing — without it, every block is
+  invisible and the task reports "no file-declaring code blocks", silently
+  losing the byte-for-byte check that makes three-agent review affordable.
+  Fix both while writing the plan. Note `.plist` is not in the extension
+  allowlist (`py|toml|cfg|ini|txt|json|md`), so plist edits stay hand-verified.
+
 - **`data/nfl/` is gitignored, so the NFL store does NOT travel with the branch.** The
   P1a live snapshots and the 23 MB baseline backfill were written inside the
   **worktree**, not the main checkout. Production runs from the main checkout by
@@ -834,7 +887,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P1a-2 | Capture surface expansion — 8 → 18 tables, 7 captured daily | [plan](docs/superpowers/plans/2026-08-18-p1a2-capture-surface-expansion.md) | **complete** 2026-08-19 (852 → 862 tests) |
 | P1a-3 | Snapshot store hardening — atomic writes, honest staleness, typed empty read, partition pruning, isolated write failures | [plan](docs/superpowers/plans/2026-08-19-p1a3-snapshot-store-hardening.md) | **complete** 2026-08-19 (862 → 877 tests) |
 | P1b | Feature store `as_of(game_id, ts)`, column-leak allowlist, leakage/point-in-time/import-boundary gates | [plan](docs/superpowers/plans/2026-08-20-p1b-feature-store.md) | **complete** 2026-08-20 (877 → 916 tests) |
-| P1 (rest) | MLB cadence trim — carried over from P0a, still owed | not written | not started |
+| P1 (rest) | MLB cadence **retiming** (not a trim — see Decisions) — second pass 09:00 → 11:00 local, launchd invariant tests | [spec](docs/superpowers/specs/2026-08-20-mlb-cadence-retiming-design.md) · [plan](docs/superpowers/plans/2026-08-20-mlb-cadence-retiming.md) | **complete** 2026-08-20 (921 → 941 tests); plist committed, **not installed** |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
