@@ -113,14 +113,17 @@ Streamlit app. Three tabs: Performance (bankroll chart + sport P&L), All Bets (s
 
 **There is no cloud scheduler. The `trigger/` directory was deleted 2026-08-15.**
 
-Production runs entirely from this checkout on the Mac via five launchd jobs
-(`scripts/launchd/*.plist`, installed by `scripts/install_launchd.sh`). Times
-are the Mac's LOCAL clock — launchd has no timezone field:
+Production runs entirely from this checkout on the Mac via launchd
+(`scripts/launchd/*.plist`, installed by `scripts/install_launchd.sh`). Six
+plists are committed; five are installed — `nfl-capture` is committed but not
+yet loaded (P1a). Times are the Mac's LOCAL clock — launchd has no timezone
+field, so the ET targets are hand-converted in each plist's header:
 
 | Job | Local time | Action |
 |---|---|---|
 | `com.amilli.picks-morning` | 07:00 daily | `run_daily.py` — picks, digest, Sheets sync |
-| `com.amilli.digest-noon` | 09:00 daily | `run_daily.py` — second pass, idempotency-guarded |
+| `com.amilli.digest-noon` | 11:00 daily | `run_daily.py` — second pass, timed for confirmed MLB starters |
+| `com.amilli.nfl-capture` | 08:00 daily | `nfl_capture.py` — Tier B snapshots (committed, **not installed**) |
 | `com.amilli.close-capture` | 15:45 daily | `capture_closing.py` — CLV close leg (silent) |
 | `com.amilli.autograde-nightly` | 22:30 daily | `auto_grade.py` — grade, snapshot, Sheets results |
 | `com.amilli.weekly-summary` | Mon 07:30 | `weekly_summary.py` |
