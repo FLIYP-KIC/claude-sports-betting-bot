@@ -36,7 +36,12 @@ RUSH_WEIGHT = 0.25
 # Opponent adjustment is a fixed-point iteration: subtract opponent strength,
 # recompute, repeat. It converges fast on a connected schedule; the cap is a
 # guard against a pathological frame, not a tuning knob.
-_MAX_ITERATIONS = 25
+# Measured: the previous cap of 25 was ALWAYS the exit condition — the
+# tolerance never bound, on any season or walk-forward week, because the solve
+# needs 27-28 passes. A cap that always fires is not a guard, it is an
+# undocumented iteration count. 100 leaves real headroom, and an unconverged
+# exit now raises instead of silently returning a partial answer.
+_MAX_ITERATIONS = 100
 _TOLERANCE = 1e-6
 
 EARLY_DOWNS = (1, 2)
@@ -61,13 +66,24 @@ def early_downs(df: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def composite(epa: float, success_rate: float) -> float:
+# League-average early-down pass/run success rate, measured 2021-2025
+# (0.4361, season range 0.4257-0.4397). Centring here means a split reads as
+# "above/below average" rather than carrying a constant offset. The exact value
+# cancels in team_rating (offense and defense centre against each other), so it
+# affects how an individual split READS, not what the rating computes.
+LEAGUE_SUCCESS_RATE = 0.4361
+
+
+def composite(epa, success_rate):
     """Blend EPA/play with success rate into one efficiency number.
 
-    Success rate is centred on 0.45 — roughly league average — so the blend
-    adds signal rather than a constant offset.
+    Polymorphic over floats and polars expressions, so `_side` uses this exact
+    function rather than a copy — a copy is how the tested version and the live
+    version drift apart without anything failing.
     """
-    return (1 - SUCCESS_WEIGHT) * epa + SUCCESS_WEIGHT * (success_rate - 0.45)
+    return (1 - SUCCESS_WEIGHT) * epa + SUCCESS_WEIGHT * (
+        success_rate - LEAGUE_SUCCESS_RATE
+    )
 
 
 def _side(df: pl.DataFrame, team_col: str, sign: float) -> pl.DataFrame:
@@ -77,12 +93,11 @@ def _side(df: pl.DataFrame, team_col: str, sign: float) -> pl.DataFrame:
         pl.col("success").mean().alias("sr"),
         pl.len().alias("plays"),
     )
+    # Calls composite() rather than reimplementing it. They had drifted apart
+    # invisibly: composite() had no production caller, so every test of it was
+    # testing dead code while the live formula sat inline here, untested.
     return grouped.with_columns(
-        (
-            sign
-            * ((1 - SUCCESS_WEIGHT) * pl.col("epa")
-               + SUCCESS_WEIGHT * (pl.col("sr") - 0.45))
-        ).alias("value")
+        (sign * composite(pl.col("epa"), pl.col("sr"))).alias("value")
     ).rename({team_col: "team"})
 
 
@@ -120,50 +135,68 @@ def raw_splits(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def opponent_adjusted(df: pl.DataFrame) -> pl.DataFrame:
-    """Four-way splits adjusted for schedule strength.
+    """Four-way splits adjusted for schedule strength, on BOTH sides.
 
-    Raw EPA rewards an easy schedule. This subtracts the opponent's strength
-    from every play and re-solves until the ratings stop moving: an offense
-    that posted +0.20 against a defense holding everyone else to -0.40 ends up
-    rated far above one that posted +0.20 against a defense everyone lights up.
+    Raw EPA rewards an easy schedule. Each iteration re-derives offense from
+    EPA credited back for the defenses faced, and defense from EPA debited for
+    the offenses faced — both computed from the ORIGINAL play EPA using the
+    previous iteration's ratings.
+
+    That last detail is the whole correctness of it. An earlier version mutated
+    one frame and recomputed both sides from it, so each defensive rating was
+    derived from EPA its own previous rating had already adjusted — a per-team
+    self-recursion, not a schedule solve. Measured: two defenses with identical
+    raw allowed EPA, one having faced only elite offenses and the other only
+    terrible ones, came out bit-identical. The defensive splits carried no
+    schedule information at all while being labelled adjusted.
     """
     plays = early_downs(df)
     if plays.is_empty():
         return raw_splits(plays)
 
-    adjusted = plays
-    previous: pl.DataFrame | None = None
-    for _ in range(_MAX_ITERATIONS):
-        current = raw_splits(adjusted)
-        if previous is not None:
-            joined = current.join(
-                previous, on="team", how="inner", suffix="_prev"
-            )
-            deltas = [
-                joined.select((pl.col(c) - pl.col(f"{c}_prev")).abs().max()).item()
-                for c in ("pass_off", "rush_off", "pass_def", "rush_def")
-            ]
-            worst = max((d for d in deltas if d is not None), default=None)
-            if worst is not None and worst < _TOLERANCE:
-                break
-        previous = current
-
-        # Subtract the defense's strength from each offensive play, and the
-        # offense's from each defensive play. Defense ratings are already
-        # sign-flipped, so a strong defense subtracts a positive amount.
-        def_strength = current.select(
-            pl.col("team").alias("defteam"),
-            ((pl.col("pass_def") + pl.col("rush_def")) / 2).alias("_def_adj"),
-        )
-        adjusted = (
-            plays.join(def_strength, on="defteam", how="left")
-            .with_columns(
-                (pl.col("epa") + pl.col("_def_adj").fill_null(0.0)).alias("epa")
-            )
-            .drop("_def_adj")
+    current = raw_splits(plays)
+    for iteration in range(_MAX_ITERATIONS):
+        strength = current.select(
+            pl.col("team"),
+            ((pl.col("pass_off") + pl.col("rush_off")) / 2).alias("_off"),
+            ((pl.col("pass_def") + pl.col("rush_def")) / 2).alias("_def"),
         )
 
-    return raw_splits(adjusted)
+        # Offense: credit back what the defenses faced suppressed.
+        off_view = plays.join(
+            strength.select(pl.col("team").alias("defteam"), pl.col("_def")),
+            on="defteam", how="left",
+        ).with_columns((pl.col("epa") + pl.col("_def").fill_null(0.0)).alias("epa"))
+
+        # Defense: debit what the offenses faced would have gained anyway.
+        def_view = plays.join(
+            strength.select(pl.col("team").alias("posteam"), pl.col("_off")),
+            on="posteam", how="left",
+        ).with_columns((pl.col("epa") - pl.col("_off").fill_null(0.0)).alias("epa"))
+
+        off = _pivot(_side(off_view, "posteam", 1.0), "pass_off", "rush_off")
+        dfn = _pivot(_side(def_view, "defteam", -1.0), "pass_def", "rush_def")
+        nxt = (
+            off.join(dfn, on="team", how="full", coalesce=True)
+            .fill_null(0.0)
+            .sort("team")
+        )
+
+        joined = nxt.join(current, on="team", how="inner", suffix="_prev")
+        deltas = [
+            joined.select((pl.col(c) - pl.col(f"{c}_prev")).abs().max()).item()
+            for c in ("pass_off", "rush_off", "pass_def", "rush_def")
+        ]
+        worst = max((d for d in deltas if d is not None), default=0.0)
+        current = nxt
+        if worst < _TOLERANCE:
+            return current
+
+    raise RuntimeError(
+        f"opponent adjustment did not converge in {_MAX_ITERATIONS} iterations "
+        f"(residual {worst:.2e} > {_TOLERANCE:.0e}). Returning a partial solve "
+        "would be a silently wrong rating, so this raises instead."
+    )
 
 
 def team_rating(splits: pl.DataFrame) -> pl.DataFrame:

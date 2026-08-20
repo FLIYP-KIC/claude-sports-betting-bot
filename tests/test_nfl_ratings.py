@@ -132,3 +132,79 @@ def test_an_empty_frame_returns_no_ratings_rather_than_raising():
     """Week 1 before any game is played is a real state, not an error."""
     out = ratings.opponent_adjusted(_plays([]).clear())
     assert out.height == 0
+
+
+def test_opponent_adjustment_lifts_a_defense_that_faced_tough_offenses():
+    """Defense must be schedule-adjusted too, not just offense.
+
+    An earlier version mutated one frame and recomputed both sides from it, so
+    each defense was adjusted by its OWN previous rating — a self-recursion.
+    Measured then: these two came out bit-identical despite opposite schedules.
+    """
+    rows = []
+    # D1 holds three elite offenses to 0.00.
+    for o in ("E1", "E2", "E3"):
+        rows += [{"posteam": o, "defteam": "D1", "epa": 0.0}] * 20
+        rows += [{"posteam": o, "defteam": "X", "epa": 0.30}] * 20
+    # D2 lets three bad offenses reach 0.00.
+    for o in ("B1", "B2", "B3"):
+        rows += [{"posteam": o, "defteam": "D2", "epa": 0.0}] * 20
+        rows += [{"posteam": o, "defteam": "X", "epa": -0.30}] * 20
+
+    adj = ratings.opponent_adjusted(_plays(rows))
+    d1 = adj.filter(pl.col("team") == "D1")["pass_def"][0]
+    d2 = adj.filter(pl.col("team") == "D2")["pass_def"][0]
+    assert d1 > d2, (
+        "identical raw allowed EPA against tougher offenses must rate higher; "
+        "equal values mean defense is not schedule-adjusted at all"
+    )
+
+
+def test_team_rating_moves_with_defense():
+    """Deleting defense from team_rating once left the whole suite green."""
+    splits = pl.DataFrame({
+        "team": ["AAA", "BBB"],
+        "pass_off": [0.1, 0.1], "rush_off": [0.0, 0.0],
+        "pass_def": [0.2, -0.2], "rush_def": [0.0, 0.0],
+    })
+    out = ratings.team_rating(splits)
+    a = out.filter(pl.col("team") == "AAA")["rating"][0]
+    b = out.filter(pl.col("team") == "BBB")["rating"][0]
+    assert a > b, "a better defense must produce a better team rating"
+
+
+def test_team_rating_moves_with_rushing():
+    splits = pl.DataFrame({
+        "team": ["AAA", "BBB"],
+        "pass_off": [0.1, 0.1], "rush_off": [0.3, -0.3],
+        "pass_def": [0.0, 0.0], "rush_def": [0.0, 0.0],
+    })
+    out = ratings.team_rating(splits)
+    assert (out.filter(pl.col("team") == "AAA")["rating"][0]
+            > out.filter(pl.col("team") == "BBB")["rating"][0])
+
+
+def test_the_adjustment_actually_reaches_tolerance_not_the_cap():
+    """The old cap of 25 was ALWAYS the exit — the tolerance never bound.
+
+    A cap that always fires is an undocumented iteration count, not a guard.
+    An unconverged exit now raises, so reaching here at all proves convergence.
+    """
+    rows = []
+    for o in ("AAA", "BBB", "CCC", "DDD"):
+        for d in ("AAA", "BBB", "CCC", "DDD"):
+            if o != d:
+                rows += [{"posteam": o, "defteam": d, "epa": 0.1}] * 5
+    ratings.opponent_adjusted(_plays(rows))  # raises if it hits the cap
+
+
+def test_composite_is_the_single_implementation(monkeypatch):
+    """_side must CALL composite, not carry a copy of the formula.
+
+    While it carried a copy, every test of composite() tested dead code and the
+    live formula was unguarded — deleting the success-rate term from the live
+    path left the suite green.
+    """
+    monkeypatch.setattr(ratings, "composite", lambda epa, sr: epa * 0 + 99.0)
+    out = ratings.raw_splits(_plays([{"posteam": "AAA", "defteam": "BBB"}]))
+    assert out.filter(pl.col("team") == "AAA")["pass_off"][0] == 99.0
