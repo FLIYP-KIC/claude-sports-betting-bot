@@ -167,3 +167,36 @@ def test_as_of_requires_a_timezone_aware_ts(monkeypatch):
 
 def test_the_package_exports_only_as_of():
     assert features.__all__ == ["as_of"]
+
+
+def test_a_post_kickoff_ts_is_refused_by_default(monkeypatch):
+    """Almost always a harness bug — the close time, or an off-by-one week.
+
+    The vector would still be honestly as-of ts, so this is not a leak in
+    itself. It is a vector nobody could have acted on, which is worse to get
+    silently than loudly.
+    """
+    monkeypatch.setattr(features._raw, "load_schedules", lambda: _schedule_row())
+    with pytest.raises(ValueError, match="after kickoff"):
+        features.as_of("2026_01_KC_BUF", _ts(20))
+
+
+def test_post_kickoff_is_allowed_when_explicitly_requested(monkeypatch):
+    """CLV grading legitimately reads after the game."""
+    monkeypatch.setattr(features._raw, "load_schedules", lambda: _schedule_row())
+    vec = features.as_of("2026_01_KC_BUF", _ts(20), allow_post_kickoff=True)
+    assert vec["game_id"] == "2026_01_KC_BUF"
+
+
+def test_kickoff_uses_the_published_eastern_gametime(monkeypatch):
+    """gametime is Eastern with no zone marker; 20:20 ET is 00:20Z next day."""
+    row = _schedule_row().with_columns(pl.lit("20:20").alias("gametime"))
+    monkeypatch.setattr(features._raw, "load_schedules", lambda: row)
+
+    # 2026-09-13 23:00Z is 19:00 ET — before a 20:20 ET kickoff.
+    before = datetime(2026, 9, 13, 23, 0, tzinfo=timezone.utc)
+    assert features.as_of("2026_01_KC_BUF", before)["game_id"]
+
+    # 2026-09-14 01:00Z is 21:00 ET — after it.
+    with pytest.raises(ValueError, match="after kickoff"):
+        features.as_of("2026_01_KC_BUF", datetime(2026, 9, 14, 1, 0, tzinfo=timezone.utc))

@@ -1,8 +1,17 @@
-"""Nothing outside pipeline/nfl/features/ may import _raw.
+"""Nothing outside pipeline/nfl/features/ may TOUCH _raw.
 
-Python cannot make the wrong import impossible, only loud. This AST scan IS
+Python cannot make the wrong access impossible, only loud. This AST scan IS
 the enforcement mechanism — module privacy by leading underscore is a
 convention that nothing checks.
+
+It covers attribute access as well as imports, because `features/__init__.py`
+does `from . import _raw` and so publishes `_raw` as a package attribute:
+`features._raw.load_schedules()` is a fully unfiltered read that no import
+statement announces. That is the EASIER wrong path, not an exotic one — this
+suite's own fixtures reach for it to monkeypatch.
+
+tests/ is exempt for exactly that reason: a test that patches _raw is
+substituting a stub, not reading raw data. Production code has no such excuse.
 """
 import ast
 from pathlib import Path
@@ -12,6 +21,10 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 FEATURES_PKG = REPO / "pipeline" / "nfl" / "features"
 SKIP_DIRS = {".venv", ".git", "__pycache__", "node_modules", ".claude", "data"}
+# Tests legitimately reference _raw to monkeypatch it — that substitutes a
+# stub rather than reading unfiltered data. Kept narrow and explicit so the
+# exemption cannot quietly widen.
+EXEMPT_DIRS = {"tests"}
 
 
 def _modules():
@@ -34,6 +47,14 @@ def _modules():
         yield path
 
 
+def _production_modules():
+    """Modules held to the full rule, including attribute access."""
+    for path in _modules():
+        if set(path.relative_to(REPO).parts) & EXEMPT_DIRS:
+            continue
+        yield path
+
+
 def _imports_raw(path: Path) -> bool:
     try:
         tree = ast.parse(path.read_text(), filename=str(path))
@@ -50,6 +71,44 @@ def _imports_raw(path: Path) -> bool:
             if any(a.name.endswith("features._raw") for a in node.names):
                 return True
     return False
+
+
+def _touches_raw(path: Path) -> bool:
+    """Imports OR attribute access — `features._raw.anything`."""
+    if _imports_raw(path):
+        return True
+    try:
+        tree = ast.parse(path.read_text(), filename=str(path))
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(n, ast.Attribute) and n.attr == "_raw" for n in ast.walk(tree)
+    )
+
+
+def test_no_production_module_touches_raw_even_without_importing_it():
+    """features._raw.load_schedules() is an unfiltered read with no import.
+
+    The import-only scan cannot see it, and it is the easier wrong path — the
+    package publishes _raw as an attribute via `from . import _raw`.
+    """
+    offenders = [
+        str(p.relative_to(REPO)) for p in _production_modules() if _touches_raw(p)
+    ]
+    assert offenders == [], (
+        f"these modules reach into the private raw layer: {offenders}. "
+        "Use features.as_of(game_id, ts)."
+    )
+
+
+def test_the_attribute_scan_catches_what_the_import_scan_misses(tmp_path):
+    sneaky = tmp_path / "sneaky.py"
+    sneaky.write_text(
+        "from pipeline.nfl import features\n"
+        "df = features._raw.load_schedules()\n"
+    )
+    assert not _imports_raw(sneaky), "import scan should miss this"
+    assert _touches_raw(sneaky), "attribute scan must catch it"
 
 
 def test_no_module_outside_the_features_package_imports_raw():

@@ -45,6 +45,20 @@ die. Tier B keys are OMITTED, never zeroed, and the returned dict raises on
 `.get("home_injuries_out", 0)` rather than fabricating. Omission is only a
 guarantee if reading past it is loud.
 
+**The boundary covers attribute access, not just imports.** `features/__init__.py`
+does `from . import _raw`, publishing it as a package attribute — so
+`features._raw.load_schedules()` is a fully unfiltered read that no import
+statement announces, and it is the EASIER wrong path. The scan flags it for
+production code; `tests/` is exempt because a test patching `_raw` substitutes a
+stub rather than reading raw data.
+
+**A post-kickoff `ts` is refused unless asked for.** Such a vector is still
+honestly as-of `ts`, so it is not a leak — but it is a vector nobody could have
+acted on, and it is almost always a harness bug (the close time, an off-by-one
+week). `allow_post_kickoff=True` is what CLV grading uses. Kickoff is built from
+`gameday` plus `gametime` read as US Eastern, falling back to end-of-gameday for
+the 259 rows with no slot assigned.
+
 **`as_of` serves Tier A for every season.** An earlier draft called
 `assert_backtestable()` and so refused every pre-2026 game outright — which
 would have made the P2-P4 backtest impossible, since the store is the only way
