@@ -7,6 +7,7 @@ log anything. Nothing else in the suite looks at these files.
 """
 from __future__ import annotations
 
+import os
 import plistlib
 from pathlib import Path
 
@@ -61,6 +62,13 @@ def test_every_plist_parses_with_required_keys(path: Path) -> None:
         f"by Label, so a mismatch with the filename makes install and uninstall "
         f"target different jobs."
     )
+    schedule = data["StartCalendarInterval"]
+    for key in ("Hour", "Minute"):
+        assert isinstance(schedule.get(key), int), (
+            f"{path.name} declares {key}={schedule.get(key)!r}. launchd wants an "
+            f"integer; plistlib and `plutil -lint` both accept <string> without "
+            f"complaint, so a quoted number schedules nothing and reports nothing."
+        )
 
 
 @pytest.mark.parametrize("path", _plist_paths(), ids=lambda p: p.name)
@@ -101,11 +109,24 @@ def test_program_arguments_reference_existing_entrypoints(path: Path) -> None:
 
 
 def test_run_daily_passes_have_distinct_hours() -> None:
-    """Two passes on the same hour would race for one day's credit allowance."""
+    """Two passes on the same hour would race for one day's credit allowance.
+
+    The path is normalized before comparison. An exact string compare let any
+    other spelling of the same file — "./run_daily.py", "scripts/../run_daily.py",
+    or a case variant on case-insensitive APFS — skip its plist silently, which
+    exempted a real collision while the suite stayed green.
+    """
     hours: dict[int, str] = {}
     for path in _plist_paths():
         data = _load(path)
-        if _repo_relative(data["ProgramArguments"][1]) != "run_daily.py":
+        args = data["ProgramArguments"]
+        assert len(args) >= 2, f"{path.name} needs an interpreter and a script"
+        relative = _repo_relative(args[1])
+        assert relative, (
+            f"{path.name} script path {args[1]!r} does not contain "
+            f"{CHECKOUT_DIR_NAME!r} — cannot tell which entrypoint it runs."
+        )
+        if os.path.normpath(relative).casefold() != "run_daily.py":
             continue
         hour = data["StartCalendarInterval"]["Hour"]
         assert hour not in hours, (

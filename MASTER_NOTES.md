@@ -801,6 +801,18 @@ plan for the per-task walk (785 → 814 → 756).
 
 ## Gotchas
 
+- **`com.amilli.nfl-capture` is LOADED in production but is not in
+  `install_launchd.sh`'s `LABELS` array.** Measured 2026-08-20: `launchctl list`
+  shows all six jobs; the job ran at 08:00 that day, exit 0. MASTER_NOTES and
+  CLAUDE.md both said "committed, not installed" — both were wrong, because
+  `install_all()` globs `"$PLIST_SRC_DIR"/*.plist` with no filtering while
+  `print_status` and `--uninstall` iterate `LABELS`. So the glob installed it
+  and the array cannot see it: it is **invisible to status and orphaned on
+  uninstall** — the script's own comment names this as what happened to
+  close-capture before 2026-07-17. Fix by adding the label to `LABELS`, or by
+  moving the plist out of `scripts/launchd/` if it is not wanted yet. Not done
+  here: whether NFL capture should run is the NFL workstream's call.
+
 - **`scripts/plan_task_diff.py` will not see a plan written by the `writing-plans`
   skill without two edits.** Its `TASK_HEADING` regex is `^##\s+Task`, so the
   skill's `### Task N` headings parse as **zero tasks** and `--list` exits 2. And
@@ -883,7 +895,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P0a | Unbypassable credit guard, dead-code purge, book/cost probe | [plan](docs/superpowers/plans/2026-08-15-p0a-credit-guard-and-purge.md) | **merged + deployed** 2026-08-17 (PR #8, `344d350`) |
 | P0b-1 | Retire the parked sports and the LLM pick path | [plan](docs/superpowers/plans/2026-08-17-p0b1-retire-parked-sports.md) | **complete** 2026-08-17 (842 → 825 tests) |
 | P0b-2 | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | — | **WON'T DO** — closed 2026-08-18, see Decisions |
-| P1a | Feature tiering, append-only point-in-time store, Tier B capture + schedule | [plan](docs/superpowers/plans/2026-08-17-p1a-nfl-snapshot-capture.md) | **complete** 2026-08-18 (825 → 852 tests); plist committed, **not installed** |
+| P1a | Feature tiering, append-only point-in-time store, Tier B capture + schedule | [plan](docs/superpowers/plans/2026-08-17-p1a-nfl-snapshot-capture.md) | **complete** 2026-08-18 (825 → 852 tests); plist **is installed** — verified 2026-08-20, see Gotchas |
 | P1a-2 | Capture surface expansion — 8 → 18 tables, 7 captured daily | [plan](docs/superpowers/plans/2026-08-18-p1a2-capture-surface-expansion.md) | **complete** 2026-08-19 (852 → 862 tests) |
 | P1a-3 | Snapshot store hardening — atomic writes, honest staleness, typed empty read, partition pruning, isolated write failures | [plan](docs/superpowers/plans/2026-08-19-p1a3-snapshot-store-hardening.md) | **complete** 2026-08-19 (862 → 877 tests) |
 | P1b | Feature store `as_of(game_id, ts)`, column-leak allowlist, leakage/point-in-time/import-boundary gates | [plan](docs/superpowers/plans/2026-08-20-p1b-feature-store.md) | **complete** 2026-08-20 (877 → 916 tests) |
