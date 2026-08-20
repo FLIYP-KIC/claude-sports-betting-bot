@@ -20,6 +20,36 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-19 — P1a-3: the snapshot store is now safe to run unattended
+
+All five items deferred from P1a are closed. They were deferred deliberately to keep
+P1a to its plan; they came due when the launchd job started running unattended over
+seven tables daily, which is the context where a killed write actually happens.
+
+- **Writes are atomic.** `write_parquet` wrote straight to its destination, so a crash
+  left a *truncated* `.parquet` — which matches the read glob, so polars raised
+  `ComputeError` on every later read of that table until a human deleted it. Writes now
+  go to a temp name and `os.replace` into place. Verified by `kill -9` on a real
+  seven-table capture: **zero tables broken, zero debris.**
+- **`latest_snapshot_date()` is honest.** It read directory names, and `mkdir` runs
+  *before* `write_parquet`, so a failed write reported the table as fresh — the one
+  failure the staleness report exists to catch was the one it misreported.
+- **The empty read is typed**, so a caller that filters gets an empty result rather
+  than `ColumnNotFoundError`. P1b's `as_of(game_id, ts)` filters.
+- **`as_of` prunes partitions** via the `snapshot_date` hive key.
+- **`rosters_weekly`** was pinned by P1a-2's literal Tier B test.
+
+**A write failure no longer costs the day.** `capture.run_capture()` isolated *loader*
+failures but not *write* failures, so one full disk aborted the run and every table
+after it lost the day entirely — while `format_report()`, which exists to report
+exactly that, never ran. Writes are now isolated per table, and the report distinguishes
+`FAILED` from an out-of-season `EMPTY`. Calling a disk-full "Normal out of season" is
+how a broken job goes unnoticed for a week.
+
+**`snapshot_ts` must be timezone-aware.** The read path now declares it as UTC, so a
+naive stamp is refused at write rather than silently reinterpreted.
+
+
 ### 2026-08-19 — P1a-2: tier by GAME ANCHOR, not by the presence of a `season` column
 
 nflverse exposes 25 loaders; P1a registered 8. Ten more are now registered so the
@@ -250,28 +280,6 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 > Every entry names the phase that owes it. Nothing here is cancelled.
 
-### Snapshot-store hardening — reviewed, deliberately deferred (owed by P1b)
-
-Code review of P1a surfaced these in `pipeline/nfl/snapshot.py`. One was fixed
-(a null `season` silently dropped the row — `9792280`); the rest were consciously
-deferred to keep P1a to the plan. **They matter most before the launchd job runs
-unattended**, since that is the context where a killed write actually happens:
-
-- **Writes are not atomic.** A crash, OOM, or full disk mid-write leaves a truncated
-  parquet that breaks *all* reads for that table. `data/odds_budget.json` already uses
-  `os.replace` for exactly this — same fix, same reason.
-- **`latest_snapshot_date()` reports success for a failed write.** It reads directory
-  names, and `mkdir` runs *before* `write_parquet`. The one failure it exists to catch
-  — a table that silently stopped updating — is the one it misreports.
-- **`rosters_weekly` is the only Tier B table no test pins.** Flipping it to Tier A
-  leaves the whole suite green *and* silently drops it from the default capture set,
-  because that set is derived from `TIER_MAP`. Both halves are silent.
-- **The empty `LazyFrame` has no schema**, so a caller that filters gets
-  `ColumnNotFoundError` rather than an empty result. P1b's `as_of()` will filter.
-- **`as_of` does not prune files** — it filters on a data column, so all partitions are
-  scanned. A hive prefilter on `snapshot_date` first cuts 40 sources to 3. P1b makes
-  this the hot path.
-
 ### Tier B features — excluded from backtest, NOT from the model
 **Owed by:** P1 (capture), P2 (QB), P4 (pricing), P6 (news/inactives), P7 (usage)
 **Spec:** §6.4.1
@@ -360,6 +368,26 @@ run is verified green.**
 ---
 
 ## Measured facts
+
+### 2026-08-19 — a UTC/local date mismatch silently dropped rows (caught in review)
+
+The `as_of` partition-pruning optimisation compared `snapshot_date` — a **UTC**
+calendar date — against `as_of.date()`, which is the **local** date. For any
+negative-offset `as_of` the date filter names an earlier day than the timestamp filter
+admits, and rows vanish **with no error**.
+
+Measured: a `2026-09-14T00:30Z` capture — Saturday 20:30 ET, exactly the
+Sunday-inactives window this store exists for — disappeared when read as-of
+`2026-09-13T21:00-04:00`.
+
+Not exotic: this Mac's own local zone is **MST (-07:00)**, so
+`datetime.now().astimezone()` triggers it, as does `datetime.fromisoformat` on any
+Eastern kickoff time. `as_of` is normalised to UTC before both filters now.
+
+**The general lesson:** an optimisation justified as "strictly coarser, so results are
+unchanged" is a *claim about semantics*, and it needs a test that would fail if it were
+false. There wasn't one — the mutant that removed the prefilter entirely stayed green.
+
 
 ### 2026-08-19 — two capture bugs review caught that reading did not
 
@@ -697,6 +725,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P0b-2 | `src/` restructure, `run_daily.py` → `src/cli.py`, launchd plists | — | **WON'T DO** — closed 2026-08-18, see Decisions |
 | P1a | Feature tiering, append-only point-in-time store, Tier B capture + schedule | [plan](docs/superpowers/plans/2026-08-17-p1a-nfl-snapshot-capture.md) | **complete** 2026-08-18 (825 → 852 tests); plist committed, **not installed** |
 | P1a-2 | Capture surface expansion — 8 → 18 tables, 7 captured daily | [plan](docs/superpowers/plans/2026-08-18-p1a2-capture-surface-expansion.md) | **complete** 2026-08-19 (852 → 862 tests) |
+| P1a-3 | Snapshot store hardening — atomic writes, honest staleness, typed empty read, partition pruning, isolated write failures | [plan](docs/superpowers/plans/2026-08-19-p1a3-snapshot-store-hardening.md) | **complete** 2026-08-19 (862 → 877 tests) |
 | P1b | Feature store `as_of(game_id, ts)`, leakage tests, import boundary, weather ingest | not written | not started |
 | P1 (rest) | MLB cadence trim — carried over from P0a, still owed | not written | not started |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
