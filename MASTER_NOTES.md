@@ -20,6 +20,38 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-20 — P1b: the feature store, and why a denylist was not enough
+
+`as_of(game_id, ts)` is the only supported way to obtain a feature vector.
+Raw unfiltered reads live in a private `_raw` module; an AST scan over the repo
+is the enforcement, because a leading underscore is a convention nothing checks.
+
+**Two leaks, not one.** TIME (a row observed after the bet) is closed by
+`snapshot_ts <= ts`. COLUMN (a value nobody could know pre-game) is the one that
+looks safe — `schedules` is legitimately Tier A and carries the final score, the
+closing line, the QB who actually played, and the realised temperature.
+
+**The column boundary is an ALLOWLIST, derived by measurement.** The first
+version was a hand-written denylist of 5 columns. It missed 11 real leaks,
+including `home_qb_name` and `temp`, and a vector for a game priced ten days out
+carried `home_qb_name = 'Mitch Trubisky'`. The empirical test is that a column
+100% null across the 272 scheduled-but-unplayed games is populated only after
+the game. A denylist admits whatever upstream adds next; only an allowlist fails
+closed.
+
+**`tier_b_available` is a fact about the DATA, not the calendar.** Being in the
+capture era does not mean a capture exists — the job can go live mid-season or
+die. Tier B keys are OMITTED, never zeroed, and the returned dict raises on
+`.get("home_injuries_out", 0)` rather than fabricating. Omission is only a
+guarantee if reading past it is loud.
+
+**`as_of` serves Tier A for every season.** An earlier draft called
+`assert_backtestable()` and so refused every pre-2026 game outright — which
+would have made the P2-P4 backtest impossible, since the store is the only way
+to get features. The rule is "no Tier B in a pre-capture-era fold", not "no
+historical games".
+
+
 ### 2026-08-20 — phase staffing: quality review always, spec review only on doubt
 
 Measured across three phases, not assumed:
@@ -395,6 +427,41 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-20 — two leaks that a self-referential check could not see
+
+Both found by adversarial review of P1b, both firing or near-firing.
+
+**1. Post-game columns reached the feature vector.** `load_schedules()` has 16
+columns that are 100% null across the 272 scheduled-but-unplayed games, i.e.
+populated only after kickoff:
+
+```
+away_score home_score result total overtime
+away_qb_id away_qb_name home_qb_id home_qb_name      <- the QB who actually played
+temp wind                                            <- realised conditions, the totals leak
+referee gsis nfl_detail_id pff ftn
+```
+
+The registry listed 5 of them. A vector for `2019_01_GB_CHI` priced on
+2019-09-03, two days before kickoff, carried `home_qb_name='Mitch Trubisky'`,
+`temp=65`, `referee='Tony Corrente'`. After the fix that vector is 23 keys, down
+from 34.
+
+**The verification that missed it was circular:** it asserted "no leaky columns
+in the vector", where "leaky" was defined by the same registry the vector was
+built from. It confirmed the registry matched itself. The honest check is against
+what is *knowable before kickoff*, which is why the boundary is now derived from
+null-rates on unplayed games rather than written by hand.
+
+**2. Injury counts summed every capture and every week.** `read_snapshots`
+returns every row at or before `ts`, and the capture job rewrites the *whole
+season's* injury table daily — so the count summed them all. Measured on real
+data: **693 where the truth was 2**, and rising monotonically with
+days-since-capture-began, which makes it a calendar-time proxy any fit would
+latch onto. Fixed by filtering to the latest snapshot plus the game's season and
+week; verified stable at 2 across 1, 3, 5 and 10 daily captures.
+
+
 ### 2026-08-19 — a UTC/local date mismatch silently dropped rows (caught in review)
 
 The `as_of` partition-pruning optimisation compared `snapshot_date` — a **UTC**
@@ -752,7 +819,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P1a | Feature tiering, append-only point-in-time store, Tier B capture + schedule | [plan](docs/superpowers/plans/2026-08-17-p1a-nfl-snapshot-capture.md) | **complete** 2026-08-18 (825 → 852 tests); plist committed, **not installed** |
 | P1a-2 | Capture surface expansion — 8 → 18 tables, 7 captured daily | [plan](docs/superpowers/plans/2026-08-18-p1a2-capture-surface-expansion.md) | **complete** 2026-08-19 (852 → 862 tests) |
 | P1a-3 | Snapshot store hardening — atomic writes, honest staleness, typed empty read, partition pruning, isolated write failures | [plan](docs/superpowers/plans/2026-08-19-p1a3-snapshot-store-hardening.md) | **complete** 2026-08-19 (862 → 877 tests) |
-| P1b | Feature store `as_of(game_id, ts)`, leakage tests, import boundary, weather ingest | not written | not started |
+| P1b | Feature store `as_of(game_id, ts)`, column-leak allowlist, leakage/point-in-time/import-boundary gates | [plan](docs/superpowers/plans/2026-08-20-p1b-feature-store.md) | **complete** 2026-08-20 (877 → 916 tests) |
 | P1 (rest) | MLB cadence trim — carried over from P0a, still owed | not written | not started |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |

@@ -176,3 +176,42 @@ def test_assert_no_leaky_columns_raises_and_names_the_column():
 
 def test_assert_no_leaky_columns_passes_a_clean_list():
     tiers.assert_no_leaky_columns("schedules", ["game_id", "week"])  # must not raise
+
+
+def test_an_unregistered_new_column_is_excluded_by_default():
+    """The allowlist's whole purpose: fail CLOSED on a column nobody listed.
+
+    A denylist admits everything upstream adds next. That is not hypothetical —
+    the first POST_GAME_COLUMNS listed 5 columns and missed 11 real leaks
+    (home_qb_name, temp, wind, referee among them), and nothing caught it
+    because the vector was only ever checked against the registry itself.
+
+    This test fails if feature_safe_columns falls back to the denylist for a
+    table that has an allowlist, which is what makes the two distinguishable.
+    """
+    kept = tiers.feature_safe_columns(
+        "schedules", ["game_id", "week", "home_epa_allowed_next_season"]
+    )
+    assert kept == ["game_id", "week"], (
+        "an unregistered column reached the vector — feature_safe_columns is "
+        "falling back to the denylist instead of using the allowlist"
+    )
+
+
+def test_every_allowlisted_column_really_exists_upstream():
+    """A stale allowlist entry is silent: it simply never matches.
+
+    Without this, a column renamed upstream drops out of every feature vector
+    and nothing says so.
+    """
+    import nflreadpy as nfl
+    actual = set(nfl.load_schedules().columns)
+    stale = sorted(tiers.FEATURE_SAFE_COLUMNS["schedules"] - actual)
+    assert stale == [], f"allowlisted but absent from load_schedules(): {stale}"
+
+
+def test_no_allowlisted_column_is_also_registered_as_leaky():
+    overlap = sorted(
+        tiers.FEATURE_SAFE_COLUMNS["schedules"] & tiers.leaky_columns("schedules")
+    )
+    assert overlap == [], f"a column cannot be both safe and leaky: {overlap}"

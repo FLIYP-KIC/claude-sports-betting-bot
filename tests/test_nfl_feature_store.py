@@ -32,8 +32,10 @@ def _schedule_row() -> pl.DataFrame:
 
 
 def _injury_rows(status: str) -> pl.DataFrame:
+    """Mirrors the real injuries schema: season, week, team, report_status."""
     return pl.DataFrame({
         "season": [2026, 2026],
+        "week": [1, 1],
         "team": ["BUF", "KC"],
         "full_name": ["Player A", "Player B"],
         "report_status": [status, "Out"],
@@ -65,21 +67,62 @@ def test_as_of_sees_only_snapshots_taken_at_or_before_ts(monkeypatch):
     assert vec["injuries_snapshot_ts"] == _ts(9)
 
 
-def test_as_of_reports_no_injury_snapshot_when_none_exists_yet(monkeypatch):
-    """A source that has not started publishing must not crash a caller."""
+def test_as_of_omits_tier_b_when_no_snapshot_exists_yet(monkeypatch):
+    """Being in the capture era does not mean a capture EXISTS.
+
+    The job can go live mid-season or die. Reporting available-with-zero here
+    fabricates "no injuries" inside the capture era — the same lie the pre-era
+    omission prevents, on the other side of the boundary. An earlier version of
+    this test asserted home_injuries_out == 0 and so pinned the defect in place.
+    """
     monkeypatch.setattr(features._raw, "load_schedules", lambda: _schedule_row())
     vec = features.as_of("2026_01_KC_BUF", _ts(10))
-    assert vec["injuries_snapshot_ts"] is None
-    assert vec["home_injuries_out"] == 0
+    assert vec["tier_b_available"] is False
+    assert "injuries_snapshot_ts" not in vec
+    assert "home_injuries_out" not in vec
 
 
-def test_as_of_counts_injuries_per_team_as_of_ts(monkeypatch):
+def test_defaulting_an_absent_tier_b_key_to_zero_is_refused(monkeypatch):
+    """vec.get(key, 0) is the natural consumer line, and it must not fabricate."""
     monkeypatch.setattr(features._raw, "load_schedules", lambda: _schedule_row())
-    snapshot.write_snapshot("injuries", _injury_rows("Out"), _ts(9))
+    vec = features.as_of("2026_01_KC_BUF", _ts(10))
+    with pytest.raises(KeyError, match="indistinguishable from"):
+        vec.get("home_injuries_out", 0)
+
+
+def test_only_the_latest_capture_is_counted(monkeypatch):
+    """The job rewrites the WHOLE season table daily, so counting across every
+    capture summed them. Measured on real data: 693 where the truth was 2."""
+    monkeypatch.setattr(features._raw, "load_schedules", lambda: _schedule_row())
+    for day in (7, 8, 9):
+        snapshot.write_snapshot("injuries", _injury_rows("Out"), _ts(day))
+    vec = features.as_of("2026_01_KC_BUF", _ts(10))
+    assert vec["home_injuries_out"] == 1, "three captures must not count as three"
+
+
+def test_a_different_week_is_not_counted(monkeypatch):
+    monkeypatch.setattr(features._raw, "load_schedules", lambda: _schedule_row())
+    other = _injury_rows("Out").with_columns(pl.lit(9, dtype=pl.Int64).alias("week"))
+    snapshot.write_snapshot("injuries", pl.concat([_injury_rows("Out"), other]), _ts(9))
+    vec = features.as_of("2026_01_KC_BUF", _ts(10))
+    assert vec["home_injuries_out"] == 1, "week 9 rows must not reach a week 1 game"
+
+
+def test_as_of_counts_only_OUT_not_everyone_on_the_report(monkeypatch):
+    """Questionable and Doubtful are not Out, and null is not Out."""
+    monkeypatch.setattr(features._raw, "load_schedules", lambda: _schedule_row())
+    mixed = pl.DataFrame({
+        "season": [2026] * 4,
+        "week": [1] * 4,
+        "team": ["BUF", "BUF", "BUF", "KC"],
+        "full_name": ["A", "B", "C", "D"],
+        "report_status": ["Out", "Questionable", None, "Out"],
+    })
+    snapshot.write_snapshot("injuries", mixed, _ts(9))
 
     vec = features.as_of("2026_01_KC_BUF", _ts(10))
-    assert vec["home_injuries_out"] == 1   # BUF "Out"
-    assert vec["away_injuries_out"] == 1   # KC "Out"
+    assert vec["home_injuries_out"] == 1   # BUF: only the "Out" one
+    assert vec["away_injuries_out"] == 1   # KC
 
 
 def test_as_of_raises_for_an_unknown_game(monkeypatch):
@@ -88,14 +131,32 @@ def test_as_of_raises_for_an_unknown_game(monkeypatch):
         features.as_of("not_a_game", _ts(10))
 
 
-def test_as_of_refuses_tier_b_for_a_pre_capture_era_season(monkeypatch):
-    """Tier B before 2026 exists only as final state — it must not be served."""
+def test_a_pre_capture_era_game_gets_tier_a_but_no_tier_b(monkeypatch):
+    """Tier B before 2026 exists only as final state, so it is OMITTED.
+
+    Not refused outright: the store is the only way to obtain features, so
+    refusing the whole game would make the P2-P4 backtest impossible. The rule
+    is "no Tier B in a pre-capture-era fold", not "no historical games".
+
+    Omitted rather than zeroed, because a zero reads as "no injuries" and would
+    be indistinguishable from real information.
+    """
     old = _schedule_row().with_columns(
         pl.lit(2019).alias("season"), pl.lit("2019_01_KC_BUF").alias("game_id")
     )
     monkeypatch.setattr(features._raw, "load_schedules", lambda: old)
-    with pytest.raises(ValueError, match="Tier B"):
-        features.as_of("2019_01_KC_BUF", datetime(2019, 9, 10, tzinfo=timezone.utc))
+    vec = features.as_of("2019_01_KC_BUF", datetime(2019, 9, 10, tzinfo=timezone.utc))
+
+    assert vec["tier_b_available"] is False
+    assert vec["home_team"] == "BUF"           # Tier A still served
+    assert "injuries_snapshot_ts" not in vec   # Tier B absent, not zero
+    assert "home_injuries_out" not in vec
+
+
+def test_a_capture_era_game_with_a_snapshot_reports_tier_b_as_available(monkeypatch):
+    monkeypatch.setattr(features._raw, "load_schedules", lambda: _schedule_row())
+    snapshot.write_snapshot("injuries", _injury_rows("Out"), _ts(9))
+    assert features.as_of("2026_01_KC_BUF", _ts(10))["tier_b_available"] is True
 
 
 def test_as_of_requires_a_timezone_aware_ts(monkeypatch):

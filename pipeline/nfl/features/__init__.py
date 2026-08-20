@@ -27,14 +27,48 @@ from . import _raw
 
 __all__ = ["as_of"]
 
+# Keys that exist only when Tier B data was genuinely available.
+_TIER_B_KEYS = frozenset(
+    {"injuries_snapshot_ts", "home_injuries_out", "away_injuries_out"}
+)
+
+
+class FeatureVector(dict):
+    """A dict that refuses to fabricate an absent Tier B value.
+
+    ``vec.get("home_injuries_out", 0)`` is the natural line a feature-assembly
+    consumer writes, and on a pre-capture-era fold it would quietly return 0
+    for every game — reintroducing exactly the flattery that omitting the key
+    was meant to prevent, and teaching the model that "0 injuries" identifies
+    the older era. Omission is only a real guarantee if reading it is loud.
+    """
+
+    def __missing__(self, key):
+        if key in _TIER_B_KEYS:
+            raise KeyError(
+                f"{key!r} is unavailable for this game: tier_b_available is "
+                f"{self.get('tier_b_available')!r}. Do not default it to zero — "
+                "a zero reads as 'no injuries' and is indistinguishable from "
+                "real information. Branch on vec['tier_b_available'] instead."
+            )
+        raise KeyError(key)
+
+    def get(self, key, default=None):
+        if key in _TIER_B_KEYS and key not in self:
+            raise self.__missing__(key)
+        return super().get(key, default)
+
 
 def as_of(game_id: str, ts: datetime) -> dict:
     """The feature vector for ``game_id`` as it was observable at ``ts``.
 
+    Tier A values are always present. Tier B values are present only when the
+    game is in the capture era; ``tier_b_available`` reports which, and the
+    Tier B keys are absent rather than zeroed when it is False.
+
     Raises:
         KeyError: ``game_id`` is not in the schedule.
-        ValueError: ``ts`` is naive, or the game predates the capture era and
-            would need Tier B data that only exists as final state.
+        ValueError: ``ts`` is naive.
     """
     if ts.tzinfo is None:
         raise ValueError(
@@ -45,22 +79,52 @@ def as_of(game_id: str, ts: datetime) -> dict:
     vec = _raw.game_context(game_id)
     season = int(vec["season"])
 
-    # Tier B is barred before we hold our own snapshots. Raising here rather
-    # than silently serving zeros is the point: a quiet zero looks like "no
-    # injuries" and would be indistinguishable from real information.
-    tiers.assert_backtestable("injuries", season)
+    # Tier A is always served. Tier B is served only from the capture era,
+    # because before that it exists upstream ONLY as final state.
+    #
+    # The Tier B fields are OMITTED for an older game rather than zeroed, and
+    # `tier_b_available` says so explicitly. Zeroing would read as "no injuries"
+    # and be indistinguishable from real information — the exact flattery the
+    # tier split exists to prevent.
+    #
+    # Note this deliberately does NOT refuse the whole game. An earlier draft
+    # called assert_backtestable() here, which raised for every pre-2026 game
+    # and so made the store unable to serve a historical Tier A vector at all —
+    # i.e. it made the backtest P2-P4 depend on impossible. The rule is "no
+    # Tier B in a pre-capture-era fold", not "no historical games".
+    vec = FeatureVector(vec)
 
-    injuries = _raw.injuries_as_of(ts)
-    vec["injuries_snapshot_ts"] = (
-        injuries["snapshot_ts"].max() if injuries.height else None
+    injuries = (
+        _raw.injuries_as_of(ts)
+        if season >= tiers.CAPTURE_ERA_START
+        else pl.DataFrame()
     )
+
+    # Availability is a fact about the DATA, not about the calendar. Being in
+    # the capture era does not mean a capture exists — the job could have gone
+    # live mid-season or died. Reporting available-with-zero there fabricates
+    # "no injuries" inside the era, the same lie the pre-era omission prevents.
+    vec["tier_b_available"] = injuries.height > 0
+    if not vec["tier_b_available"]:
+        return vec
+
+    # ONE capture, not every capture ever taken. read_snapshots returns every
+    # row at or before ts, and the job writes the WHOLE season's injury table
+    # daily — so counting across the raw frame summed every capture and every
+    # week at once. Measured on real data: 693 where the truth was 2, and
+    # rising monotonically with days-since-capture-began, which is a
+    # calendar-time proxy any fit would happily latch onto.
+    latest = injuries["snapshot_ts"].max()
+    injuries = injuries.filter(
+        (pl.col("snapshot_ts") == latest)
+        & (pl.col("season") == season)
+        & (pl.col("week") == vec["week"])
+    )
+
+    vec["injuries_snapshot_ts"] = latest
     for side in ("home", "away"):
         team = vec[f"{side}_team"]
-        vec[f"{side}_injuries_out"] = (
-            injuries.filter(
-                (pl.col("team") == team) & (pl.col("report_status") == "Out")
-            ).height
-            if injuries.height
-            else 0
-        )
+        vec[f"{side}_injuries_out"] = injuries.filter(
+            (pl.col("team") == team) & (pl.col("report_status") == "Out")
+        ).height
     return vec
