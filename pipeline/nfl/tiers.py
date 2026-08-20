@@ -89,3 +89,77 @@ def assert_backtestable(table: str, season: int) -> None:
         f"{CAPTURE_ERA_START}, the first season with our own snapshots. "
         f"See pipeline/nfl/tiers.py."
     )
+
+
+# ── Column-level leaks ───────────────────────────────────────────────────
+# Tier is a property of a TABLE; these are properties of COLUMNS. A table can
+# be legitimately Tier A — game-dated and reconstructable — and still carry
+# values nobody could know before kickoff. schedules is exactly that case, and
+# it is the one a backtest author is most likely to reach for.
+
+# Outcomes. Never legitimate in a feature vector, for any season, ever.
+POST_GAME_COLUMNS: dict[str, set[str]] = {
+    "schedules": {
+        "away_score",
+        "home_score",
+        "result",
+        "total",
+        "overtime",
+    },
+}
+
+# The market's final word. Barred from features for the same reason as an
+# outcome — but unlike an outcome these are REQUIRED, because grading CLV means
+# comparing our price against the close. Kept as a separate set so that
+# "exclude from features" and "available for grading" stay independent.
+#
+# Treated as closing lines because MASTER_NOTES open question #2 — whether
+# load_schedules().spread_line is the opening or the closing line — is
+# unresolved. Conservative is the only safe reading: if it is the close, using
+# it as a feature is leakage; if it is the open, we lose one weak feature.
+CLOSING_LINE_COLUMNS: dict[str, set[str]] = {
+    "schedules": {
+        "spread_line",
+        "total_line",
+        "home_moneyline",
+        "away_moneyline",
+        "home_spread_odds",
+        "away_spread_odds",
+        "over_odds",
+        "under_odds",
+    },
+}
+
+
+def leaky_columns(table: str) -> set[str]:
+    """Every column of ``table`` barred from a feature vector."""
+    return POST_GAME_COLUMNS.get(table, set()) | CLOSING_LINE_COLUMNS.get(table, set())
+
+
+def is_feature_safe(table: str, column: str) -> bool:
+    """True if ``column`` may appear in a feature vector.
+
+    Unregistered tables pass: absence of an entry means we have not found a
+    leak, not that the table has no columns. The registry is a denylist, and it
+    is checked by tests rather than trusted to be exhaustive.
+    """
+    return column not in leaky_columns(table)
+
+
+def feature_safe_columns(table: str, columns: list[str]) -> list[str]:
+    """``columns`` with the leaky ones removed, order preserved."""
+    leaky = leaky_columns(table)
+    return [c for c in columns if c not in leaky]
+
+
+def assert_no_leaky_columns(table: str, columns: list[str]) -> None:
+    """Raise if any of ``columns`` may not enter a feature vector."""
+    leaky = sorted(set(columns) & leaky_columns(table))
+    if leaky:
+        raise ValueError(
+            f"{table!r} columns {leaky} cannot enter a feature vector: they are "
+            f"not knowable before kickoff. Outcomes are never usable; closing "
+            f"lines are available for CLV grading via "
+            f"tiers.CLOSING_LINE_COLUMNS, not as features. "
+            f"See pipeline/nfl/tiers.py."
+        )

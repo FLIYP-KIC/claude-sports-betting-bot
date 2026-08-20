@@ -118,3 +118,61 @@ def test_ff_rankings_is_tier_b_because_nobody_archives_it():
 
 def test_the_registry_covers_every_table_we_intend_to_capture():
     assert len(tiers.ALL_TABLES) == 18
+
+
+def test_outcome_columns_are_never_feature_safe():
+    """Tier A means the TABLE is readable, not that every column is knowable.
+
+    schedules is legitimately Tier A — it is game-dated and reconstructable —
+    but it carries the final score and the closing line. A harness told
+    "schedules is safe" that pulls spread_line as its market anchor produces a
+    model that beats the close by construction.
+    """
+    for col in ("result", "home_score", "away_score", "total", "overtime"):
+        assert not tiers.is_feature_safe("schedules", col), col
+
+
+def test_closing_line_columns_are_barred_from_features():
+    for col in ("spread_line", "total_line", "home_moneyline", "over_odds"):
+        assert not tiers.is_feature_safe("schedules", col), col
+
+
+def test_ordinary_columns_are_feature_safe():
+    for col in ("game_id", "season", "week", "gameday", "home_team", "roof"):
+        assert tiers.is_feature_safe("schedules", col), col
+
+
+def test_a_table_with_no_registered_leaks_passes_everything():
+    """Absence of a registry entry must not mean absence of columns."""
+    assert tiers.is_feature_safe("injuries", "report_status")
+
+
+def test_closing_lines_are_separated_from_outcomes():
+    """They are barred from features for the same reason but needed differently.
+
+    Outcomes are never legitimate. Closing lines ARE required — that is how CLV
+    is graded — so collapsing the two sets would make grading impossible or
+    leak the close into features.
+    """
+    assert "spread_line" in tiers.CLOSING_LINE_COLUMNS["schedules"]
+    assert "spread_line" not in tiers.POST_GAME_COLUMNS["schedules"]
+    assert "result" in tiers.POST_GAME_COLUMNS["schedules"]
+    assert "result" not in tiers.CLOSING_LINE_COLUMNS["schedules"]
+
+
+def test_feature_safe_columns_filters_a_frame():
+    import polars as pl
+    df = pl.DataFrame({
+        "game_id": ["x"], "week": [1], "result": [7], "spread_line": [-3.0],
+    })
+    kept = tiers.feature_safe_columns("schedules", df.columns)
+    assert kept == ["game_id", "week"]
+
+
+def test_assert_no_leaky_columns_raises_and_names_the_column():
+    with pytest.raises(ValueError, match="spread_line"):
+        tiers.assert_no_leaky_columns("schedules", ["game_id", "spread_line"])
+
+
+def test_assert_no_leaky_columns_passes_a_clean_list():
+    tiers.assert_no_leaky_columns("schedules", ["game_id", "week"])  # must not raise
