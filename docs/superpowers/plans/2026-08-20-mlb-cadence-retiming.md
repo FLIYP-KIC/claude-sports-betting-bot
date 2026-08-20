@@ -48,7 +48,7 @@ VENV="/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports
 
 ---
 
-### Task 1: Plist invariant guard tests
+## Task 1: Plist invariant guard tests
 
 These lock invariants that **already hold**. That makes them guard tests, not RED-GREEN tests — so Step 3 mutation-tests each one to prove it can actually fail. This repo's house standard (see commit `e29d704`: "Both mutation-tested: disabling either turns the suite red").
 
@@ -60,6 +60,7 @@ These lock invariants that **already hold**. That makes them guard tests, not RE
 Create `tests/test_launchd_plists.py`:
 
 ```python
+# tests/test_launchd_plists.py
 """Invariants over the committed launchd job definitions.
 
 These are guard tests, not behavior tests: every assertion corresponds to a way
@@ -281,7 +282,7 @@ EOF
 
 ---
 
-### Task 2: Retime the second pass to 11:00 local
+## Task 2: Retime the second pass to 11:00 local
 
 This one is genuine RED-GREEN: the test fails against the committed `Hour` of 9.
 
@@ -294,6 +295,7 @@ This one is genuine RED-GREEN: the test fails against the committed `Hour` of 9.
 Append to `tests/test_launchd_plists.py`:
 
 ```python
+# tests/test_launchd_plists.py (fragment — append, leave the existing tests alone)
 def test_digest_noon_runs_at_eleven_local() -> None:
     """14:00 ET during EDT, on a Mac whose clock is fixed MST (UTC-7).
 
@@ -424,7 +426,7 @@ EOF
 
 ---
 
-### Task 3: Update the CLAUDE.md scheduling table
+## Task 3: Update the CLAUDE.md scheduling table
 
 **Files:**
 - Modify: `CLAUDE.md`, §"8. Scheduling — LOCAL ONLY (launchd)"
@@ -494,7 +496,7 @@ EOF
 
 ---
 
-### Task 4: Close the phase and record the decision
+## Task 4: Close the phase and record the decision
 
 **Files:**
 - Modify: `MASTER_NOTES.md` — §"Phase status" table and §"Decisions"
