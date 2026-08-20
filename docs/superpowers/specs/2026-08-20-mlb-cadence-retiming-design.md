@@ -234,7 +234,8 @@ paid that cost once.
 
 Full suite before the PR. **Baseline: 921 tests collected** (not the 862
 figure carried in older notes, which predates P1a-3 and P1b). Expected after:
-921 + 5.
+**941** — three of the five invariants are parametrized across six plists, so
+they yield 20 test cases rather than 5.
 
 ## Delivery
 

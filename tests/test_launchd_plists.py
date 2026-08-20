@@ -1,0 +1,116 @@
+"""Invariants over the committed launchd job definitions.
+
+These are guard tests, not behavior tests: every assertion corresponds to a way
+this repo has actually taken production down, or plausibly could. launchd reads
+these plists verbatim and a bad one fails SILENTLY — the job dies before it can
+log anything. Nothing else in the suite looks at these files.
+"""
+from __future__ import annotations
+
+import plistlib
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PLIST_DIR = REPO_ROOT / "scripts" / "launchd"
+
+# The plists hardcode absolute paths into the production checkout, which do not
+# exist in a worktree or on another machine. Splitting on the checkout directory
+# name and re-rooting at REPO_ROOT keeps these tests portable while still
+# catching a renamed or deleted entrypoint.
+CHECKOUT_DIR_NAME = "Claude Sports Betting Bot/"
+
+REQUIRED_KEYS = (
+    "Label",
+    "ProgramArguments",
+    "StartCalendarInterval",
+    "StandardOutPath",
+    "StandardErrorPath",
+)
+
+
+def _plist_paths() -> list[Path]:
+    paths = sorted(PLIST_DIR.glob("*.plist"))
+    assert paths, f"no plists found under {PLIST_DIR}"
+    return paths
+
+
+def _load(path: Path) -> dict:
+    with path.open("rb") as fh:
+        return plistlib.load(fh)
+
+
+def _repo_relative(hardcoded: str) -> str:
+    """Path after the checkout directory name, e.g. 'scripts/auto_grade.py'.
+
+    Returns "" when the marker is absent, which fails the caller's assertion
+    loudly rather than silently resolving to REPO_ROOT.
+    """
+    _, _, tail = hardcoded.partition(CHECKOUT_DIR_NAME)
+    return tail
+
+
+@pytest.mark.parametrize("path", _plist_paths(), ids=lambda p: p.name)
+def test_every_plist_parses_with_required_keys(path: Path) -> None:
+    data = _load(path)
+    missing = [key for key in REQUIRED_KEYS if key not in data]
+    assert not missing, f"{path.name} is missing {missing}"
+    assert data["Label"] == path.stem, (
+        f"{path.name} declares Label={data['Label']!r}. launchd identifies a job "
+        f"by Label, so a mismatch with the filename makes install and uninstall "
+        f"target different jobs."
+    )
+
+
+@pytest.mark.parametrize("path", _plist_paths(), ids=lambda p: p.name)
+def test_log_paths_are_outside_documents(path: Path) -> None:
+    """~/Documents is TCC-protected.
+
+    launchd's xpcproxy opens StandardOutPath/StandardErrorPath BEFORE exec'ing
+    the program, so a protected path makes posix_spawn fail with EPERM and the
+    job dies in ~20ms having produced no output anywhere. That silently killed
+    every scheduled run between 2026-07-17 and 2026-07-22.
+    """
+    data = _load(path)
+    for key in ("StandardOutPath", "StandardErrorPath"):
+        assert "/Documents/" not in data[key], (
+            f"{path.name} writes {key} under ~/Documents, which TCC blocks — the "
+            f"job will die before producing output. Use ~/Library/Logs/amilli."
+        )
+
+
+@pytest.mark.parametrize("path", _plist_paths(), ids=lambda p: p.name)
+def test_program_arguments_reference_existing_entrypoints(path: Path) -> None:
+    data = _load(path)
+    args = data["ProgramArguments"]
+    assert len(args) >= 2, f"{path.name} needs an interpreter and a script"
+    assert args[0].endswith(".venv/bin/python"), (
+        f"{path.name} runs {args[0]!r}; it must be the project venv, since "
+        f"launchd inherits no shell and no activated environment."
+    )
+    relative = _repo_relative(args[1])
+    assert relative, (
+        f"{path.name} script path {args[1]!r} does not contain "
+        f"{CHECKOUT_DIR_NAME!r} — cannot verify it against this checkout."
+    )
+    assert (REPO_ROOT / relative).is_file(), (
+        f"{path.name} invokes {relative}, which does not exist. A renamed or "
+        f"deleted entrypoint takes production down silently."
+    )
+
+
+def test_run_daily_passes_have_distinct_hours() -> None:
+    """Two passes on the same hour would race for one day's credit allowance."""
+    hours: dict[int, str] = {}
+    for path in _plist_paths():
+        data = _load(path)
+        if _repo_relative(data["ProgramArguments"][1]) != "run_daily.py":
+            continue
+        hour = data["StartCalendarInterval"]["Hour"]
+        assert hour not in hours, (
+            f"{path.name} and {hours[hour]} both run run_daily.py at "
+            f"{hour:02d}:00 — they race for the same daily credit allowance."
+        )
+        hours[hour] = path.name
+    assert len(hours) >= 2, "expected at least two scheduled run_daily.py passes"
