@@ -949,7 +949,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P1b | Feature store `as_of(game_id, ts)`, column-leak allowlist, leakage/point-in-time/import-boundary gates | [plan](docs/superpowers/plans/2026-08-20-p1b-feature-store.md) | **complete** 2026-08-20 (877 → 916 tests) |
 | P1 (rest) | MLB cadence **retiming** (not a trim — see Decisions) — second pass 09:00 → 11:00 local, launchd invariant tests | [spec](docs/superpowers/specs/2026-08-20-mlb-cadence-retiming-design.md) · [plan](docs/superpowers/plans/2026-08-20-mlb-cadence-retiming.md) | **complete** 2026-08-20 (921 → 941 tests); plist committed, **not installed** |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
-| P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (921 → 943 tests) |
+| P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
 | P2b | State-space estimator + preseason prior (**needs a decision: Vegas win totals are not in nflverse**) | not written | not started |
 | P2c | QB layer — `qb_epa`/`cpoe` verified present in pbp | not written | not started |
 | P2d | Dynamic HFA | not written | not started |
