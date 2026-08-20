@@ -129,16 +129,65 @@ plan is not written against the same wrong number.
    plan, which review findings were fixed and which were deferred, and what
    actions a human still has to take.
 
-## Cost notes
+## Cost, measured over three phases
 
-Measured during P1a: a review agent averaged ~130k tokens, and the phase burned
-~945k across three tasks before hitting a spend ceiling. Two things keep this
-affordable without dropping rigor:
+This is not a guess. Three phases were run with different staffing and the
+outcomes are unambiguous.
 
-- **Precompute the diff.** The reviewer reads a result instead of producing it.
-- **Pin models by role.** Implementers and spec review on `sonnet`; only the
-  quality reviewer needs `opus`, because finding a latent null-handling bug by
-  probing is genuinely the hardest job in the loop.
+| Phase | Staffing | Subagent tokens | Real bugs found |
+|---|---|---|---|
+| P1a | implementer + spec + quality, per task | **~945k over 3 tasks** (hit a spend ceiling mid-phase) | 1 — by the quality reviewer |
+| P1a-2 | implementer + scripted diff + quality | **~311k, whole phase** | 1 — by the quality reviewer |
+| P1a-3 | inline edit + quality | **~165k, whole phase** | 1 — by the quality reviewer |
 
-If the user is near a spend limit, say so and offer to drop to quality review
-once per phase rather than per task — but make that their decision, not yours.
+**Every real defect in all three phases was found by the quality reviewer, and
+every one of them was found by PROBING rather than reading:** a null in the
+partition column that silently dropped a row; a loader default that captured
+the fantasy draft board instead of the weekly consensus; an `as_of` comparing a
+UTC date against a local one and dropping rows in any negative-offset zone.
+
+**No spec reviewer ever found anything the diff script and `git` could not.**
+Both P1a spec reviewers spent ~120k tokens each writing the plan's code blocks
+to scratch files and running `diff`, then reported "byte-for-byte identical."
+
+### The default staffing
+
+**1. Always run `plan_task_diff.py` first.** Free, deterministic, cannot
+miscount whitespace.
+
+**2. Then run the deterministic checks yourself** — they are shell commands,
+not judgment:
+
+```bash
+git diff HEAD~1 -- <test file> | grep '^-' | grep -v '^---'   # any output = a test was altered
+git show --stat HEAD                                          # scope creep
+git diff --stat origin/main...HEAD -- run_daily.py analysis/ pipeline/odds.py tracker/
+git cat-file -p HEAD                                          # commit message verbatim
+```
+
+**3. Dispatch `phase-spec-reviewer` ONLY when judgment is actually required:**
+the diff reports DIFFERS and you cannot tell from the plan whether the
+divergence was pre-authorized, or the task has no verifiable code blocks. If
+the diff is all MATCH and the checks above are clean, spec compliance is
+*established* — dispatching an agent to re-confirm it is the exact waste that
+hit the spend ceiling.
+
+**4. Dispatch `phase-quality-reviewer` (opus) once per task.** Never skip this
+one. It is the only staffing that has ever found a real defect here, and the
+defects it finds are the silent kind — a row lost with no error, a report that
+says "ok" while capturing the wrong data.
+
+**5. Use `phase-implementer` for multi-file tasks or new files.** For a small
+local edit to one file you already understand, doing it inline is cheaper and
+no less careful — P1a-3 was built that way and the quality reviewer still
+found a genuine regression in it.
+
+### Cost discipline that is not about agents
+
+- **Paste full task text into a prompt; never tell a subagent to read the plan.**
+  It burns context re-deriving what you already have.
+- **Give the reviewer the diff output and the verified facts**, and say
+  explicitly "already verified, do not redo." Without that line, reviewers
+  re-run everything.
+- **One measurement pass, not many.** Batch probes into a single heredoc script
+  rather than a call per fact.
