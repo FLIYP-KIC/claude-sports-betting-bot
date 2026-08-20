@@ -484,6 +484,54 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-20 — P2a ratings: honest out-of-sample performance, and a headline that was not
+
+**Do not quote 0.903.** The first sanity-check correlated the season-long rating against
+season-long point differential over the SAME games — in-sample and near-tautological.
+The unadjusted rating scores **0.9002** on that identical metric, so the number could
+not distinguish the model from doing nothing.
+
+Walk-forward (rating through week N-1 → week N margin), 2021-2025, n=1,279:
+
+| | r |
+|---|---|
+| raw, no opponent adjustment | 0.2534 |
+| **opponent-adjusted (shipped)** | **0.2596** |
+| closing spread — market benchmark | **0.4647** |
+
+The opponent adjustment is worth about **+0.006** over raw. Small, positive, and far
+less than the marketing version implied. By phase the model improves as the sample
+grows — 0.185 (wk 2-4), 0.211 (wk 5-9), 0.321 (wk 10-18) — while the market runs
+0.400 / 0.428 / 0.504.
+
+**We are ~0.20 of correlation behind the market on a pure EPA prior.** That gap is
+exactly what P2b (state-space smoothing and a preseason prior), P2c (QB layer) and P2d
+(dynamic HFA) exist to close. It is the honest starting line, not a failure.
+
+### 2026-08-20 — P2a: three defects a passing test suite did not catch
+
+**The opponent adjustment only adjusted offense.** It mutated one frame and recomputed
+BOTH sides from it, so each defensive rating was derived from EPA its own previous
+rating had already adjusted — a per-team self-recursion, not a schedule solve. Measured:
+two defenses with identical raw allowed EPA, one having faced only elite offenses and
+the other only terrible ones, came out **bit-identical**. Half of every team rating
+carried no schedule information while being labelled adjusted. Now both sides are
+adjusted against the other side's previous rating applied to the ORIGINAL play EPA.
+
+**The iteration never converged inside its cap.** The 25-iteration limit was ALWAYS the
+exit condition, on every season and every walk-forward week — the solve needs 27-28. A
+cap that always fires is an undocumented iteration count, not a guard. Cap raised to
+100, and an unconverged exit now raises rather than returning a partial answer.
+
+**`composite()` had no production caller.** `_side` carried a copy of the formula, so
+every test of `composite()` tested dead code while the live path was unguarded —
+deleting the success-rate term from the live formula left the whole suite green.
+
+Also measured: league-average early-down pass/run success rate is **0.4361** (2021-2025),
+not the 0.45 originally used. It cancels exactly in `team_rating`, so it changed how an
+individual split reads, not what the rating computes.
+
+
 ### 2026-08-20 — two leaks that a self-referential check could not see
 
 Both found by adversarial review of P1b, both firing or near-firing.
@@ -901,6 +949,10 @@ plan for the per-task walk (785 → 814 → 756).
 | P1b | Feature store `as_of(game_id, ts)`, column-leak allowlist, leakage/point-in-time/import-boundary gates | [plan](docs/superpowers/plans/2026-08-20-p1b-feature-store.md) | **complete** 2026-08-20 (877 → 916 tests) |
 | P1 (rest) | MLB cadence **retiming** (not a trim — see Decisions) — second pass 09:00 → 11:00 local, launchd invariant tests | [spec](docs/superpowers/specs/2026-08-20-mlb-cadence-retiming-design.md) · [plan](docs/superpowers/plans/2026-08-20-mlb-cadence-retiming.md) | **complete** 2026-08-20 (921 → 941 tests); plist committed, **not installed** |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
+| P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
+| P2b | State-space estimator + preseason prior (**needs a decision: Vegas win totals are not in nflverse**) | not written | not started |
+| P2c | QB layer — `qb_epa`/`cpoe` verified present in pbp | not written | not started |
+| P2d | Dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
