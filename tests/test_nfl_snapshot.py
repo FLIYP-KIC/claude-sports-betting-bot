@@ -1,5 +1,5 @@
 """The raw store is append-only and point-in-time readable."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import polars as pl
@@ -176,3 +176,75 @@ def test_as_of_still_excludes_later_snapshots_across_a_date_boundary():
     got = snapshot.read_snapshots("injuries", as_of=midday).collect()
     assert got.height == 1
     assert got["status"][0] == "Questionable"
+
+
+def test_as_of_in_a_negative_offset_zone_does_not_drop_rows():
+    """The hive prefilter must compare UTC dates, not local ones.
+
+    snapshot_date is derived from snapshot_ts in UTC, but as_of.date() is the
+    LOCAL date. In any negative-offset zone — US Eastern, or this machine's own
+    MST — that names an earlier day than the timestamp filter admits, and rows
+    vanish with no error.
+
+    Measured regression: a 2026-09-14T00:30Z capture (Saturday 20:30 ET, the
+    Sunday-inactives window this store exists for) disappeared when read as-of
+    2026-09-13T21:00-04:00.
+    """
+    snapshot.write_snapshot("injuries", _frame(2026, "Questionable"),
+                            datetime(2026, 9, 11, 13, 0, tzinfo=timezone.utc))
+    snapshot.write_snapshot("injuries", _frame(2026, "Out"),
+                            datetime(2026, 9, 14, 0, 30, tzinfo=timezone.utc))
+
+    eastern = timezone(timedelta(hours=-4))
+    as_of = datetime(2026, 9, 13, 21, 0, tzinfo=eastern)  # 2026-09-14T01:00Z
+
+    got = snapshot.read_snapshots("injuries", as_of=as_of).collect()
+    assert got.height == 2, "a UTC-later capture must not be pruned by a local date"
+    assert set(got["status"].to_list()) == {"Questionable", "Out"}
+
+
+def test_as_of_in_a_positive_offset_zone_still_excludes_later_snapshots():
+    snapshot.write_snapshot("injuries", _frame(2026, "Questionable"),
+                            datetime(2026, 9, 11, 13, 0, tzinfo=timezone.utc))
+    snapshot.write_snapshot("injuries", _frame(2026, "Out"),
+                            datetime(2026, 9, 14, 0, 30, tzinfo=timezone.utc))
+
+    tokyo = timezone(timedelta(hours=9))
+    as_of = datetime(2026, 9, 12, 9, 0, tzinfo=tokyo)  # 2026-09-12T00:00Z
+    got = snapshot.read_snapshots("injuries", as_of=as_of).collect()
+    assert got["status"].to_list() == ["Questionable"]
+
+
+def test_a_naive_snapshot_ts_is_refused_rather_than_silently_shifted():
+    """The read path declares snapshot_ts as UTC; enforce it at write.
+
+    A table mixing naive and aware stamps reads back with every naive value
+    reinterpreted as UTC — a silent multi-hour shift on this machine.
+    """
+    with pytest.raises(ValueError, match="timezone-aware"):
+        snapshot.write_snapshot("injuries", _frame(2026, "Out"),
+                                datetime(2026, 9, 9, 12, 0))
+
+
+def test_the_empty_read_declares_season_too():
+    """season is on every row write_snapshot produces, so a filtering caller
+    must not hit ColumnNotFoundError on a never-captured table."""
+    lf = snapshot.read_snapshots("injuries")
+    assert lf.filter(pl.col("season") == 2026).collect().height == 0
+
+
+def test_latest_snapshot_date_ignores_a_zero_byte_parquet():
+    snapshot.write_snapshot("injuries", _frame(2026, "Out"), _ts(9))
+    debris = (snapshot.RAW_ROOT / "injuries" / "season=2026" /
+              "snapshot_date=2026-09-30")
+    debris.mkdir(parents=True)
+    (debris / "empty.parquet").write_bytes(b"")
+    assert snapshot.latest_snapshot_date("injuries") == _ts(9).date()
+
+
+def test_latest_snapshot_date_survives_a_malformed_directory_name():
+    snapshot.write_snapshot("injuries", _frame(2026, "Out"), _ts(9))
+    bad = snapshot.RAW_ROOT / "injuries" / "season=2026" / "snapshot_date=not-a-date"
+    bad.mkdir(parents=True)
+    (bad / "x.parquet").write_bytes(b"PAR1 junk")
+    assert snapshot.latest_snapshot_date("injuries") == _ts(9).date()

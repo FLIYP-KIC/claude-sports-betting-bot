@@ -30,7 +30,18 @@ def run_capture(
     report: dict[str, dict] = {}
     for table in targets:
         df = nflverse.load_table(table)
-        path = snapshot.write_snapshot(table, df, stamp)
+        try:
+            path = snapshot.write_snapshot(table, df, stamp)
+        except Exception as e:  # noqa: BLE001 — see below
+            # load_table already isolates loader failures, but the WRITE was
+            # unguarded, so one full disk aborted the whole run and the five
+            # tables after it lost the day entirely — while format_report(),
+            # which exists to report exactly that, never got to run. Isolating
+            # here is what makes this module's "a dead source costs one table,
+            # not the day" promise actually true.
+            print(f"  [nfl] {table}: write failed ({type(e).__name__}: {e})")
+            report[table] = {"rows": df.height, "written": False, "error": str(e)}
+            continue
         report[table] = {"rows": df.height, "written": path is not None}
     return report
 
@@ -41,11 +52,17 @@ def format_report(report: dict[str, dict], stamp: datetime) -> str:
     for table in sorted(report):
         r = report[table]
         last = snapshot.latest_snapshot_date(table)
-        mark = "ok  " if r["written"] else "EMPTY"
+        mark = "ok  " if r["written"] else ("FAILED" if r.get("error") else "EMPTY")
         lines.append(
             f"  {mark} {table:<16} {r['rows']:>7,} rows   latest={last or 'never'}"
         )
-    empty = [t for t, r in report.items() if not r["written"]]
+    failed = [t for t, r in report.items() if r.get("error")]
+    if failed:
+        lines.append(
+            f"  ERROR: {len(failed)} table(s) FAILED TO WRITE: {', '.join(sorted(failed))}. "
+            "Not an out-of-season empty — that day's data for them is lost."
+        )
+    empty = [t for t, r in report.items() if not r["written"] and not r.get("error")]
     if empty:
         lines.append(
             f"  NOTE: {len(empty)} table(s) returned nothing: {', '.join(sorted(empty))}. "
