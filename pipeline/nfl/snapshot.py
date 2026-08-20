@@ -73,9 +73,15 @@ def write_snapshot(
     if df.is_empty():
         return None
 
+    # snapshot_date is compared against a UTC date on the read path, so derive
+    # it from UTC here rather than from the caller's local date. Both current
+    # callers pass datetime.now(timezone.utc), but that is an assumption about
+    # callers, not an invariant — and read_snapshots now has a production
+    # consumer in features._raw.
+    snapshot_ts_utc = snapshot_ts.astimezone(timezone.utc)
     stamped = df.with_columns(
         pl.lit(snapshot_ts).alias(SNAPSHOT_TS_COL),
-        pl.lit(snapshot_ts.date().isoformat()).alias(SNAPSHOT_DATE_COL),
+        pl.lit(snapshot_ts_utc.date().isoformat()).alias(SNAPSHOT_DATE_COL),
     )
     if "season" not in stamped.columns:
         # Some tables (teams) are season-less; partition them under the
@@ -102,7 +108,7 @@ def write_snapshot(
         )
 
     root = _table_root(table)
-    snapshot_date_str = snapshot_ts.date().isoformat()
+    snapshot_date_str = snapshot_ts_utc.date().isoformat()
     # snapshot_ts alone is not enough to disambiguate: it is caller-supplied
     # and two calls can carry the identical value (a retry, or two same-day
     # revisions timestamped to the same minute). Appending the real wall-clock
