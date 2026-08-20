@@ -114,3 +114,18 @@ def test_run_daily_passes_have_distinct_hours() -> None:
         )
         hours[hour] = path.name
     assert len(hours) >= 2, "expected at least two scheduled run_daily.py passes"
+
+
+def test_digest_noon_runs_at_eleven_local() -> None:
+    """14:00 ET during EDT, on a Mac whose clock is fixed MST (UTC-7).
+
+    The second daily pass exists because analysis/mlb_alpha.py abstains without
+    confirmed starters, and MLB confirms probables through the morning. 09:00
+    local (12:00 ET) was still logging abstentions on missing starter data, so
+    the pass was retimed rather than removed. See
+    docs/superpowers/specs/2026-08-20-mlb-cadence-retiming-design.md.
+    """
+    data = _load(PLIST_DIR / "com.amilli.digest-noon.plist")
+    schedule = data["StartCalendarInterval"]
+    assert schedule["Hour"] == 11
+    assert schedule["Minute"] == 0
