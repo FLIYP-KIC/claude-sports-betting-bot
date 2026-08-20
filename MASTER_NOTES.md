@@ -20,6 +20,32 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-20 — phase staffing: quality review always, spec review only on doubt
+
+Measured across three phases, not assumed:
+
+| Phase | Staffing | Subagent tokens | Real bugs found |
+|---|---|---|---|
+| P1a | implementer + spec + quality, per task | ~945k over 3 tasks (hit a spend ceiling) | 1 |
+| P1a-2 | implementer + scripted diff + quality | ~311k, whole phase | 1 |
+| P1a-3 | inline edit + quality | ~165k, whole phase | 1 |
+
+**Every real defect in all three was found by the quality reviewer, and every one
+by PROBING rather than reading** — a null partition value that silently dropped a
+row; a loader default capturing the fantasy draft board instead of the weekly
+consensus; an `as_of` comparing a UTC date against a local one.
+
+**No spec reviewer ever found anything `plan_task_diff.py` and `git` could not.**
+Two spent ~120k tokens each reproducing `diff(1)` to report "byte-for-byte
+identical."
+
+So: the diff script and a handful of shell checks establish spec compliance for
+free; `phase-spec-reviewer` is dispatched only when the diff shows a divergence
+whose authorization is genuinely unclear. `phase-quality-reviewer` runs every
+task on opus and is never skipped — it is the only staffing that has ever caught
+anything, and what it catches is the silent kind of failure.
+
+
 ### 2026-08-19 — P1a-3: the snapshot store is now safe to run unattended
 
 All five items deferred from P1a are closed. They were deferred deliberately to keep
