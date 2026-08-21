@@ -31,8 +31,14 @@ apscheduler>=3.10.4
 fastapi>=0.111.0
 uvicorn[standard]>=0.29.0
 
-# Notifications
-python-telegram-bot==20.7
+# Notifications — sends go DIRECTLY to the Telegram Bot HTTP API via requests.
+# python-telegram-bot was REMOVED 2026-08-21: nothing imported it, and pinning
+# it at 20.7 made this file uninstallable from scratch. It requires
+# httpx~=0.25.2 while supabase requires httpx>=0.26,<0.29 — so a clean
+# `pip install -r requirements.txt` failed with ResolutionImpossible. CI's
+# first run caught it; the local venv only worked because it predated the
+# conflict. See notifications/sender.py for why PTB was bypassed in the
+# first place.
 
 # Supabase (cloud database)
 supabase>=2.0.0

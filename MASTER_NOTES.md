@@ -45,6 +45,29 @@ saying "ok" while capturing the wrong data.
 binary parquet badly: the repo would grow monotonically and never prune. `data/nfl/` stays
 gitignored, as P1a decided.
 
+### 2026-08-21 — the first CI run found a bug deferred since August
+
+requirements.txt was **not installable from scratch**. It declared `httpx>=0.27.0`
+(driven by supabase, which needs `>=0.26,<0.29`) while pinning
+`python-telegram-bot==20.7`, which needs `httpx~=0.25.2`. A clean
+`pip install -r requirements.txt` failed with ResolutionImpossible. The local venv
+only worked because it predated the conflict and was built incrementally.
+
+The August MLB backlog audit listed this exact item as *"python-telegram-bot / httpx
+conflict — Open. Defer — separate maintenance pass."* It stayed deferred until a gate
+existed to force the issue.
+
+**The fix was deleting it.** Nothing imports `telegram` anywhere.
+`notifications/sender.py` posts to the Bot HTTP API directly via `requests`, and its
+own docstring explains why: PTB 20.7 passes `proxies=` to httpx, which httpx>=0.28
+removed, and that killed the first unattended launchd run on 2026-07-17 with no
+message delivered. The docstring still claimed PTB was needed for "interactive polling
+features (chat agent / bet logger)" — those retired with Trigger.dev, and
+chat_agent.py's only mention is a trace-name string literal.
+
+So the dependency was simultaneously dead weight and the thing blocking a clean
+install. Removed; docstring corrected.
+
 ### 2026-08-21 — CI exists, and the PR gate is deterministic
 
 Two agents have worked this repo in parallel with no automated gate — a risk the August
