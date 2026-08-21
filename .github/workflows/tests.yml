@@ -1,0 +1,64 @@
+name: tests
+
+# WHY THIS EXISTS. Two agents have been working this repo in parallel with no
+# automated gate — a risk the MLB planning notes flagged in August 2026 and
+# nothing acted on. Every phase so far was verified by hand, which worked, but
+# "worked so far" is not a gate. The specific failure it guards is a broken
+# entrypoint: five launchd jobs invoke scripts by absolute path, and a bad
+# import takes production down SILENTLY. This repo has already lost five days
+# to exactly that.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Daily, after the 08:00/08:15 local captures. The network job below is a
+    # schema-drift check against live upstreams, which is a daily question
+    # rather than a per-commit one.
+    - cron: "0 17 * * *"
+
+jobs:
+  suite:
+    name: suite + entrypoints
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # Excludes -m network so a CDN hiccup cannot fail an unrelated change.
+      - name: pytest (deterministic)
+        run: python -m pytest tests/ -q -m "not network"
+
+      # The check that matters most. A broken entrypoint is invisible until a
+      # scheduled job dies at 07:00 producing no output anywhere.
+      - name: entrypoints import
+        run: |
+          python -c "import run_daily, scripts.capture_closing, scripts.auto_grade, scripts.weekly_summary; print('entrypoints OK')"
+
+      # Committed plists must stay valid even though CI cannot install them.
+      - name: launchd plists parse
+        run: python -m pytest tests/test_launchd_plists.py -q
+
+  upstream:
+    name: upstream schema drift
+    runs-on: ubuntu-latest
+    # Scheduled only — never blocks a PR, because upstream changing is not the
+    # contributor's fault and should not gate their merge. It still needs to
+    # be LOUD, which a failed scheduled run is.
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: pytest (network / upstream contracts)
+        run: python -m pytest tests/ -q -m network

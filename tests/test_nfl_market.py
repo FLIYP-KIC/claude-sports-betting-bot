@@ -43,6 +43,7 @@ def test_registering_market_data_did_not_break_the_nflverse_drift_guard():
     assert "futures_super_bowl" not in tiers.ALL_TABLES
 
 
+@pytest.mark.network
 def test_team_names_are_resolved_to_canonical_franchises():
     out = market.parse_outrights(
         _payload({"Las Vegas Raiders": 40.0, "Los Angeles Rams": 6.0}), _ts()

@@ -11,8 +11,13 @@ AsyncClient, which httpx >= 0.28 (required by the anthropic SDK) removed;
 the first unattended launchd run (2026-07-17 09:00) died on exactly that
 (`AsyncClient.__init__() got an unexpected keyword argument 'proxies'`) and
 no message was delivered. Sending a message needs one POST — no PTB, no
-asyncio, no dependency triangle. PTB remains a dependency only for the
-interactive polling features (chat agent / bet logger).
+asyncio, no dependency triangle.
+
+PTB was removed from requirements.txt entirely on 2026-08-21. The
+"interactive polling features" this once claimed to serve retired with the
+Trigger.dev project, nothing imports `telegram` anywhere, and pinning it at
+20.7 made requirements.txt uninstallable from scratch — it needs
+httpx~=0.25.2 while supabase needs httpx>=0.26,<0.29.
 """
 from __future__ import annotations
 from datetime import date

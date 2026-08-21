@@ -198,6 +198,7 @@ def test_an_unregistered_new_column_is_excluded_by_default():
     )
 
 
+@pytest.mark.network
 def test_every_allowlisted_column_really_exists_upstream():
     """A stale allowlist entry is silent: it simply never matches.
 

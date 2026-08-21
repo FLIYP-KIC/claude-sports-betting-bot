@@ -20,6 +20,71 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-21 — the irreplaceable half of the store is backed up; the rest deliberately is not
+
+Measured: `tmutil destinationinfo` reported **no Time Machine destination**, so the one
+thing in this project that cannot be re-fetched at any price sat on a single disk with
+zero backup.
+
+The store has two halves and they are not equally precious:
+
+| | Size | Recoverable |
+|---|---|---|
+| `data/nfl/raw/` | 5.3 MB | **No.** Our own point-in-time snapshots. nflverse serves current state only, The Odds API the current board only. A lost day is lost. |
+| `data/nfl/backfill/` | 23 MB | **Yes** — historical final-state, re-creatable with `scripts/nfl_backfill.py`. |
+
+So `com.amilli.nfl-backup` (08:30 local, after the day's captures) mirrors **raw only**
+to iCloud Drive. Backing up what can be rebuilt buys nothing.
+
+It **verifies** rather than assuming: file count and byte total on both sides, non-zero
+exit on mismatch. An unverified backup is a belief, and this repo's recurring failure is
+exactly that shape — a job dying with no output, a plist drifting unnoticed, a report
+saying "ok" while capturing the wrong data.
+
+**Committing the store to git was considered and rejected.** Git handles append-only
+binary parquet badly: the repo would grow monotonically and never prune. `data/nfl/` stays
+gitignored, as P1a decided.
+
+### 2026-08-21 — the first CI run found a bug deferred since August
+
+requirements.txt was **not installable from scratch**. It declared `httpx>=0.27.0`
+(driven by supabase, which needs `>=0.26,<0.29`) while pinning
+`python-telegram-bot==20.7`, which needs `httpx~=0.25.2`. A clean
+`pip install -r requirements.txt` failed with ResolutionImpossible. The local venv
+only worked because it predated the conflict and was built incrementally.
+
+The August MLB backlog audit listed this exact item as *"python-telegram-bot / httpx
+conflict — Open. Defer — separate maintenance pass."* It stayed deferred until a gate
+existed to force the issue.
+
+**The fix was deleting it.** Nothing imports `telegram` anywhere.
+`notifications/sender.py` posts to the Bot HTTP API directly via `requests`, and its
+own docstring explains why: PTB 20.7 passes `proxies=` to httpx, which httpx>=0.28
+removed, and that killed the first unattended launchd run on 2026-07-17 with no
+message delivered. The docstring still claimed PTB was needed for "interactive polling
+features (chat agent / bet logger)" — those retired with Trigger.dev, and
+chat_agent.py's only mention is a trace-name string literal.
+
+So the dependency was simultaneously dead weight and the thing blocking a clean
+install. Removed; docstring corrected.
+
+### 2026-08-21 — CI exists, and the PR gate is deterministic
+
+Two agents have worked this repo in parallel with no automated gate — a risk the August
+MLB planning notes flagged and nothing acted on. Every phase was verified by hand, which
+worked, but "worked so far" is not a gate.
+
+`.github/workflows/tests.yml` runs on every PR: the suite, the **entrypoint import
+check**, and plist validity. The entrypoint check is the one that matters — five launchd
+jobs invoke scripts by absolute path, and a bad import takes production down silently.
+This repo has already lost five days to exactly that.
+
+**Network tests are split out.** Two tests hit live upstreams to catch SCHEMA DRIFT. They
+are marked `@pytest.mark.network`, excluded from the PR gate so a CDN hiccup cannot fail
+an unrelated change, and run on a daily schedule instead — upstream changing is not a
+contributor's fault and should not block their merge, but it still needs to be loud.
+
+
 ### 2026-08-20 — the market prior is Tier B, and it is captured as a fixed line item
 
 **The Odds API has no NFL season win-totals market.** Every candidate market key
@@ -423,6 +488,23 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 ---
 
 ## Deferred / Owed
+
+### Stale `docs/project/` — six files still describe Trigger.dev as production
+
+`tasks.md` (8 mentions), `next_steps.md` (3), plus `context.md`, `audit.md`,
+`decisions.md`, `agent_handoff.md`. Trigger.dev was retired 2026-08-15 and the tree
+deleted; these docs were never updated and **actively misled a past session** into
+believing there were two live pipelines.
+
+Harvested 2026-08-21 from two uncommitted draft plans in the
+`mlb-model-architecture-planning-157bd8` worktree, which was then removed. Those drafts
+were superseded — `trigger/` deletion and the totals decision are done, and the
+afternoon-pick-window question was answered by the considered retiming in #21. The
+backlog audit inside them was the only part still live: it named CI (now built), dead
+code `build_mlb_payload()` (already removed), and these docs (still owed).
+
+Not urgent, but cheap: a single pass deleting or correcting the Trigger.dev claims.
+
 
 > Every entry names the phase that owes it. Nothing here is cancelled.
 
