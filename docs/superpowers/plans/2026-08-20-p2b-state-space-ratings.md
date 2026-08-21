@@ -52,8 +52,15 @@ Isolation check after every task (note it scopes `analysis/` to top-level files)
 
 ```bash
 python -c "import run_daily, scripts.capture_closing, scripts.auto_grade, scripts.weekly_summary; print('entrypoints OK')"
-git diff --stat origin/main...HEAD -- run_daily.py pipeline/odds.py tracker/ config.py scripts/launchd/ 'analysis/*.py'
+git diff --stat origin/main...HEAD -- run_daily.py pipeline/odds.py tracker/ config.py scripts/launchd/ ':(glob)analysis/*.py'
 ```
+
+**Note the `:(glob)` magic — it is load-bearing.** Earlier plans wrote this pathspec as
+`'analysis/*.py'` and described it as scoping to top-level files. It does not: a git
+pathspec matches `*` across `/` by default, so that form matches
+`analysis/nfl/state.py` too and reports every new NFL file as an MLB violation. A check
+that always fires is not a check — it is training to ignore output, which is the same
+lesson P2a learned from an iteration cap that always fired.
 
 **Install no launchd plist.** P2b ships no scheduled job, and
 `scripts/install_launchd.sh` refuses to run from a worktree by design.
