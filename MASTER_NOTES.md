@@ -880,7 +880,14 @@ plan for the per-task walk (785 → 814 → 756).
 
 ## Gotchas
 
-- **UTC-vs-local date comparison is this repo's recurring bug — it has now bitten three
+- **RULE (enforced, not advisory): NFL code may not read a naive clock.**
+  `tests/test_nfl_utc_discipline.py` AST-scans every NFL module and FAILS the build on
+  `date.today()`, `datetime.now()` without a tz, or `datetime.utcnow()`. It carries its
+  own self-test proving it can fail, because at the time it was written zero modules
+  violated it and a vacuous guard is worse than none. MLB is deliberately out of scope —
+  its launchd jobs run on the Mac's local clock by design.
+
+- **Why that is a rule and not a note — it had already bitten three
   times.** The store stamps `snapshot_date` from `snapshot_ts` in UTC. Compare it
   against a LOCAL `date.today()` and, in a negative-offset zone like this Mac's MST, an
   evening write stamps tomorrow. Seen in: the `as_of` partition prune (P1a-3, silently
@@ -989,7 +996,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P1 (rest) | MLB cadence **retiming** (not a trim — see Decisions) — second pass 09:00 → 11:00 local, launchd invariant tests | [spec](docs/superpowers/specs/2026-08-20-mlb-cadence-retiming-design.md) · [plan](docs/superpowers/plans/2026-08-20-mlb-cadence-retiming.md) | **complete** 2026-08-20 (921 → 941 tests); plist committed, **not installed** |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
-| P2b-0 | Preseason market capture — SB futures as a Tier B market prior | — | **complete** 2026-08-20 (974 → 989 tests); plist NOT yet written |
+| P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
 | P2b | State-space estimator + preseason prior (**needs a decision: Vegas win totals are not in nflverse**) | not written | not started |
 | P2c | QB layer — `qb_epa`/`cpoe` verified present in pbp | not written | not started |
 | P2d | Dynamic HFA | not written | not started |
