@@ -41,6 +41,12 @@ credited with the opponent's CURRENT filtered strength, so schedule strength is
 handled by the state that already exists instead of by a separate fixed-point
 solve over the whole history. There is no iteration to converge.
 
+The credit is applied to raw EPA, before the composite, so it enters the
+observation at (1 - SUCCESS_WEIGHT) of the opponent's rating rather than at
+full strength. Measured, applying it in composite units instead scores 0.3647
+against 0.3642 — within noise, and not worth a second unit convention to keep
+straight.
+
 SEASONS. Prior seasons enter ONLY through the season-boundary carryover, never
 as raw plays. That is the deliberate answer to "multi-season history is
 included whole and unweighted": a September team is last season's team
@@ -54,7 +60,7 @@ import numpy as np
 import polars as pl
 
 from . import prior, ratings
-from .teams import CURRENT_FRANCHISES
+from .teams import CURRENT_FRANCHISES, canonical
 
 # Order is load-bearing: it indexes the state array's second axis.
 SPLITS = ("pass_off", "rush_off", "pass_def", "rush_def")
@@ -86,6 +92,27 @@ class FilterParams:
     observation_var: float = 1.2     # r — per-play noise; r/n is one week's
     season_carryover: float = 0.70   # how much of a team survives an offseason
     season_open_var: float = 0.005   # how sure we are of a team in September
+
+    def __post_init__(self) -> None:
+        """Validated here because prior.regress's own check only fires at a
+        season BOUNDARY — a single-season run never reached it, and a negative
+        process_var quietly produced negative variances."""
+        if self.process_var < 0:
+            raise ValueError(f"process_var must be >= 0, got {self.process_var}")
+        if self.observation_var <= 0:
+            raise ValueError(
+                f"observation_var must be > 0, got {self.observation_var}. At 0 "
+                "the gain is 1 and every week overwrites the state entirely."
+            )
+        if not 0.0 <= self.season_carryover <= 1.0:
+            raise ValueError(
+                f"season_carryover must be in [0, 1], got {self.season_carryover}"
+            )
+        if self.season_open_var <= 0:
+            raise ValueError(
+                f"season_open_var must be > 0, got {self.season_open_var}. At 0 "
+                "the gain is 0 and no observation can ever move the state."
+            )
 
 
 def weekly_observations(pbp: pl.DataFrame) -> pl.DataFrame:
@@ -121,13 +148,24 @@ def weekly_observations(pbp: pl.DataFrame) -> pl.DataFrame:
 
 
 def _state_frame(season, week, teams, x, P) -> pl.DataFrame:
-    """The filter's state as one row per team, plus the rating it implies."""
-    rating = (
-        ratings.PASS_WEIGHT * (x[:, 0] + x[:, 2])
-        + ratings.RUSH_WEIGHT * (x[:, 1] + x[:, 3])
-    )
+    """The filter's state as one row per team, plus the rating it implies.
+
+    The rating comes from `ratings.team_rating`, which is its definition —
+    repeating the formula here would be two implementations of one rule, and
+    that is exactly the drift `_open_season` warns about four functions down:
+    P2a shipped `composite()` beside an inline copy, and every test of the copy
+    stayed green while the live path went its own way.
+    """
+    splits = pl.DataFrame({
+        "team": list(teams),
+        **{name: x[:, i] for i, name in enumerate(SPLITS)},
+    })
+    # team_rating sorts by rating; sorting back by team restores the order the
+    # numpy arrays are in, so the variance columns below stay aligned.
+    rating = ratings.team_rating(splits).sort("team")["rating"].to_numpy()
+
     # Splits are filtered independently, so their variances add under the same
-    # weights, squared. Independence is an approximation — the splits share a
+    # weights, SQUARED. Independence is an approximation — the splits share a
     # schedule — so this is a floor on the true uncertainty, not the truth.
     rating_var = (
         ratings.PASS_WEIGHT ** 2 * (P[:, 0] + P[:, 2])
@@ -192,10 +230,20 @@ def run_filter(
         # that had already moved this week.
         updates = []
         for row in buckets[(season, week)]:
-            i = index.get(row["team"])
-            j = index.get(row["opponent"])
+            # canonical() maps a legacy tag forward. Anything still unknown
+            # RAISES: skipping it deleted the evidence for both teams while
+            # still rating them, so the frame kept its 32 rows and its shape
+            # and nothing downstream could tell. teams.py exists for this.
+            team, opponent = canonical(row["team"]), canonical(row["opponent"])
+            i, j = index.get(team), index.get(opponent)
             if i is None or j is None:
-                continue
+                unknown = sorted({t for t, k in ((team, i), (opponent, j)) if k is None})
+                raise ValueError(
+                    f"observation for {season} week {week} names {unknown}, "
+                    "which is neither a current franchise nor a known legacy "
+                    "tag. Dropping it would leave both teams rated with the "
+                    "evidence quietly removed."
+                )
             is_pass = row["play_type"] == "pass"
             if row["side"] == "off":
                 k = 0 if is_pass else 1
@@ -238,6 +286,20 @@ def _open_season(season, teams, index, x, params, season_open) -> np.ndarray:
             f"{season}. A team silently missing its prior opens at the league "
             "mean, which reads as 'average' and is indistinguishable from real "
             "information."
+        )
+    # A row can be present and still carry nothing. A prior built with a LEFT
+    # JOIN — the natural shape for the P3/P4 hook this seam exists for —
+    # returns all 32 teams with nulls in them, and a null propagates to NaN
+    # through the whole league within a season via the opponent adjustment.
+    holes = [
+        name for name in SPLITS
+        if opened[name].null_count() or not opened[name].is_finite().all()
+    ]
+    if holes:
+        raise ValueError(
+            f"season_open returned null or non-finite {holes} entering "
+            f"{season}. A NaN spreads to every team through the opponent "
+            "adjustment and still looks like a rating."
         )
     ordered = opened.sort(pl.col("team").replace_strict(index, return_dtype=pl.Int32))
     return np.column_stack([ordered[name].to_numpy() for name in SPLITS])

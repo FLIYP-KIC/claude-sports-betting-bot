@@ -8,7 +8,7 @@ shrinks small samples, decays old evidence at a rate chosen deliberately, carrie
 uncertainty, and opens each season on a **backtestable** preseason prior — with the
 measurement itself committed as code rather than remembered.
 
-**Baseline: 1009 tests. This plan ends at 1069.**
+**Baseline: 1009 tests. This plan ends at 1078.**
 
 **Spec:** [2026-08-15-nfl-bot-design.md](../specs/2026-08-15-nfl-bot-design.md) §4.1
 
@@ -797,7 +797,7 @@ caller, rather than the inline copy that let P2a's `composite()` drift into dead
 import polars as pl
 import pytest
 
-from analysis.nfl import state
+from analysis.nfl import ratings, state
 
 
 def _obs(rows: list[dict]) -> pl.DataFrame:
@@ -1019,9 +1019,15 @@ def test_a_week_is_applied_from_one_shared_prior_state():
     Applying updates as they are read would let an alphabetically-earlier
     team adjust against an opponent that had already moved this week.
     """
-    obs = _obs([{"week": 1, "team": t, "opponent": o, "epa": e}
-                for t, o, e in (("KC", "BUF", 0.3), ("BUF", "KC", -0.1),
-                                ("DEN", "LV", 0.2), ("LV", "DEN", 0.4))]
+    # The defensive rows are load-bearing. With offense only, no defensive
+    # state is written during the week and the opponent credit reads a value
+    # nothing touched — so reversing the rows was a tautology that an
+    # order-dependent implementation passed with a difference of exactly 0.
+    obs = _obs([{"week": 1, "team": t, "opponent": o, "side": s, "epa": e}
+                for t, o, s, e in (("KC", "BUF", "off", 0.3), ("BUF", "KC", "off", -0.1),
+                                   ("BUF", "KC", "def", -0.4), ("KC", "BUF", "def", 0.2),
+                                   ("DEN", "LV", "off", 0.2), ("LV", "DEN", "off", 0.4),
+                                   ("LV", "DEN", "def", -0.3))]
                + [{"week": 2, "team": "SEA", "opponent": "LAC"}])
     assert state.run_filter(obs).equals(state.run_filter(obs.reverse()))
 
@@ -1067,6 +1073,153 @@ def test_a_season_open_hook_that_forgets_a_team_raises():
     ])
     with pytest.raises(ValueError, match="KC"):
         state.run_filter(obs, season_open=drop_kc)
+
+
+def test_the_opponent_adjustment_works_on_DEFENSE_too():
+    """The exact defect P2a shipped, guarded on the other side of the ball.
+
+    P2a's adjustment moved only offense, and two defenses with identical raw
+    allowed EPA — one having faced elite offenses, one terrible ones — came
+    out bit-identical. tests/test_nfl_ratings.py has this test for the batch
+    solve; the filter needs its own, because deleting the `- x[j, _OFF]` term
+    here left the whole suite green.
+    """
+    rows = []
+    for week in (1, 2, 3):
+        # KC's offense lights everyone up; SEA's is inept.
+        for victim in ("LV", "LAC", "MIA"):
+            rows += [{"week": week, "team": "KC", "opponent": victim, "epa": 0.45},
+                     {"week": week, "team": victim, "opponent": "KC",
+                      "side": "def", "epa": 0.45},
+                     {"week": week, "team": "SEA", "opponent": victim, "epa": -0.45},
+                     {"week": week, "team": victim, "opponent": "SEA",
+                      "side": "def", "epa": -0.45}]
+        # BUF and DEN allow identical raw EPA; BUF did it against KC.
+        rows += [{"week": week, "team": "BUF", "opponent": "KC",
+                  "side": "def", "epa": 0.0},
+                 {"week": week, "team": "DEN", "opponent": "SEA",
+                  "side": "def", "epa": 0.0}]
+    states = state.run_filter(_obs(rows))
+    buf = _at(states, 2025, 3, "BUF", "pass_def")
+    den = _at(states, 2025, 3, "DEN", "pass_def")
+    assert buf > den, (
+        "a defense that held a strong offense to the same raw EPA as a weak "
+        "one must rate higher"
+    )
+
+
+def test_the_rating_is_ratings_team_rating_and_not_a_second_copy():
+    """One definition of a rating, pinned to the live path.
+
+    Without this, dropping the rush term, swapping the pass/rush weights, or
+    dropping both defensive splits all left the suite green — between 4% and
+    7% of the model's signal, silently.
+    """
+    states = state.run_filter(_obs([
+        {"week": 1, "epa": 0.4},
+        {"week": 1, "team": "BUF", "opponent": "KC", "side": "def", "epa": 0.4},
+        {"week": 1, "team": "DEN", "opponent": "LV", "play_type": "run", "epa": -0.3},
+        {"week": 2, "team": "SEA", "opponent": "LAC"},
+    ])).filter((pl.col("season") == 2025) & (pl.col("week") == 2))
+
+    expected = ratings.team_rating(states.select("team", *state.SPLITS)).sort("team")
+    assert states.sort("team")["rating"].to_list() == pytest.approx(
+        expected["rating"].to_list()
+    )
+
+
+def test_the_rating_variance_weights_the_splits_squared():
+    """Variance adds under the SAME weights, squared — P4 sizes from this."""
+    states = state.run_filter(_obs([
+        {"week": 1, "epa": 0.4}, {"week": 2, "team": "SEA", "opponent": "LAC"},
+    ])).filter((pl.col("season") == 2025) & (pl.col("week") == 2))
+    row = states.filter(pl.col("team") == "KC").to_dicts()[0]
+    assert row["rating_var"] == pytest.approx(
+        ratings.PASS_WEIGHT ** 2 * (row["pass_off_var"] + row["pass_def_var"])
+        + ratings.RUSH_WEIGHT ** 2 * (row["rush_off_var"] + row["rush_def_var"])
+    )
+
+
+def test_weekly_observations_average_epa_and_success_rather_than_summing():
+    """The two numbers everything else is derived from, pinned to real values.
+
+    Every other test of this function used epa=0.0 and success=1, so mean and
+    sum were indistinguishable and success_rate could have been a constant.
+    """
+    obs = state.weekly_observations(_plays([
+        {"epa": 0.6, "success": 1}, {"epa": 0.2, "success": 0},
+        {"epa": -0.2, "success": 0}, {"epa": 0.4, "success": 1},
+    ]))
+    off = obs.filter((pl.col("team") == "KC") & (pl.col("side") == "off"))
+    assert off["epa"][0] == pytest.approx(0.25)
+    assert off["success_rate"][0] == pytest.approx(0.5)
+    assert off["plays"][0] == 4
+
+
+def test_an_unknown_team_tag_raises_rather_than_deleting_the_evidence():
+    """Skipping kept the frame at 32 rows and its shape, with both teams still
+    rated off evidence that had quietly been removed."""
+    with pytest.raises(ValueError, match="ZZZ"):
+        state.run_filter(_obs([{"week": 1, "opponent": "ZZZ"}]))
+
+
+def test_a_legacy_team_tag_is_mapped_forward_rather_than_dropped():
+    legacy = state.run_filter(_obs([
+        {"week": 1, "team": "OAK", "opponent": "BUF", "epa": 0.5},
+        {"week": 2, "team": "SEA", "opponent": "LAC"},
+    ]))
+    assert _at(legacy, 2025, 2, "LV") != 0.0
+
+
+def test_a_season_open_hook_returning_nulls_raises():
+    """A prior built with a LEFT JOIN returns all 32 teams with holes in them.
+
+    The row-count guard passes, and the null becomes a NaN that the opponent
+    adjustment spreads to every team in the league while still looking like a
+    rating.
+    """
+    def holed(season, previous):
+        return previous.with_columns(
+            pl.when(pl.col("team") == "KC").then(None).otherwise(pl.col("pass_off"))
+            .alias("pass_off")
+        )
+    obs = pl.concat([
+        _obs([{"season": 2024, "week": 1}]), _obs([{"season": 2025, "week": 1}]),
+    ])
+    with pytest.raises(ValueError, match="pass_off"):
+        state.run_filter(obs, season_open=holed)
+
+
+def test_filter_parameters_are_validated_when_they_are_built():
+    """prior.regress's carryover check only fires at a season BOUNDARY, so a
+    single-season run never reached it and a negative process_var produced
+    negative variances with no warning."""
+    with pytest.raises(ValueError, match="season_carryover"):
+        state.FilterParams(season_carryover=5.0)
+    with pytest.raises(ValueError, match="process_var"):
+        state.FilterParams(process_var=-0.01)
+    with pytest.raises(ValueError, match="observation_var"):
+        state.FilterParams(observation_var=0.0)
+    with pytest.raises(ValueError, match="season_open_var"):
+        state.FilterParams(season_open_var=0.0)
+
+
+def test_a_new_season_reopens_the_uncertainty_it_had_narrowed():
+    """September is not December with a different date on it.
+
+    A season's worth of observations narrows the variance; the offseason is
+    the largest unobserved gap there is — a draft, free agency and a coaching
+    carousel — so the filter must widen again rather than carrying December's
+    confidence into Week 1. Removing the reset left the suite green.
+    """
+    obs = pl.concat([
+        _obs([{"season": 2024, "week": w, "epa": 0.3} for w in range(1, 8)]),
+        _obs([{"season": 2025, "week": 1}]),
+    ])
+    states = state.run_filter(obs)
+    december = _at(states, 2024, 7, "KC", "pass_off_var")
+    september = _at(states, 2025, 1, "KC", "pass_off_var")
+    assert september > december
 ```
 ```python
 # tests/test_nfl_prior.py
@@ -1334,6 +1487,12 @@ credited with the opponent's CURRENT filtered strength, so schedule strength is
 handled by the state that already exists instead of by a separate fixed-point
 solve over the whole history. There is no iteration to converge.
 
+The credit is applied to raw EPA, before the composite, so it enters the
+observation at (1 - SUCCESS_WEIGHT) of the opponent's rating rather than at
+full strength. Measured, applying it in composite units instead scores 0.3647
+against 0.3642 — within noise, and not worth a second unit convention to keep
+straight.
+
 SEASONS. Prior seasons enter ONLY through the season-boundary carryover, never
 as raw plays. That is the deliberate answer to "multi-season history is
 included whole and unweighted": a September team is last season's team
@@ -1347,7 +1506,7 @@ import numpy as np
 import polars as pl
 
 from . import prior, ratings
-from .teams import CURRENT_FRANCHISES
+from .teams import CURRENT_FRANCHISES, canonical
 
 # Order is load-bearing: it indexes the state array's second axis.
 SPLITS = ("pass_off", "rush_off", "pass_def", "rush_def")
@@ -1379,6 +1538,27 @@ class FilterParams:
     observation_var: float = 1.2     # r — per-play noise; r/n is one week's
     season_carryover: float = 0.70   # how much of a team survives an offseason
     season_open_var: float = 0.005   # how sure we are of a team in September
+
+    def __post_init__(self) -> None:
+        """Validated here because prior.regress's own check only fires at a
+        season BOUNDARY — a single-season run never reached it, and a negative
+        process_var quietly produced negative variances."""
+        if self.process_var < 0:
+            raise ValueError(f"process_var must be >= 0, got {self.process_var}")
+        if self.observation_var <= 0:
+            raise ValueError(
+                f"observation_var must be > 0, got {self.observation_var}. At 0 "
+                "the gain is 1 and every week overwrites the state entirely."
+            )
+        if not 0.0 <= self.season_carryover <= 1.0:
+            raise ValueError(
+                f"season_carryover must be in [0, 1], got {self.season_carryover}"
+            )
+        if self.season_open_var <= 0:
+            raise ValueError(
+                f"season_open_var must be > 0, got {self.season_open_var}. At 0 "
+                "the gain is 0 and no observation can ever move the state."
+            )
 
 
 def weekly_observations(pbp: pl.DataFrame) -> pl.DataFrame:
@@ -1414,13 +1594,24 @@ def weekly_observations(pbp: pl.DataFrame) -> pl.DataFrame:
 
 
 def _state_frame(season, week, teams, x, P) -> pl.DataFrame:
-    """The filter's state as one row per team, plus the rating it implies."""
-    rating = (
-        ratings.PASS_WEIGHT * (x[:, 0] + x[:, 2])
-        + ratings.RUSH_WEIGHT * (x[:, 1] + x[:, 3])
-    )
+    """The filter's state as one row per team, plus the rating it implies.
+
+    The rating comes from `ratings.team_rating`, which is its definition —
+    repeating the formula here would be two implementations of one rule, and
+    that is exactly the drift `_open_season` warns about four functions down:
+    P2a shipped `composite()` beside an inline copy, and every test of the copy
+    stayed green while the live path went its own way.
+    """
+    splits = pl.DataFrame({
+        "team": list(teams),
+        **{name: x[:, i] for i, name in enumerate(SPLITS)},
+    })
+    # team_rating sorts by rating; sorting back by team restores the order the
+    # numpy arrays are in, so the variance columns below stay aligned.
+    rating = ratings.team_rating(splits).sort("team")["rating"].to_numpy()
+
     # Splits are filtered independently, so their variances add under the same
-    # weights, squared. Independence is an approximation — the splits share a
+    # weights, SQUARED. Independence is an approximation — the splits share a
     # schedule — so this is a floor on the true uncertainty, not the truth.
     rating_var = (
         ratings.PASS_WEIGHT ** 2 * (P[:, 0] + P[:, 2])
@@ -1477,6 +1668,7 @@ def run_filter(
         previous_season = season
 
         P = P + params.process_var                    # predict: the team drifts
+        out.append(_state_frame(season, week, teams, x, P))
 
         # Every update in a week reads the SAME prior state, so the order rows
         # arrive in cannot change the answer. Applying them as they are read
@@ -1484,10 +1676,20 @@ def run_filter(
         # that had already moved this week.
         updates = []
         for row in buckets[(season, week)]:
-            i = index.get(row["team"])
-            j = index.get(row["opponent"])
+            # canonical() maps a legacy tag forward. Anything still unknown
+            # RAISES: skipping it deleted the evidence for both teams while
+            # still rating them, so the frame kept its 32 rows and its shape
+            # and nothing downstream could tell. teams.py exists for this.
+            team, opponent = canonical(row["team"]), canonical(row["opponent"])
+            i, j = index.get(team), index.get(opponent)
             if i is None or j is None:
-                continue
+                unknown = sorted({t for t, k in ((team, i), (opponent, j)) if k is None})
+                raise ValueError(
+                    f"observation for {season} week {week} names {unknown}, "
+                    "which is neither a current franchise nor a known legacy "
+                    "tag. Dropping it would leave both teams rated with the "
+                    "evidence quietly removed."
+                )
             is_pass = row["play_type"] == "pass"
             if row["side"] == "off":
                 k = 0 if is_pass else 1
@@ -1503,7 +1705,6 @@ def run_filter(
             gain = P[i, k] / (P[i, k] + params.observation_var / plays)
             x[i, k] += gain * (y - x[i, k])
             P[i, k] *= 1.0 - gain
-        out.append(_state_frame(season, week, teams, x, P))
 
     return pl.concat(out)
 
@@ -1532,6 +1733,20 @@ def _open_season(season, teams, index, x, params, season_open) -> np.ndarray:
             "mean, which reads as 'average' and is indistinguishable from real "
             "information."
         )
+    # A row can be present and still carry nothing. A prior built with a LEFT
+    # JOIN — the natural shape for the P3/P4 hook this seam exists for —
+    # returns all 32 teams with nulls in them, and a null propagates to NaN
+    # through the whole league within a season via the opponent adjustment.
+    holes = [
+        name for name in SPLITS
+        if opened[name].null_count() or not opened[name].is_finite().all()
+    ]
+    if holes:
+        raise ValueError(
+            f"season_open returned null or non-finite {holes} entering "
+            f"{season}. A NaN spreads to every team through the opponent "
+            "adjustment and still looks like a rating."
+        )
     ordered = opened.sort(pl.col("team").replace_strict(index, return_dtype=pl.Int32))
     return np.column_stack([ordered[name].to_numpy() for name in SPLITS])
 
@@ -1558,7 +1773,7 @@ def ratings_as_of(
 ```
 - [ ] **Step 5: Verify green**
 
-Expected: **1060 tests** in the full suite (1025 + 24 + 11).
+Expected: **1069 tests** in the full suite (1025 + 33 + 11).
 
 - [ ] **Step 6: Measure it on real data**
 
@@ -1962,7 +2177,7 @@ if __name__ == "__main__":
 
 - [ ] **Step 4: Verify green**
 
-Expected: **1069 tests** (1060 + 9). Then check the wiring cheaply:
+Expected: **1078 tests** (1069 + 9). Then check the wiring cheaply:
 
 ```bash
 python scripts/fit_nfl_state.py --quick
@@ -2040,7 +2255,7 @@ EOF
 
 ## Task 4: Verification, notes, and the PR
 
-- [ ] **Step 1: Full suite** — expect **1069** exactly. If it disagrees, report rather
+- [ ] **Step 1: Full suite** — expect **1078** exactly. If it disagrees, report rather
       than adjust.
 - [ ] **Step 2: MLB isolation** — the command at the top of this plan must print nothing,
       and the entrypoint import must succeed.
@@ -2066,7 +2281,7 @@ top of this plan. Paste the real output into the PR body — not a retyped versi
     1006 the brief stated.
   - **Deferred / Owed** — roster continuity to the live path, under the existing Tier B
     entry; a scale/HFA calibration to P3, since correlation deliberately cannot see them.
-  - **Phase status** — the P2b row, 1009 → 1069.
+  - **Phase status** — the P2b row, 1009 → 1078.
 
 - [ ] **Step 5: Open the PR.** State what shipped, where reality disagreed with the plan,
       which review findings were fixed and which deferred, and that a human need take **no**
