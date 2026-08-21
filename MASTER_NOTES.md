@@ -20,6 +20,37 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-20 — the market prior is Tier B, and it is captured as a fixed line item
+
+**The Odds API has no NFL season win-totals market.** Every candidate market key
+returned 422 (verified, 0 credits). It exposes exactly three NFL keys, and the only
+futures one is `americanfootball_nfl_super_bowl_winner` — outrights, 32 teams, **1
+credit** per call rather than the 2 a game-odds call costs.
+
+**A market prior is Tier B by our own rule.** There is no historical archive of
+preseason boards to buy at any price, so it is current state with no version history.
+Two consequences that pull opposite ways:
+
+- It **cannot be backtested.** P2b's backtestable preseason prior must come from Tier A
+  alone — prior-2-season adjusted EPA, roster continuity, draft capital.
+- It is **unrecoverable if not captured.** The 2026 board is live now and gone at Week
+  1. Same argument that forced P1a.
+
+**Budget: a fixed line item, deliberately outside apportionment.** `apportion_calls()`
+exists to divide a scarce VARIABLE pool across game slates, where the right share
+depends on how many games each sport has. One futures call a day is a different kind of
+cost, so it is capped by `ODDS_FUTURES_DAILY_CALLS` and enforced inside `OddsClient` —
+never drawing on the picks/close reserve that protects MLB's CLV capture. Verified:
+`phase_allowance()` still returns 0 for an unrecognised phase, and MLB's picks and close
+allowances are unchanged.
+
+**It does NOT consult ENABLED_SPORTS.** That set gates pick-MAKING, and NFL futures must
+be capturable before an NFL model exists. Adding "nfl" there would switch on NFL picks
+with no model behind them.
+
+Cadence: daily through the preseason, weekly once the season opens.
+
+
 ### 2026-08-20 — the MLB cadence item was a RETIMING, not a trim
 
 P0a deferred this as "reducing MLB's cadence (the digest-noon re-fetch)",
@@ -849,6 +880,14 @@ plan for the per-task walk (785 → 814 → 756).
 
 ## Gotchas
 
+- **UTC-vs-local date comparison is this repo's recurring bug — it has now bitten three
+  times.** The store stamps `snapshot_date` from `snapshot_ts` in UTC. Compare it
+  against a LOCAL `date.today()` and, in a negative-offset zone like this Mac's MST, an
+  evening write stamps tomorrow. Seen in: the `as_of` partition prune (P1a-3, silently
+  dropped rows), `write_snapshot`'s own date derivation (P1a-3), and the futures capture
+  cadence (P2b-0, would have silently halved the preseason rate). **When a date crosses
+  the store boundary, normalise to UTC on both sides.**
+
 - **`com.amilli.nfl-capture` is LOADED in production but is not in
   `install_launchd.sh`'s `LABELS` array.** Measured 2026-08-20: `launchctl list`
   shows all six jobs; the job ran at 08:00 that day, exit 0. MASTER_NOTES and
@@ -950,6 +989,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P1 (rest) | MLB cadence **retiming** (not a trim — see Decisions) — second pass 09:00 → 11:00 local, launchd invariant tests | [spec](docs/superpowers/specs/2026-08-20-mlb-cadence-retiming-design.md) · [plan](docs/superpowers/plans/2026-08-20-mlb-cadence-retiming.md) | **complete** 2026-08-20 (921 → 941 tests); plist committed, **not installed** |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
+| P2b-0 | Preseason market capture — SB futures as a Tier B market prior | — | **complete** 2026-08-20 (974 → 989 tests); plist NOT yet written |
 | P2b | State-space estimator + preseason prior (**needs a decision: Vegas win totals are not in nflverse**) | not written | not started |
 | P2c | QB layer — `qb_epa`/`cpoe` verified present in pbp | not written | not started |
 | P2d | Dynamic HFA | not written | not started |

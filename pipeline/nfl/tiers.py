@@ -59,6 +59,15 @@ TIER_MAP: dict[str, str] = {
     "contracts": TIER_B,
 }
 
+# Market data is a different SOURCE (The Odds API, not nflverse), so it is
+# registered separately — nflverse.LOADERS must keep matching TIER_MAP exactly,
+# and a futures table has no nflverse loader. The TIER concept still applies:
+# a market board is current state with no historical archive, so it is Tier B
+# by the same argument as an injury report.
+MARKET_TIER_MAP: dict[str, str] = {
+    "futures_super_bowl": TIER_B,
+}
+
 ALL_TABLES = set(TIER_MAP)
 
 
@@ -70,6 +79,8 @@ def tier_of(table: str) -> str:
     a loader and forgets to register it — exactly the failure this module
     exists to prevent.
     """
+    if table in MARKET_TIER_MAP:
+        return MARKET_TIER_MAP[table]
     return TIER_MAP[table]
 
 

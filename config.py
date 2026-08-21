@@ -211,6 +211,32 @@ ODDS_SPORT_ALLOCATION: dict[str, float] = {
 # reservation the morning job takes the whole allowance every single day.
 ODDS_CLOSE_RESERVE = 1
 
+# ── Futures / outrights: a FIXED line item, NOT part of apportionment ────
+# apportion_calls() exists to divide a scarce VARIABLE pool across sports'
+# game slates, where the right share depends on how many games each has. A
+# preseason futures capture is a different kind of cost: one call, once a day,
+# regardless of the slate. Modelling it as a fixed line item keeps it out of
+# the picks/close reserve logic that protects MLB's CLV capture — the code
+# whose failure already cost this repo five silent days.
+#
+# It also means NFL futures can be captured WITHOUT adding "nfl" to
+# ENABLED_SPORTS, which would switch on NFL pick-making before a model exists.
+ODDS_FUTURES_DAILY_CALLS = 1
+
+# Measured 2026-08-20: an outrights call with one region and one market costs
+# 1 credit, not the 2 that a game-odds call costs.
+ODDS_FUTURES_CREDITS_PER_CALL = 1
+
+# The Odds API exposes exactly three NFL keys and NONE of them is a season
+# win-totals market (every probe returned 422, verified 2026-08-20). Super
+# Bowl outrights are the available market-implied team-strength signal.
+NFL_FUTURES_SPORT_KEY = "americanfootball_nfl_super_bowl_winner"
+
+# Daily through the preseason, weekly once the season is under way. The board
+# moves most before Week 1, which is exactly when it matters as a prior.
+NFL_SEASON_OPENER = "2026-09-09"
+
+
 # Reverse of SPORT_KEYS, for turning an Odds API sport key back into our
 # lowercase sport name. Needed by the credit budget, which allocates per sport
 # while OddsClient.get_odds() is called with the API's key.

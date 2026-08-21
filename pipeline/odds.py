@@ -11,13 +11,14 @@ from typing import Optional
 import requests
 
 from analysis import budget, budget_state
-from analysis.budget import PHASE_PICKS
+from analysis.budget import PHASE_FUTURES, PHASE_PICKS
 from analysis.edge import consensus_probs, implied_prob_from_american, novig_power
 from config import (
     EXECUTABLE_BOOKS,
     ODDS_API_KEY,
     ODDS_BOOKMAKERS,
     ODDS_CREDITS_PER_CALL,
+    ODDS_FUTURES_DAILY_CALLS,
     ODDS_MARKETS,
     ODDS_REGIONS,
     SHARP_BOOKS,
@@ -251,6 +252,63 @@ class OddsClient:
         # Read by run_daily so a blocked fetch reaches the run digest
         # instead of only stdout — the digest is what actually gets read.
         self.last_block_reason: Optional[str] = None
+
+    def get_outrights(self, sport_key: str, sport: str = "nfl") -> list[dict]:
+        """Fetch outright (futures) quotes for ``sport_key``, under a fixed cap.
+
+        Guarded HERE rather than in the caller, for the same reason get_odds()
+        is: a guard a caller can skip is not a guard.
+
+        The cap is a FIXED daily count (config.ODDS_FUTURES_DAILY_CALLS), not a
+        share of the apportioned pool. Apportionment divides a scarce variable
+        budget across game slates; this is one call a day whatever the slate,
+        so treating it as a line item keeps it clear of the picks/close reserve
+        that protects the CLV capture.
+
+        Deliberately does NOT consult ENABLED_SPORTS. That set gates
+        pick-MAKING, and NFL futures must be capturable before an NFL model
+        exists — the preseason board is perishable and unrecoverable, while a
+        pick nobody can price is worthless.
+
+        Returns [] without touching the network when the cap is spent.
+        """
+        if not self.api_key:
+            return []
+
+        today = _date.today()
+        self.last_block_reason = None
+        spent = budget_state.calls_today(sport, today, PHASE_FUTURES)
+        if spent >= ODDS_FUTURES_DAILY_CALLS:
+            self.last_block_reason = (
+                f"futures fetch skipped: {sport} already spent "
+                f"{spent}/{ODDS_FUTURES_DAILY_CALLS} futures call(s) today"
+            )
+            print(f"[odds] {self.last_block_reason}")
+            return []
+
+        try:
+            resp = self.session.get(
+                f"{BASE_URL}/sports/{sport_key}/odds/",
+                params={
+                    "apiKey": self.api_key,
+                    "regions": "us",
+                    "markets": "outrights",
+                    "oddsFormat": "decimal",
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        except (requests.RequestException, ValueError) as e:
+            # One dead source must not kill a run — but say WHY, because a
+            # fetch failure and a budget block both return [] and reporting
+            # them identically is how a broken job goes unnoticed.
+            self.last_block_reason = f"futures fetch failed ({type(e).__name__}: {e})"
+            print(f"[odds] {self.last_block_reason}")
+            return []
+
+        budget_state.record_call(sport, today, PHASE_FUTURES)
+        return payload
 
     def get_odds(self, sport_key: str, phase: str = "picks") -> list[OddsGame]:
         """Fetch coherent per-book odds for one sport, under the credit budget.
