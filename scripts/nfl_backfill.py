@@ -70,6 +70,7 @@ Costs zero Odds API credits. nflverse is free.
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -155,6 +156,34 @@ def _load_per_season(table: str, latest: int) -> pl.DataFrame:
     return pl.concat(frames, how="diagonal_relaxed")
 
 
+def existing_snapshots(table: str) -> list[str]:
+    """Snapshot dates already present in the BASELINE store for ``table``."""
+    root = BACKFILL_ROOT / table
+    if not root.exists():
+        return []
+    return sorted({
+        part.name.split("=", 1)[1]
+        for part in root.rglob("snapshot_date=*")
+        if part.is_dir()
+    })
+
+
+def drop_superseded(table: str, keep: str) -> int:
+    """Remove every baseline snapshot for ``table`` except ``keep``.
+
+    Called only AFTER the replacement has been written, so a failed fetch
+    leaves the existing baseline untouched rather than destroying it in
+    anticipation of a run that never finished.
+    """
+    removed = 0
+    for part in sorted((BACKFILL_ROOT / table).rglob("snapshot_date=*")):
+        if not part.is_dir() or part.name == f"snapshot_date={keep}":
+            continue
+        shutil.rmtree(part)
+        removed += 1
+    return removed
+
+
 def backfill_table(table: str, latest: int, dry_run: bool) -> dict:
     print(f"  {table}:")
     try:
@@ -179,7 +208,8 @@ def backfill_table(table: str, latest: int, dry_run: bool) -> dict:
 
     stamp = datetime.now(timezone.utc)
     path = snapshot.write_snapshot(table, df, stamp)
-    return {"rows": df.height, "written": path is not None, "seasons": len(seasons)}
+    return {"rows": df.height, "written": path is not None,
+            "seasons": len(seasons), "stamp": stamp.date().isoformat()}
 
 
 def main() -> int:
@@ -189,9 +219,33 @@ def main() -> int:
                     help="backfill only this table (repeatable)")
     ap.add_argument("--dry-run", action="store_true",
                     help="measure and report without writing")
+    ap.add_argument("--replace", action="store_true",
+                    help="re-run a table that already has a baseline, "
+                         "discarding the superseded snapshot once the new one "
+                         "is written")
     args = ap.parse_args()
 
     targets = args.tables or capture.tier_b_tables()
+
+    # A ONE-TIME baseline that silently doubles on a second run is a trap, and
+    # it sprang on 2026-08-21: re-running depth_charts to pick up season 2001
+    # appended a whole second copy beside the first, taking the table from
+    # 1,386,664 rows to 2,810,064. Nothing failed and nothing said anything.
+    # That is the same shape as the injury count that summed every capture.
+    if not args.dry_run and not args.replace:
+        already = {t: existing_snapshots(t) for t in targets}
+        blocked = {t: d for t, d in already.items() if d}
+        if blocked:
+            print("[nfl-backfill] REFUSING: these tables already have a baseline")
+            for table, dates in sorted(blocked.items()):
+                print(f"    {table}: {', '.join(dates)}")
+            print("\n  This script writes an append-only store, so running it "
+                  "again\n  adds a SECOND full copy rather than replacing the "
+                  "first — which\n  double-counts for any reader that does not "
+                  "dedupe by snapshot.\n\n  Pass --replace to write a fresh "
+                  "baseline and drop the old one,\n  or --dry-run to see what "
+                  "would be fetched.")
+            return 1
     latest = nfl.utils_date.get_current_season()
 
     # Redirect the store to the baseline root for the duration of this run.
@@ -207,6 +261,14 @@ def main() -> int:
         print(f"               {table} floor {earliest_season(table)} (measured)")
     print(f"               writing to {BACKFILL_ROOT}")
     report = {t: backfill_table(t, latest, args.dry_run) for t in targets}
+
+    if args.replace and not args.dry_run:
+        for table, result in sorted(report.items()):
+            if result.get("written") and result.get("stamp"):
+                dropped = drop_superseded(table, result["stamp"])
+                if dropped:
+                    print(f"  replaced {table}: dropped {dropped} superseded "
+                          f"partition(s)")
 
     print("\n[nfl-backfill] summary")
     for table in sorted(report):
