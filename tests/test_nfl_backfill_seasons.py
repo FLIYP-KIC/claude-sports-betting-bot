@@ -56,3 +56,48 @@ def test_upstream_still_starts_depth_charts_where_we_think():
     )
     with pytest.raises(Exception):
         nfl.load_depth_charts(seasons=[floor - 1])
+
+
+# ── re-running a "one-time" baseline ──────────────────────────────────────
+
+def _baseline(tmp_path, table="depth_charts", dates=("2026-08-19",)):
+    """A baseline store shaped the way write_snapshot leaves one."""
+    for date in dates:
+        part = tmp_path / table / "season=2024" / f"snapshot_date={date}"
+        part.mkdir(parents=True)
+        (part / "x.parquet").write_bytes(b"")
+    return tmp_path
+
+
+def test_an_untouched_table_reports_no_baseline(tmp_path, monkeypatch):
+    monkeypatch.setattr(backfill, "BACKFILL_ROOT", tmp_path)
+    assert backfill.existing_snapshots("depth_charts") == []
+
+
+def test_an_existing_baseline_is_detected(tmp_path, monkeypatch):
+    monkeypatch.setattr(backfill, "BACKFILL_ROOT", _baseline(tmp_path))
+    assert backfill.existing_snapshots("depth_charts") == ["2026-08-19"]
+
+
+def test_two_baselines_are_both_reported(tmp_path, monkeypatch):
+    """The state a silent re-run leaves behind — 2,810,064 rows where
+    1,423,400 was the truth, with nothing failing and nothing said."""
+    monkeypatch.setattr(
+        backfill, "BACKFILL_ROOT",
+        _baseline(tmp_path, dates=("2026-08-19", "2026-08-21")),
+    )
+    assert backfill.existing_snapshots("depth_charts") == ["2026-08-19", "2026-08-21"]
+
+
+def test_dropping_superseded_keeps_exactly_the_named_snapshot(tmp_path, monkeypatch):
+    root = _baseline(tmp_path, dates=("2026-08-19", "2026-08-20", "2026-08-21"))
+    monkeypatch.setattr(backfill, "BACKFILL_ROOT", root)
+    removed = backfill.drop_superseded("depth_charts", keep="2026-08-21")
+    assert removed == 2
+    assert backfill.existing_snapshots("depth_charts") == ["2026-08-21"]
+
+
+def test_dropping_superseded_is_a_no_op_when_only_the_keeper_exists(tmp_path, monkeypatch):
+    monkeypatch.setattr(backfill, "BACKFILL_ROOT", _baseline(tmp_path, dates=("2026-08-21",)))
+    assert backfill.drop_superseded("depth_charts", keep="2026-08-21") == 0
+    assert backfill.existing_snapshots("depth_charts") == ["2026-08-21"]

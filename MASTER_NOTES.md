@@ -711,6 +711,33 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-21 — a "one-time" backfill that silently doubled on its second run
+
+Re-running `nfl_backfill.py --table depth_charts` to pick up the recovered 2001
+season **appended a whole second copy beside the first**: 1,386,664 rows became
+**2,810,064**, across two `snapshot_date` partitions for every season 2002-2025.
+Exit code 0. Nothing failed and nothing said anything.
+
+That is correct behaviour for the store — it is append-only and versioned by
+`snapshot_date`, which is exactly what the LIVE capture needs. It is wrong for a
+**baseline**, whose whole point is one reconstruction per season, and it is the
+same shape as the injury count that summed every capture (693 where the truth
+was 2).
+
+Verified before cleaning up: the new snapshot was a strict superset — identical
+row counts for all 24 shared seasons, identical 28 columns, plus 2001. The
+superseded partitions were removed, leaving **2,745,141 rows** (2,708,405 plus
+the 36,736 recovered).
+
+The script now **refuses** to re-run a table that already has a baseline and
+says why, unless `--replace` is passed — which writes the new snapshot first and
+drops the superseded one only after it lands, so a failed fetch cannot destroy a
+good baseline in anticipation of a run that never finished.
+
+**The general lesson: "one-time" is a property of how a script is USED, not of
+what it does.** Anything that writes to an append-only store will happily write
+twice, and the second write looks exactly like the first.
+
 ### 2026-08-21 — the memory warning was not the database, and Supabase would not have fixed it
 
 A "your system has run out of application memory" dialog prompted the question
