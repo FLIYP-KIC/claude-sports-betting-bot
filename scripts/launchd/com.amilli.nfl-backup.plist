@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.amilli.nfl-backup (ops)
+
+  Mirrors data/nfl/raw — our OWN point-in-time snapshots — to iCloud Drive.
+
+  WHY: measured 2026-08-21, `tmutil destinationinfo` reported no Time Machine
+  destination, so the one thing in this project that cannot be re-fetched at
+  any price existed on a single disk with no backup. nflverse serves only
+  current state and The Odds API only the current board; a lost day is lost.
+
+  data/nfl/backfill is deliberately NOT mirrored — it is historical final-state
+  and fully re-creatable with scripts/nfl_backfill.py. Backing up what can be
+  rebuilt buys nothing.
+
+  08:30 local — after nfl-capture (08:00) and nfl-futures (08:15), so it
+  mirrors the day's captures rather than yesterday's.
+
+  ── Why the logs live in ~/Library/Logs/amilli, not in the project ────────
+  launchd's xpcproxy opens StandardOutPath/StandardErrorPath BEFORE exec'ing
+  the program. The project tree is under ~/Documents, which macOS protects
+  with TCC; once a log file there carries a stale com.apple.macl grant,
+  xpcproxy is denied file-read-data, posix_spawn fails with EPERM, and the
+  job dies in ~20ms having produced NO output anywhere except the unified
+  system log. That silently killed every scheduled run between 2026-07-17
+  and 2026-07-22. ~/Library/Logs is not TCC-protected, so it cannot recur.
+  ────────────────────────────────────────────────────────────────────────
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amilli.nfl-backup</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv/bin/python</string>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/scripts/backup_nfl_store.py</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot</string>
+
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>8</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+
+	<key>StandardOutPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/nfl-backup.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/nfl-backup.err.log</string>
+
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>
