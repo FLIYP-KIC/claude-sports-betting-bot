@@ -676,6 +676,35 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-21 — the test guarding P2b's central honesty guarantee could not fail
+
+`analysis/nfl/fit.py` exists to make it structurally impossible to choose
+parameters on the games you then report. Its test for exactly that —
+"the fit reports the tune winner even when the holdout prefers another" — built a
+toy fixture and *hoped* the two windows would disagree. They did not: both picked
+the same parameters, so the assertion compared a thing to itself, and a `fit()`
+rewritten to rank by the **holdout** passed the entire 1,078-test suite.
+
+Three more of the same shape in the same module: deleting the disjointness call
+from `fit()` was green (the guard was tested directly, but nothing checked that
+`fit` used it); `assert_disjoint` accepted a **backwards** window, and since
+`range(2025, 2022)` is empty and an empty set overlaps nothing, the two windows
+`(2025, 2021)` and `(2021, 2025)` — *the same five seasons* — passed; and a
+candidate scoring **NaN won the search outright** when enumerated first, because
+`max()` keeps the first element when every comparison is False, while the same
+NaN enumerated last lost.
+
+The fix for the first is the general lesson: **when a test asserts that two
+things disagree, dictate the disagreement rather than hoping the fixture
+produces it.** The scores are now injected, so the test fails if the ranking
+ever flips.
+
+Also measured while checking this: the **tuning** score is not as insensitive to
+burn-in as the holdout is. Starting pbp at 1999 / 2010 / 2014 gives
+0.358147 / 0.358146 / 0.358144, but 2015 — one season of burn-in — gives
+0.356911. Two seasons is enough, one is not, and `scripts/fit_nfl_state.py` now
+asserts it instead of documenting it.
+
 ### 2026-08-21 — the MLB isolation check did not scope where it claimed to
 
 Every NFL plan since P2a has carried this command, described as scoping `analysis/` to
@@ -1305,7 +1334,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
-| P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1078 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
+| P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — `qb_epa`/`cpoe` verified present in pbp | not written | not started |
 | P2d | Dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |

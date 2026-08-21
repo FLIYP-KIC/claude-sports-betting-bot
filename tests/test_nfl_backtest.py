@@ -216,3 +216,19 @@ def test_a_rating_that_separates_nothing_raises_rather_than_returning_nan():
     priced = backtest.rating_edges(_varied(), _rater({t: 0.5 for t in _TEAMS}))
     with pytest.raises(ValueError, match="undefined"):
         backtest.correlation(priced)
+
+
+def test_a_constant_margin_raises_rather_than_returning_nan():
+    """The other NaN source: `result` with no variance.
+
+    Guarding only the rating column left this open, and a NaN reaching a grid
+    search wins or loses by enumeration order rather than by being any good.
+    """
+    games = backtest.evaluation_games(_schedules([
+        {"game_id": f"g{i}", "home_team": _TEAMS[i],
+         "away_team": _TEAMS[(i + 1) % len(_TEAMS)],
+         "result": 3.0, "spread_line": float(i)} for i in range(6)
+    ]))
+    priced = backtest.rating_edges(games, _ladder())
+    with pytest.raises(ValueError, match="undefined"):
+        backtest.correlation(priced)

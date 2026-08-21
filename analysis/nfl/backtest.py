@@ -162,13 +162,14 @@ def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
         raise ValueError(
             f"correlation needs at least 2 games, got {priced.height}."
         )
-    if priced[column].n_unique() < 2:
-        raise ValueError(
-            f"{column!r} takes one value across all {priced.height} games, so "
-            "its correlation is undefined rather than poor. Returning NaN here "
-            "would read as 'no signal' and would win or lose a grid search by "
-            "enumeration order."
-        )
+    for name in (column, "result"):
+        if priced[name].n_unique() < 2:
+            raise ValueError(
+                f"{name!r} takes one value across all {priced.height} games, so "
+                "the correlation is undefined rather than poor. Returning NaN "
+                "here would read as 'no signal' and would win or lose a grid "
+                "search by enumeration order."
+            )
     return priced.select(pl.corr(column, "result")).item()
 
 

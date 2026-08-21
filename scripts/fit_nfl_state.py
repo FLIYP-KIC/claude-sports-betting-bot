@@ -24,9 +24,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from analysis.nfl import backtest, fit, state  # noqa: E402
 
-# pbp is loaded from here so the filter has a burn-in before the tuning window.
-# Its score is insensitive to this: 0.3642 whether started in 1999, 2015 or
-# 2020 — bounded memory is the property that makes the choice uninteresting.
+# pbp is loaded from here so the filter's state is warm before the tuning
+# window opens. The HOLDOUT score is insensitive to it — 0.3642 whether the
+# filter starts in 1999, 2015 or 2020 — but the TUNING score, which is the one
+# the choice is actually made on, is not quite: 1999/2010/2014 give
+# 0.358147/0.358146/0.358144 while 2015 gives 0.356911. One season of burn-in
+# is too few; two is enough. Asserted below rather than trusted to a comment.
 HISTORY_FROM = 2014
 
 
@@ -35,6 +38,15 @@ def main() -> None:
     parser.add_argument("--quick", action="store_true",
                         help="a 4-point grid, to check the wiring cheaply")
     args = parser.parse_args()
+
+    burn_in = fit.TUNE_SEASONS[0] - HISTORY_FROM
+    if burn_in < fit.MIN_BURN_IN_SEASONS:
+        raise SystemExit(
+            f"HISTORY_FROM={HISTORY_FROM} leaves {burn_in} season(s) of burn-in "
+            f"before the tuning window opens at {fit.TUNE_SEASONS[0]}; "
+            f"{fit.MIN_BURN_IN_SEASONS} are needed. The fit would be made on a "
+            "filter that is still opening from zero."
+        )
 
     grid = (
         fit.parameter_grid((0.0003, 0.001), (1.2,), (0.7, 1.0), (0.005,))

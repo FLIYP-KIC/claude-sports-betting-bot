@@ -36,6 +36,13 @@ SEASON_OPEN_VAR = (0.005, 0.02, 0.08)
 TUNE_SEASONS = (2016, 2020)
 HOLDOUT_SEASONS = (2021, 2025)
 
+# Seasons of play the filter needs before the tuning window so its state is
+# warm rather than still opening from zero. Measured on the TUNING window,
+# which is the one the choice is made on: starting at 1999, 2010 or 2014 gives
+# 0.358147 / 0.358146 / 0.358144, but starting at 2015 — one season of burn-in
+# — gives 0.356911. Two seasons is enough; one is not.
+MIN_BURN_IN_SEASONS = 2
+
 
 @dataclass(frozen=True)
 class FitResult:
@@ -67,7 +74,19 @@ def assert_disjoint(tune: tuple[int, int], holdout: tuple[int, int]) -> None:
 
     An overlap of even one season leaks the answer into the choice, and it
     does so invisibly — the reported number simply comes out flatteringly high.
+
+    A BACKWARDS window is rejected first, because `range(2025, 2022)` is empty
+    and an empty set overlaps nothing: written the wrong way round, the two
+    identical windows (2025, 2021) and (2021, 2025) passed this check. A guard
+    that a typo can turn into a no-op is worse than no guard, because it still
+    reads like one.
     """
+    for label, window in (("tune", tune), ("holdout", holdout)):
+        if window[0] > window[1]:
+            raise ValueError(
+                f"{label} window {window} runs backwards. Its season range is "
+                "empty, so every disjointness test against it passes vacuously."
+            )
     shared = set(range(tune[0], tune[1] + 1)) & set(range(holdout[0], holdout[1] + 1))
     if shared:
         raise ValueError(
@@ -86,6 +105,17 @@ def select(tuning_scores: dict[state.FilterParams, float]) -> state.FilterParams
     """
     if not tuning_scores:
         raise ValueError("no candidates were scored")
+    nan_scored = [p for p, score in tuning_scores.items() if score != score]
+    if nan_scored:
+        # max() keeps the FIRST element when every comparison is False, which
+        # is what NaN makes them. Measured: a NaN enumerated first wins the
+        # whole search outright; the same NaN enumerated last loses. Whether a
+        # parameter set wins must not depend on where it sits in the grid.
+        raise ValueError(
+            f"{len(nan_scored)} candidate(s) scored NaN, e.g. {nan_scored[0]}. "
+            "NaN compares False against everything, so max() would select or "
+            "skip it purely by position in the grid."
+        )
     return max(tuning_scores, key=lambda p: (tuning_scores[p], ))
 
 

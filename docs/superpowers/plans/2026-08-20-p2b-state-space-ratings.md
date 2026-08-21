@@ -8,7 +8,7 @@ shrinks small samples, decays old evidence at a rate chosen deliberately, carrie
 uncertainty, and opens each season on a **backtestable** preseason prior — with the
 measurement itself committed as code rather than remembered.
 
-**Baseline: 1009 tests. This plan ends at 1078.**
+**Baseline: 1009 tests. This plan ends at 1083.**
 
 **Spec:** [2026-08-15-nfl-bot-design.md](../specs/2026-08-15-nfl-bot-design.md) §4.1
 
@@ -403,6 +403,22 @@ def test_a_rating_that_separates_nothing_raises_rather_than_returning_nan():
     priced = backtest.rating_edges(_varied(), _rater({t: 0.5 for t in _TEAMS}))
     with pytest.raises(ValueError, match="undefined"):
         backtest.correlation(priced)
+
+
+def test_a_constant_margin_raises_rather_than_returning_nan():
+    """The other NaN source: `result` with no variance.
+
+    Guarding only the rating column left this open, and a NaN reaching a grid
+    search wins or loses by enumeration order rather than by being any good.
+    """
+    games = backtest.evaluation_games(_schedules([
+        {"game_id": f"g{i}", "home_team": _TEAMS[i],
+         "away_team": _TEAMS[(i + 1) % len(_TEAMS)],
+         "result": 3.0, "spread_line": float(i)} for i in range(6)
+    ]))
+    priced = backtest.rating_edges(games, _ladder())
+    with pytest.raises(ValueError, match="undefined"):
+        backtest.correlation(priced)
 ```
 - [ ] **Step 2: Run to verify it fails**
 
@@ -580,13 +596,14 @@ def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
         raise ValueError(
             f"correlation needs at least 2 games, got {priced.height}."
         )
-    if priced[column].n_unique() < 2:
-        raise ValueError(
-            f"{column!r} takes one value across all {priced.height} games, so "
-            "its correlation is undefined rather than poor. Returning NaN here "
-            "would read as 'no signal' and would win or lose a grid search by "
-            "enumeration order."
-        )
+    for name in (column, "result"):
+        if priced[name].n_unique() < 2:
+            raise ValueError(
+                f"{name!r} takes one value across all {priced.height} games, so "
+                "the correlation is undefined rather than poor. Returning NaN "
+                "here would read as 'no signal' and would win or lose a grid "
+                "search by enumeration order."
+            )
     return priced.select(pl.corr(column, "result")).item()
 
 
@@ -717,7 +734,7 @@ The new script must be governed by the UTC rule, which reads a hand-maintained p
 python -m pytest tests/test_nfl_backtest.py tests/test_nfl_utc_discipline.py -q
 ```
 
-Expected: **1025 tests** in the full suite (1009 + 16).
+Expected: **1026 tests** in the full suite (1009 + 17).
 
 - [ ] **Step 5: Reproduce P2a on real data — this is the step that matters**
 
@@ -1773,7 +1790,7 @@ def ratings_as_of(
 ```
 - [ ] **Step 5: Verify green**
 
-Expected: **1069 tests** in the full suite (1025 + 33 + 11).
+Expected: **1070 tests** in the full suite (1026 + 33 + 11).
 
 - [ ] **Step 6: Measure it on real data**
 
@@ -1899,26 +1916,48 @@ def test_selecting_with_nothing_scored_raises():
         fit.select({})
 
 
-def test_the_fit_reports_the_tune_winner_even_when_the_holdout_prefers_another():
-    """The guard that matters, exercised end to end.
+def test_the_fit_returns_the_TUNE_winner_when_the_holdout_prefers_another(monkeypatch):
+    """The module's central guarantee, tested so that it can actually fail.
 
-    Two candidates are scored on disjoint windows constructed so that the
-    tuning window prefers one and the holdout the other. fit() must return the
-    tuning winner — if it ever returned the holdout winner, the reported
-    number would be an in-sample number again, which is precisely the mistake
-    P2a made with 0.903.
+    The previous version of this test built a toy fixture and hoped the two
+    windows would disagree. They did not — tune and holdout picked the same
+    parameters — so the assertion was vacuous, and a fit() that ranked by the
+    HOLDOUT passed it. That is the mistake this whole module exists to
+    prevent, so the scores are dictated here rather than wished for.
     """
-    observations, schedules = _two_window_fixture()
-    grid = (
-        state.FilterParams(season_carryover=0.4),
-        state.FilterParams(season_carryover=1.0),
-    )
-    result = fit.fit(observations, schedules, grid=grid,
-                     tune=(2016, 2017), holdout=(2018, 2019))
+    a = state.FilterParams(0.0003, 1.2, 0.70, 0.005)
+    b = state.FilterParams(0.0010, 1.2, 0.70, 0.005)
+    tune, holdout = (2016, 2017), (2018, 2019)
+    dictated = {
+        (a, tune): 0.40, (b, tune): 0.20,      # the tuning window prefers a
+        (a, holdout): 0.10, (b, holdout): 0.90,  # the holdout prefers b, loudly
+    }
+    calls = []
 
-    tuning = {p: fit.score(observations, schedules, p, (2016, 2017)) for p in grid}
-    assert result.params is max(tuning, key=tuning.get)
+    def fake_score(observations, schedules, params, seasons):
+        calls.append((params, seasons))
+        return dictated[(params, seasons)]
+
+    monkeypatch.setattr(fit, "score", fake_score)
+    result = fit.fit(None, None, grid=(a, b), tune=tune, holdout=holdout)
+
+    assert result.params is a, "the tuning winner must win"
+    assert result.tune == 0.40
+    assert result.holdout == 0.10, "the holdout is reported for the CHOSEN params"
     assert result.searched == 2
+    # Scored on the holdout exactly once, and only after the choice was made.
+    holdout_calls = [c for c in calls if c[1] == holdout]
+    assert holdout_calls == [(a, holdout)]
+    assert calls.index((a, holdout)) == len(calls) - 1
+
+
+def test_the_fit_itself_refuses_overlapping_windows():
+    """assert_disjoint is tested directly elsewhere; this pins that fit()
+    actually calls it. Deleting the call left the whole suite green."""
+    observations, schedules = _two_window_fixture()
+    with pytest.raises(ValueError, match="share seasons"):
+        fit.fit(observations, schedules, grid=(state.FilterParams(),),
+                tune=(2016, 2018), holdout=(2018, 2019))
 
 
 def test_the_holdout_score_is_reported_alongside_the_tuning_score():
@@ -1955,6 +1994,46 @@ def _two_window_fixture():
             game["spread_line"] = float(index) * 0.5 - 1.5
     observations = pl.DataFrame(obs_rows).cast(state._OBS_SCHEMA)
     return observations, pl.DataFrame(games)
+
+
+def test_a_backwards_window_raises_rather_than_passing_vacuously():
+    """`range(2025, 2022)` is empty, and an empty set overlaps nothing.
+
+    Written the wrong way round, two windows covering the SAME five seasons
+    passed the disjointness check. A guard a typo can turn into a no-op is
+    worse than no guard, because it still reads like one.
+    """
+    with pytest.raises(ValueError, match="backwards"):
+        fit.assert_disjoint((2020, 2016), (2021, 2025))
+    with pytest.raises(ValueError, match="backwards"):
+        fit.assert_disjoint((2016, 2020), (2025, 2021))
+    with pytest.raises(ValueError, match="backwards"):
+        fit.assert_disjoint((2025, 2021), (2021, 2025))
+
+
+def test_a_nan_score_cannot_win_a_search_by_being_enumerated_first():
+    """max() keeps the first element when every comparison is False.
+
+    Measured before the guard: a NaN placed first won the whole search; the
+    same NaN placed last lost it. Whether a parameter set wins must not depend
+    on where it sits in the grid.
+    """
+    good = state.FilterParams(0.0003, 1.2, 0.7, 0.005)
+    broken = state.FilterParams(0.001, 1.2, 0.7, 0.005)
+    with pytest.raises(ValueError, match="NaN"):
+        fit.select({broken: float("nan"), good: 0.35})
+    with pytest.raises(ValueError, match="NaN"):
+        fit.select({good: 0.35, broken: float("nan")})
+
+
+def test_the_burn_in_requirement_is_stated_as_a_number():
+    """The tuning score — the one the choice is made on — is NOT insensitive
+    to how far back the filter starts. Measured: 1999/2010/2014 give
+    0.358147/0.358146/0.358144, but 2015 gives 0.356911. Two seasons of
+    burn-in is enough and one is not, so the requirement is a constant the
+    script asserts against rather than a comment it hopes someone reads.
+    """
+    assert fit.MIN_BURN_IN_SEASONS >= 2
 ```
 - [ ] **Step 2: Run to verify it fails**
 
@@ -2000,6 +2079,13 @@ SEASON_OPEN_VAR = (0.005, 0.02, 0.08)
 TUNE_SEASONS = (2016, 2020)
 HOLDOUT_SEASONS = (2021, 2025)
 
+# Seasons of play the filter needs before the tuning window so its state is
+# warm rather than still opening from zero. Measured on the TUNING window,
+# which is the one the choice is made on: starting at 1999, 2010 or 2014 gives
+# 0.358147 / 0.358146 / 0.358144, but starting at 2015 — one season of burn-in
+# — gives 0.356911. Two seasons is enough; one is not.
+MIN_BURN_IN_SEASONS = 2
+
 
 @dataclass(frozen=True)
 class FitResult:
@@ -2031,7 +2117,19 @@ def assert_disjoint(tune: tuple[int, int], holdout: tuple[int, int]) -> None:
 
     An overlap of even one season leaks the answer into the choice, and it
     does so invisibly — the reported number simply comes out flatteringly high.
+
+    A BACKWARDS window is rejected first, because `range(2025, 2022)` is empty
+    and an empty set overlaps nothing: written the wrong way round, the two
+    identical windows (2025, 2021) and (2021, 2025) passed this check. A guard
+    that a typo can turn into a no-op is worse than no guard, because it still
+    reads like one.
     """
+    for label, window in (("tune", tune), ("holdout", holdout)):
+        if window[0] > window[1]:
+            raise ValueError(
+                f"{label} window {window} runs backwards. Its season range is "
+                "empty, so every disjointness test against it passes vacuously."
+            )
     shared = set(range(tune[0], tune[1] + 1)) & set(range(holdout[0], holdout[1] + 1))
     if shared:
         raise ValueError(
@@ -2050,6 +2148,17 @@ def select(tuning_scores: dict[state.FilterParams, float]) -> state.FilterParams
     """
     if not tuning_scores:
         raise ValueError("no candidates were scored")
+    nan_scored = [p for p, score in tuning_scores.items() if score != score]
+    if nan_scored:
+        # max() keeps the FIRST element when every comparison is False, which
+        # is what NaN makes them. Measured: a NaN enumerated first wins the
+        # whole search outright; the same NaN enumerated last loses. Whether a
+        # parameter set wins must not depend on where it sits in the grid.
+        raise ValueError(
+            f"{len(nan_scored)} candidate(s) scored NaN, e.g. {nan_scored[0]}. "
+            "NaN compares False against everything, so max() would select or "
+            "skip it purely by position in the grid."
+        )
     return max(tuning_scores, key=lambda p: (tuning_scores[p], ))
 
 
@@ -2124,9 +2233,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from analysis.nfl import backtest, fit, state  # noqa: E402
 
-# pbp is loaded from here so the filter has a burn-in before the tuning window.
-# Its score is insensitive to this: 0.3642 whether started in 1999, 2015 or
-# 2020 — bounded memory is the property that makes the choice uninteresting.
+# pbp is loaded from here so the filter's state is warm before the tuning
+# window opens. The HOLDOUT score is insensitive to it — 0.3642 whether the
+# filter starts in 1999, 2015 or 2020 — but the TUNING score, which is the one
+# the choice is actually made on, is not quite: 1999/2010/2014 give
+# 0.358147/0.358146/0.358144 while 2015 gives 0.356911. One season of burn-in
+# is too few; two is enough. Asserted below rather than trusted to a comment.
 HISTORY_FROM = 2014
 
 
@@ -2135,6 +2247,15 @@ def main() -> None:
     parser.add_argument("--quick", action="store_true",
                         help="a 4-point grid, to check the wiring cheaply")
     args = parser.parse_args()
+
+    burn_in = fit.TUNE_SEASONS[0] - HISTORY_FROM
+    if burn_in < fit.MIN_BURN_IN_SEASONS:
+        raise SystemExit(
+            f"HISTORY_FROM={HISTORY_FROM} leaves {burn_in} season(s) of burn-in "
+            f"before the tuning window opens at {fit.TUNE_SEASONS[0]}; "
+            f"{fit.MIN_BURN_IN_SEASONS} are needed. The fit would be made on a "
+            "filter that is still opening from zero."
+        )
 
     grid = (
         fit.parameter_grid((0.0003, 0.001), (1.2,), (0.7, 1.0), (0.005,))
@@ -2177,7 +2298,7 @@ if __name__ == "__main__":
 
 - [ ] **Step 4: Verify green**
 
-Expected: **1078 tests** (1069 + 9). Then check the wiring cheaply:
+Expected: **1083 tests** (1070 + 13). Then check the wiring cheaply:
 
 ```bash
 python scripts/fit_nfl_state.py --quick
@@ -2255,7 +2376,7 @@ EOF
 
 ## Task 4: Verification, notes, and the PR
 
-- [ ] **Step 1: Full suite** — expect **1078** exactly. If it disagrees, report rather
+- [ ] **Step 1: Full suite** — expect **1083** exactly. If it disagrees, report rather
       than adjust.
 - [ ] **Step 2: MLB isolation** — the command at the top of this plan must print nothing,
       and the entrypoint import must succeed.
@@ -2281,7 +2402,7 @@ top of this plan. Paste the real output into the PR body — not a retyped versi
     1006 the brief stated.
   - **Deferred / Owed** — roster continuity to the live path, under the existing Tier B
     entry; a scale/HFA calibration to P3, since correlation deliberately cannot see them.
-  - **Phase status** — the P2b row, 1009 → 1078.
+  - **Phase status** — the P2b row, 1009 → 1083.
 
 - [ ] **Step 5: Open the PR.** State what shipped, where reality disagreed with the plan,
       which review findings were fixed and which deferred, and that a human need take **no**
