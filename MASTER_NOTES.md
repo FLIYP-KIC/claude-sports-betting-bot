@@ -550,6 +550,41 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 ## Deferred / Owed
 
+### 🔴 P2b Task 3 quality review — TERMINATED EARLY, must finish before P2c
+**Owed by:** P2c (QB layer), as the first thing done · **Agreed:** 2026-08-21
+
+The `phase-quality-reviewer` dispatched against `analysis/nfl/fit.py`,
+`scripts/fit_nfl_state.py` and `tests/test_nfl_state_fit.py` was killed mid-run by
+an Anthropic **monthly spend limit**, not by finishing. Its last message was:
+
+> "Two real findings. Let me nail down the `HISTORY_FROM` sensitivity precisely."
+
+**We never learned what those two findings were.** The three defects that were
+fixed in commit `65c4031` — the vacuous central-guarantee test, `assert_disjoint`
+accepting a backwards window, and a NaN score winning `select()` by enumeration
+order — were found by probing the same surface by hand afterwards. They may or
+may not be the reviewer's two; the overlap is unknown, and the `HISTORY_FROM`
+sensitivity it was mid-way through measuring was also examined by hand and is
+now guarded by `fit.MIN_BURN_IN_SEASONS`.
+
+So `fit.py` is the ONE surface in P2b that never received a completed
+adversarial review, and it is the surface whose entire job is preventing us from
+fitting on the games we then report. Re-run it before P2c starts:
+
+```
+phase-quality-reviewer (opus) on commits 2af74ae + 65c4031
+```
+
+Raise the spend limit first, or the same thing happens again:
+https://claude.ai/settings/usage
+
+**Process note learned the same day:** three reviewers were run concurrently
+against the SHARED worktree while it was also being edited. Their mutation
+harnesses (deliberately breaking a file, running the suite, reverting) collided
+with live edits — one full-suite run showed 28 spurious collection errors, and a
+`git add -A` during that window could have committed a mutation. It did not, and
+this was verified. **Give each reviewer its own worktree.**
+
 ### Rating edge → points: the scale and HFA are NOT in Layer 1a
 **Owed by:** P3 (game engine) · **Spec:** §4.3, §10.1
 
