@@ -711,6 +711,70 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-21 — the memory warning was not the database, and Supabase would not have fixed it
+
+A "your system has run out of application memory" dialog prompted the question
+of whether the whole store should move to Supabase. Measured first:
+
+| | size |
+|---|---|
+| entire NFL store (`data/nfl`) | **33 MB** |
+| `data/bets.db` | 11 MB |
+| one `load_pbp(1999-2025)` frame | **2.59 GB** |
+| the 8 columns the model actually reads | **0.050 GB** — 52x less |
+
+The store is not the problem and never was. `nflreadpy` defaults to
+`cache_mode="memory"`, which holds every loaded frame in a module-level dict
+for 24 hours — measured, **0.80 GB of eight-season pbp still pinned after the
+caller did `del df`**, against 0.00 GB on filesystem. During P2b as many as six
+processes (three of mine plus three review subagents) each held a full-width
+pbp frame. Six times 2.6 GB on a 16 GB machine is the whole story.
+
+**Supabase would not have helped**, because the RAM is consumed by nflverse
+frames inside the Python process, not by our store. Moving 33 MB to a network
+service to fix a 2.6 GB in-process problem would have added a network
+dependency, a bill, and the loss of the atomic-write and point-in-time
+guarantees P1a-3 was built for — in exchange for nothing.
+
+**The filesystem cache has a second and larger everyday effect.** A memory
+cache is per-process, so every run re-downloads. Measured across two processes:
+40.2 s then 35.7 s on memory, against 36.4 s then **0.5 s** on disk. Cost is
+99 MB of cache for eight seasons, and a *higher* transient peak during the load
+itself (1.93 GB vs 1.30 GB) because the frame is written out and read back.
+Sustained retention is what compounds across processes, so the trade is right.
+
+Also deleted, after verifying zero live references and that both were
+gitignored: `data/kaggle` (1.8 GB of NBA/MLB datasets) and `data/f1_cache`
+(25 MB) — both from sports that are retired or deferred, `ENABLED_SPORTS` being
+`{"mlb"}`. **`data/` went from 1.9 GB to 60 MB**, with all 2,708,405 backfill
+rows intact.
+
+### 2026-08-21 — one global season floor hid a season we could have had
+
+`scripts/nfl_backfill.py` asked every per-season table for history starting at
+a single `EARLIEST_SEASON = 2002`, and the comment justifying 2002 listed the
+floors of snap_counts (2013), injuries (2009) and rosters_weekly (2002) — none
+of which take that code path at all, because they load their whole history in
+one `seasons=True` call.
+
+**The only table that walks season by season is `depth_charts`, and its
+upstream floor is 2001.** So the constant was one year too high for the single
+table it governed, and documented in terms of three tables it did not. Cost:
+**36,736 rows** upstream serves and we never asked for. Verified coverage after
+the fix: 1,423,400 rows across 2001-2025, up from 1,386,664 across 2002-2025.
+
+Measured floors, nflreadpy 0.1.5, 2026-08-21 — the others are complete:
+
+| table | upstream floor | we hold |
+|---|---|---|
+| depth_charts | **2001** | 2001-2025 (was 2002-2025) |
+| rosters_weekly | 2002 | 2002-2025 |
+| injuries | 2009 | 2009-2025 |
+| snap_counts | 2012 (returns 0 rows; 2013 is the first real season) | 2013-2025 |
+
+**The lesson is the shape, not the year: a per-table limit expressed as one
+global number is only right by coincidence.**
+
 ### 2026-08-21 — the test guarding P2b's central honesty guarantee could not fail
 
 `analysis/nfl/fit.py` exists to make it structurally impossible to choose

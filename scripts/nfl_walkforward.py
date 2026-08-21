@@ -27,6 +27,7 @@ import polars as pl
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from analysis.nfl import asof, backtest, ratings, state  # noqa: E402
+from pipeline.nfl import nflverse  # noqa: E402
 
 
 def _batch_rater(pbp: pl.DataFrame):
@@ -49,6 +50,7 @@ def _state_rater(pbp: pl.DataFrame):
 
 
 def main() -> None:
+    nflverse.use_shared_cache()   # disk cache: see its docstring
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rater", choices=("batch", "state", "both"), default="both")
     parser.add_argument("--seasons", nargs=2, type=int, default=list(backtest.DEFAULT_SEASONS),

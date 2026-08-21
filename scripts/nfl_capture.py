@@ -20,10 +20,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pipeline.nfl import capture, tiers  # noqa: E402
+from pipeline.nfl import capture, nflverse, tiers  # noqa: E402
 
 
 def main() -> int:
+    nflverse.use_shared_cache()   # disk cache: see its docstring
     ap = argparse.ArgumentParser(description="Capture NFL point-in-time snapshots.")
     ap.add_argument("--all", action="store_true",
                     help="capture every registered table, not just Tier B")
