@@ -1,0 +1,153 @@
+"""Walk-forward evaluation: does a rating's edge track the realised margin?
+
+WHY THIS EXISTS. P2a reported r=0.2596 for the opponent-adjusted rating and
+the measurement was never committed, so the number could not be reproduced —
+not because it was wrong, but because the input that dominates it was never
+written down. `ratings_as_of(df, ...)` rates whatever plays it is handed, and
+the answer on the same 1,279 held-out games ranges from 0.1643 (full 1999-2025
+history) to 0.3047 (one prior season). P2a had loaded exactly the seasons under
+test, a fixed 2021-2025 window, which is 0.2596. Reproduced here to four
+decimals by pinning that window; see tests and MASTER_NOTES.
+
+So the harness takes the history window as an EXPLICIT argument. A measurement
+whose dominant input is implicit is not a measurement.
+
+CORRELATION, NOT ACCURACY, is the metric, because it is invariant to the two
+things this layer deliberately does not model: home-field advantage is an
+additive constant, and the points-per-rating-unit scale is a multiplier. Both
+arrive in P3. What Layer 1a owes is ORDERING and RELATIVE MAGNITUDE, which is
+exactly what correlation measures.
+"""
+from __future__ import annotations
+
+import polars as pl
+
+from .teams import CURRENT_FRANCHISES, LEGACY_ABBREVIATIONS
+
+# The benchmark set: five seasons of the 17-game era, weeks 2-18. Week 1 is
+# excluded because a rating built from strictly-earlier plays does not exist
+# yet — evaluating it needs the preseason prior, which is a separate question
+# and a separate function.
+DEFAULT_SEASONS = (2021, 2025)
+DEFAULT_MIN_WEEK = 2
+
+# Phase boundaries, chosen to match how the sample actually grows: three weeks
+# of near-nothing, a middle where the schedule is still unbalanced, and a
+# second half where every team has a real body of work.
+PHASES = (("wk 2-4", 2, 4), ("wk 5-9", 5, 9), ("wk 10-18", 10, 18))
+
+
+def evaluation_games(
+    schedules: pl.DataFrame,
+    seasons: tuple[int, int] = DEFAULT_SEASONS,
+    min_week: int = DEFAULT_MIN_WEEK,
+) -> pl.DataFrame:
+    """Played regular-season games in the window, with tags canonicalised.
+
+    THE TAG TRAP, measured 2026-08-21: `load_schedules()` uses ERA-CORRECT
+    abbreviations — OAK through 2019, SD through 2016, STL through 2015, 924
+    games in all — while `load_pbp()` normalises every season to the CURRENT
+    franchise tag. Joining one to the other therefore drops games silently, and
+    it drops NONE in 2021-2025, which is why P2a never saw it. Any fold before
+    2020 would have lost a team without a word.
+    """
+    lo, hi = seasons
+    games = (
+        schedules.filter(
+            pl.col("season").is_between(lo, hi)
+            & (pl.col("game_type") == "REG")
+            & (pl.col("week") >= min_week)
+            & pl.col("result").is_not_null()
+        )
+        .select("game_id", "season", "week", "home_team", "away_team",
+                "result", "spread_line")
+        .with_columns(
+            pl.col("home_team").replace(LEGACY_ABBREVIATIONS),
+            pl.col("away_team").replace(LEGACY_ABBREVIATIONS),
+        )
+        .sort("season", "week", "game_id")
+    )
+    tags = set(games["home_team"].to_list()) | set(games["away_team"].to_list())
+    unknown = sorted(tags - CURRENT_FRANCHISES)
+    if unknown:
+        raise ValueError(
+            f"schedules carries team tags {unknown} that are neither current "
+            "franchises nor known legacy tags. Add them to "
+            "teams.LEGACY_ABBREVIATIONS rather than dropping the games — a "
+            "dropped game is a silently smaller sample."
+        )
+    return games
+
+
+def rating_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
+    """Add ``edge`` = home rating - away rating, priced before each week.
+
+    ``ratings_for(season, week)`` must return a frame with `team` and `rating`
+    reflecting only what was knowable before that week kicked off.
+
+    A team the rater does not know RAISES. Skipping it is how a systematic
+    join failure disguises itself as a slightly smaller n.
+    """
+    out = []
+    for (season, week), group in games.group_by(["season", "week"], maintain_order=True):
+        table = ratings_for(season, week)
+        lookup = dict(zip(table["team"].to_list(), table["rating"].to_list()))
+        if not lookup:
+            continue
+        for game in group.iter_rows(named=True):
+            home, away = game["home_team"], game["away_team"]
+            if home not in lookup or away not in lookup:
+                raise KeyError(
+                    f"no rating for {home if home not in lookup else away!r} in "
+                    f"{season} week {week}. Dropping the game would shrink the "
+                    "sample without saying so."
+                )
+            out.append({**game, "edge": lookup[home] - lookup[away]})
+    if not out:
+        raise ValueError(
+            "no games were priced. An empty result correlates to NaN, which "
+            "reads as 'no signal' rather than 'nothing ran'."
+        )
+    return pl.DataFrame(out)
+
+
+def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
+    """Pearson r between ``column`` and the realised margin."""
+    if priced.height < 2:
+        raise ValueError(
+            f"correlation needs at least 2 games, got {priced.height}."
+        )
+    return priced.select(pl.corr(column, "result")).item()
+
+
+def summarise(priced: pl.DataFrame) -> dict:
+    """n, the model's r, the market's r, and the same split by phase."""
+    summary = {
+        "n": priced.height,
+        "model": correlation(priced, "edge"),
+        "market": correlation(priced, "spread_line"),
+        "phases": {},
+    }
+    for name, lo, hi in PHASES:
+        window = priced.filter(pl.col("week").is_between(lo, hi))
+        if window.height >= 2:
+            summary["phases"][name] = {
+                "n": window.height,
+                "model": correlation(window, "edge"),
+                "market": correlation(window, "spread_line"),
+            }
+    return summary
+
+
+def format_summary(summary: dict, label: str) -> str:
+    """One human-readable block, for a script and for a PR body."""
+    lines = [
+        f"{label}  n={summary['n']}",
+        f"  overall     model {summary['model']:+.4f}   market {summary['market']:+.4f}",
+    ]
+    for name, phase in summary["phases"].items():
+        lines.append(
+            f"  {name:<10}  model {phase['model']:+.4f}   "
+            f"market {phase['market']:+.4f}   (n={phase['n']})"
+        )
+    return "\n".join(lines)
