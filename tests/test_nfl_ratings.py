@@ -208,3 +208,34 @@ def test_composite_is_the_single_implementation(monkeypatch):
     monkeypatch.setattr(ratings, "composite", lambda epa, sr: epa * 0 + 99.0)
     out = ratings.raw_splits(_plays([{"posteam": "AAA", "defteam": "BBB"}]))
     assert out.filter(pl.col("team") == "AAA")["pass_off"][0] == 99.0
+
+
+def test_raw_splits_carries_the_play_counts():
+    """P2b cannot shrink a small sample if the counts are thrown away.
+
+    They were computed in _side and dropped in _pivot — one layer too early —
+    so a team with three early-down plays rated as confidently as one with
+    three hundred.
+    """
+    df = _plays([
+        {"posteam": "AAA", "defteam": "BBB", "play_type": "pass"},
+        {"posteam": "AAA", "defteam": "BBB", "play_type": "pass"},
+        {"posteam": "AAA", "defteam": "BBB", "play_type": "run"},
+    ])
+    out = ratings.raw_splits(df)
+    aaa = out.filter(pl.col("team") == "AAA")
+    assert aaa["pass_off_plays"][0] == 2
+    assert aaa["rush_off_plays"][0] == 1
+
+
+def test_a_non_finite_epa_raises_rather_than_poisoning_a_rating():
+    """A NaN rating looks like a number and reaches every price downstream."""
+    df = _plays([{"posteam": "AAA", "defteam": "BBB", "epa": float("nan")}])
+    with pytest.raises(ValueError, match="non-finite"):
+        ratings.raw_splits(df)
+
+
+def test_an_infinite_epa_is_caught_too():
+    df = _plays([{"posteam": "AAA", "defteam": "BBB", "epa": float("inf")}])
+    with pytest.raises(ValueError, match="non-finite"):
+        ratings.raw_splits(df)

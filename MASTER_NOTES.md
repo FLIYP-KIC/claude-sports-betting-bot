@@ -515,6 +515,21 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-21 — production was running a job the repo had already retimed
+
+`com.amilli.digest-noon` was retimed 09:00 → 11:00 in #21 and merged. The INSTALLED
+copy still fired at 09:00. The repo said one thing and the machine did another, and
+nothing would have noticed.
+
+`tests/test_launchd_plists.py` validates the plists in the repo — that they parse, that
+their log paths dodge the TCC trap, that their entrypoints exist. It says nothing about
+what the machine is running. Those are different questions.
+
+Every plist here is deliberately committed-but-not-installed, because installing is a
+production change for a human. **That policy only works if the gap is visible**, which
+is what `scripts/check_launchd_drift.py` now reports.
+
+
 ### 2026-08-20 — P2a ratings: honest out-of-sample performance, and a headline that was not
 
 **Do not quote 0.903.** The first sanity-check correlated the season-long rating against
