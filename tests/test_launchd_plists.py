@@ -150,3 +150,29 @@ def test_digest_noon_runs_at_eleven_local() -> None:
     schedule = data["StartCalendarInterval"]
     assert schedule["Hour"] == 11
     assert schedule["Minute"] == 0
+
+
+def test_the_installer_derives_its_labels_instead_of_hardcoding_them():
+    """A hand-maintained label list silently orphans jobs on uninstall.
+
+    That is what happened to close-capture before 2026-07-17, and by
+    2026-08-21 the same list had drifted again — it omitted both
+    com.amilli.nfl-capture and com.amilli.nfl-futures, so an --uninstall would
+    have left two NFL jobs running with no plist behind them.
+    """
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "install_launchd.sh").read_text()
+    assert 'LABELS+=("$(basename "$_p" .plist)")' in src, (
+        "install_launchd.sh must derive LABELS from the plist files"
+    )
+    # And must not carry a hardcoded list alongside it.
+    assert "LABELS=(\n    com.amilli." not in src
+
+
+def test_the_installer_refuses_to_run_from_a_worktree():
+    """Installing from a worktree installs whatever THAT branch holds.
+
+    Measured 2026-08-21: a copy run from a stale worktree reinstalled a
+    superseded 09:00 schedule and silently skipped a plist the branch predated.
+    """
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "install_launchd.sh").read_text()
+    assert '[ "$SCRIPT_DIR" != "$PROJECT_ROOT/scripts" ]' in src
