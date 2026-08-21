@@ -58,6 +58,18 @@ def early_downs(df: pl.DataFrame) -> pl.DataFrame:
     """
     if df.is_empty():
         return df
+    if "epa" in df.columns:
+        bad = df.filter(pl.col("epa").is_infinite() | pl.col("epa").is_nan()).height
+        if bad:
+            # Not dropped: a silently discarded play is a silently wrong
+            # rating. Measured 2026-08-20: real pbp has zero non-finite EPA on
+            # early downs across five seasons, so this firing means the source
+            # changed, and that is worth stopping for.
+            raise ValueError(
+                f"{bad} play(s) carry a non-finite epa. A NaN propagates into "
+                "the rating, which then looks like a number and reaches every "
+                "price downstream. Investigate the source rather than dropping."
+            )
     return df.filter(
         pl.col("down").is_in(EARLY_DOWNS)
         & pl.col("play_type").is_in(SCRIMMAGE_PLAYS)
@@ -102,14 +114,31 @@ def _side(df: pl.DataFrame, team_col: str, sign: float) -> pl.DataFrame:
 
 
 def _pivot(side: pl.DataFrame, pass_name: str, rush_name: str) -> pl.DataFrame:
+    """Wide splits plus the play counts behind them.
+
+    The counts were previously computed in _side and dropped here — one layer
+    too early. Without them nothing downstream can shrink a small sample, and a
+    team with three early-down plays rates as confidently as one with three
+    hundred. P2b's state-space layer needs exactly this to weight its updates.
+    """
     wide = side.pivot(on="play_type", index="team", values="value")
+    counts = side.pivot(on="play_type", index="team", values="plays")
     for src, dst in (("pass", pass_name), ("run", rush_name)):
         wide = (
             wide.rename({src: dst})
             if src in wide.columns
             else wide.with_columns(pl.lit(0.0).alias(dst))
         )
-    return wide.select(["team", pass_name, rush_name])
+        cname = f"{dst}_plays"
+        counts = (
+            counts.rename({src: cname})
+            if src in counts.columns
+            else counts.with_columns(pl.lit(0, dtype=pl.UInt32).alias(cname))
+        )
+    return wide.select(["team", pass_name, rush_name]).join(
+        counts.select(["team", f"{pass_name}_plays", f"{rush_name}_plays"]),
+        on="team", how="left",
+    )
 
 
 def raw_splits(df: pl.DataFrame) -> pl.DataFrame:

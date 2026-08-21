@@ -31,18 +31,42 @@ PLIST_SRC_DIR="$SCRIPT_DIR/launchd"
 PLIST_DEST_DIR="$HOME/Library/LaunchAgents"
 UID_DOMAIN="gui/$(id -u)"
 
-# Keep in sync with scripts/launchd/*.plist. Used by --uninstall and status;
-# a label missing here is silently orphaned on uninstall (that is exactly what
-# happened to close-capture before 2026-07-17).
-LABELS=(
-    com.amilli.picks-morning
-    com.amilli.digest-noon
-    com.amilli.autograde-nightly
-    com.amilli.close-capture
-    com.amilli.weekly-summary
-)
+
+
+# DERIVED from scripts/launchd/*.plist, never hand-maintained. A hand-written
+# list silently orphans anything missing from it on uninstall — that is what
+# happened to close-capture before 2026-07-17, and by 2026-08-21 the same list
+# had drifted again, omitting both com.amilli.nfl-capture and
+# com.amilli.nfl-futures. A list that must be kept in sync eventually is not.
+LABELS=()
+if [ -d "$PLIST_SRC_DIR" ]; then
+    for _p in "$PLIST_SRC_DIR"/*.plist; do
+        [ -e "$_p" ] || continue
+        LABELS+=("$(basename "$_p" .plist)")
+    done
+fi
 
 log() { printf '%s\n' "$*"; }
+
+# ── Refuse to install from anywhere but the production checkout ────────────
+# This repo runs development in git worktrees under .claude/worktrees/, each
+# with its own scripts/launchd/. Installing from one of those installs
+# whatever that branch happens to hold, which is usually stale.
+#
+# Measured 2026-08-21: com.amilli.digest-noon was retimed 09:00 -> 11:00 and
+# merged, but a copy run from a stale worktree reinstalled the 09:00 version,
+# and com.amilli.nfl-futures silently did not install at all because that
+# branch predates the file. Production ran the wrong schedule and nothing
+# said so.
+if [ "$SCRIPT_DIR" != "$PROJECT_ROOT/scripts" ]; then
+    log "[ERROR] refusing to install from $SCRIPT_DIR"
+    log "        Plists must come from the production checkout, not a worktree —"
+    log "        a worktree holds whatever ITS branch has, which is usually stale."
+    log ""
+    log "        Run instead:"
+    log "          \"$PROJECT_ROOT/scripts/install_launchd.sh\""
+    exit 1
+fi
 
 print_status() {
     log ""

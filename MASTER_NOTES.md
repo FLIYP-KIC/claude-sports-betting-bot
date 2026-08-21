@@ -515,6 +515,44 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-21 — installing from a worktree installs a STALE plist
+
+The retiming above was not the whole story. The reinstall ALSO failed, twice, for
+one reason: `scripts/install_launchd.sh` and any relative `cp scripts/launchd/...`
+resolve against whatever directory the shell is in, and this repo runs development
+in worktrees under `.claude/worktrees/`, each carrying its own
+`scripts/launchd/`. A copy run from a stale worktree reinstalled the superseded
+09:00 digest-noon, and com.amilli.nfl-futures silently did not install at all
+because that branch predates the file.
+
+Two fixes, both in the installer: it now REFUSES to run from anywhere but the
+production checkout, and it DERIVES its label list from the plist files instead of
+a hand-maintained array. That array had already drifted again — it omitted both
+com.amilli.nfl-capture and com.amilli.nfl-futures, so `--uninstall` would have
+orphaned two live NFL jobs. Its own comment warned that this is exactly what
+happened to close-capture before 2026-07-17. A list that must be kept in sync
+eventually is not.
+
+**Install with one command, from anywhere:**
+```
+"/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/scripts/install_launchd.sh"
+```
+
+### 2026-08-21 — production was running a job the repo had already retimed
+
+`com.amilli.digest-noon` was retimed 09:00 → 11:00 in #21 and merged. The INSTALLED
+copy still fired at 09:00. The repo said one thing and the machine did another, and
+nothing would have noticed.
+
+`tests/test_launchd_plists.py` validates the plists in the repo — that they parse, that
+their log paths dodge the TCC trap, that their entrypoints exist. It says nothing about
+what the machine is running. Those are different questions.
+
+Every plist here is deliberately committed-but-not-installed, because installing is a
+production change for a human. **That policy only works if the gap is visible**, which
+is what `scripts/check_launchd_drift.py` now reports.
+
+
 ### 2026-08-20 — P2a ratings: honest out-of-sample performance, and a headline that was not
 
 **Do not quote 0.903.** The first sanity-check correlated the season-long rating against
