@@ -20,6 +20,67 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-21 — P2b: the rating is a FILTER, and prior seasons decay rather than pool
+
+Layer 1a is no longer a batch fixed-point solve over whatever plays the caller passed
+in. It is a weekly state-space filter: four latent strengths per team on a random walk,
+observed through that week's plays, opponent-adjusted against the opponent's *current*
+filtered state rather than by a separate solve over all history.
+
+Walk-forward, parameters fitted on 2016-2020 and scored **once** on the held-out
+2021-2025 (n=1,279):
+
+| rating | overall | wk 2-4 | wk 5-9 | wk 10-18 |
+|---|---|---|---|---|
+| batch, full 1999-2025 history | 0.1643 | 0.0996 | 0.1541 | 0.1935 |
+| batch, 2021-2025 window (what P2a reported) | 0.2596 | 0.1845 | 0.2111 | 0.3212 |
+| batch, best possible window (+1 prior season) | 0.3047 | — | — | — |
+| **state-space** | **0.3642** | **0.3125** | **0.2970** | **0.4145** |
+| closing spread | 0.4647 | 0.4003 | 0.4276 | 0.5040 |
+
+Better in every phase, and most in weeks 2-4 where the sample is thinnest — which is
+what shrinkage is for. Against P2a's own reported baseline that closes 51% of the gap to
+the market; against the best possible batch tuning, 37%.
+
+**Three properties fall out of the model rather than being bolted on.** Shrinkage: the
+Kalman gain is `P/(P + r/n)`, so two plays cannot move a rating like two hundred. Byes: a
+week with no game is a predict step with no update — the mean holds, the variance widens.
+Uncertainty: the variance travels with the mean, which P4 needs for sizing.
+
+**Prior seasons enter ONLY through the season-boundary carryover, never as raw plays.**
+That is the deliberate answer to "multi-season history is included whole and unweighted".
+The weight on season S-k is `carryover**k` (0.70 / 0.49 / 0.34), which is spec §4.1's
+"regressed prior-2-season adjusted EPA" in recursive form with no cutoff to choose. The
+practical consequence: the held-out score is **identical whether the filter is started in
+1999, 2015 or 2020**. The batch solve had no such property, and that mattered — see
+Measured facts.
+
+**The preseason prior is the carryover ALONE.** Three other inputs from spec §4.1 were
+built and measured, and none earned a place:
+
+- **Draft capital hurts, monotonically**, at every weight tried (holdout week 1: 0.3203
+  / 0.2968 / 0.2394 / 0.1083 at weights 0 / 0.02 / 0.05 / 0.10). The reason is
+  structural, not a bad value curve: bad teams pick early, so draft capital largely
+  restates "you were bad last year" — which the carryover already encodes and already
+  corrects for by regressing toward the mean. `load_draft_picks` is therefore
+  deliberately **NOT registered**; registering it would add a Tier-A-labelled table
+  carrying four zero-filled career-outcome columns the null-rate leak test cannot catch,
+  to buy a feature that makes the model worse.
+- **Coach continuity is neutral** (holdout week 1: 0.3203 unpenalised, 0.3090 / 0.2953 /
+  0.2727 at penalties 0.15 / 0.30 / 0.50). Genuinely Tier A and genuinely knowable before
+  kickoff, which is why it was worth testing. It carries nothing this layer lacks.
+- **Roster continuity is unavailable**, on two independent grounds: `rosters_weekly` is
+  Tier B, and its weeks start at 1, so a point-in-time read returns nothing for the
+  season being opened. Deferred to the live path.
+
+**Without a prior there is no week-1 price at all.** At carryover 0 every team opens
+identical, every week-1 edge is exactly 0.000, and the correlation is undefined — not a
+weak signal, no signal.
+
+**`asof.py` and `ratings.opponent_adjusted` are kept, not deleted.** They are the
+baseline the harness measures against, which is a real production caller and stops them
+rotting into the dead code P2a found twice.
+
 ### 2026-08-21 — the irreplaceable half of the store is backed up; the rest deliberately is not
 
 Measured: `tmutil destinationinfo` reported **no Time Machine destination**, so the one
@@ -489,6 +550,59 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 ## Deferred / Owed
 
+### 🔴 P2b Task 3 quality review — TERMINATED EARLY, must finish before P2c
+**Owed by:** P2c (QB layer), as the first thing done · **Agreed:** 2026-08-21
+
+The `phase-quality-reviewer` dispatched against `analysis/nfl/fit.py`,
+`scripts/fit_nfl_state.py` and `tests/test_nfl_state_fit.py` was killed mid-run by
+an Anthropic **monthly spend limit**, not by finishing. Its last message was:
+
+> "Two real findings. Let me nail down the `HISTORY_FROM` sensitivity precisely."
+
+**We never learned what those two findings were.** The three defects that were
+fixed in commit `65c4031` — the vacuous central-guarantee test, `assert_disjoint`
+accepting a backwards window, and a NaN score winning `select()` by enumeration
+order — were found by probing the same surface by hand afterwards. They may or
+may not be the reviewer's two; the overlap is unknown, and the `HISTORY_FROM`
+sensitivity it was mid-way through measuring was also examined by hand and is
+now guarded by `fit.MIN_BURN_IN_SEASONS`.
+
+So `fit.py` is the ONE surface in P2b that never received a completed
+adversarial review, and it is the surface whose entire job is preventing us from
+fitting on the games we then report. Re-run it before P2c starts:
+
+```
+phase-quality-reviewer (opus) on commits 2af74ae + 65c4031
+```
+
+Raise the spend limit first, or the same thing happens again:
+https://claude.ai/settings/usage
+
+**Process note learned the same day:** three reviewers were run concurrently
+against the SHARED worktree while it was also being edited. Their mutation
+harnesses (deliberately breaking a file, running the suite, reverting) collided
+with live edits — one full-suite run showed 28 spurious collection errors, and a
+`git add -A` during that window could have committed a mutation. It did not, and
+this was verified. **Give each reviewer its own worktree.**
+
+### Rating edge → points: the scale and HFA are NOT in Layer 1a
+**Owed by:** P3 (game engine) · **Spec:** §4.3, §10.1
+
+P2b reports correlation, deliberately, because it is invariant to exactly the two things
+this layer does not model: home-field advantage is an additive constant (~2.3 points) and
+points-per-rating-unit is a multiplier. A rating edge of +0.15 is currently **not** a
+number of points, and nothing in the repo converts it. Until P3 fits that, no P2b output
+can be turned into a price — which is why this phase makes no picks and installs nothing.
+
+### Roster continuity — unavailable to a backtest, deferred to the live path
+**Owed by:** P6 (news/inactives) · **Spec:** §4.1
+
+Measured 2026-08-21: `rosters_weekly` is Tier B **and** its weeks start at 1, so a
+strictly point-in-time read returns nothing for the season a preseason prior is opening.
+Both grounds are independent, so no amount of care in our own snapshot bookkeeping fixes
+it before our own capture era matures. Rolls up under the existing Tier B entry below:
+it earns weight from forward CLV attribution, never from a backtest.
+
 ### Stale `docs/project/` — six files still describe Trigger.dev as production
 
 `tasks.md` (8 mentions), `next_steps.md` (3), plus `context.md`, `audit.md`,
@@ -596,6 +710,144 @@ run is verified green.**
 ---
 
 ## Measured facts
+
+### 2026-08-21 — the test guarding P2b's central honesty guarantee could not fail
+
+`analysis/nfl/fit.py` exists to make it structurally impossible to choose
+parameters on the games you then report. Its test for exactly that —
+"the fit reports the tune winner even when the holdout prefers another" — built a
+toy fixture and *hoped* the two windows would disagree. They did not: both picked
+the same parameters, so the assertion compared a thing to itself, and a `fit()`
+rewritten to rank by the **holdout** passed the entire 1,078-test suite.
+
+Three more of the same shape in the same module: deleting the disjointness call
+from `fit()` was green (the guard was tested directly, but nothing checked that
+`fit` used it); `assert_disjoint` accepted a **backwards** window, and since
+`range(2025, 2022)` is empty and an empty set overlaps nothing, the two windows
+`(2025, 2021)` and `(2021, 2025)` — *the same five seasons* — passed; and a
+candidate scoring **NaN won the search outright** when enumerated first, because
+`max()` keeps the first element when every comparison is False, while the same
+NaN enumerated last lost.
+
+The fix for the first is the general lesson: **when a test asserts that two
+things disagree, dictate the disagreement rather than hoping the fixture
+produces it.** The scores are now injected, so the test fails if the ranking
+ever flips.
+
+Also measured while checking this: the **tuning** score is not as insensitive to
+burn-in as the holdout is. Starting pbp at 1999 / 2010 / 2014 gives
+0.358147 / 0.358146 / 0.358144, but 2015 — one season of burn-in — gives
+0.356911. Two seasons is enough, one is not, and `scripts/fit_nfl_state.py` now
+asserts it instead of documenting it.
+
+### 2026-08-21 — the MLB isolation check did not scope where it claimed to
+
+Every NFL plan since P2a has carried this command, described as scoping `analysis/` to
+its top-level files:
+
+```
+git diff --stat origin/main...HEAD -- ... 'analysis/*.py'
+```
+
+It does not scope that way. **A git pathspec matches `*` across `/` by default**, so
+`analysis/*.py` also matches `analysis/nfl/state.py` — and the check reports every new
+NFL file as an MLB violation. Run on P2b it listed four files that are the phase's own
+deliverables.
+
+The fix is pathspec magic, which turns on pathname-aware globbing:
+
+```
+git diff --stat origin/main...HEAD -- ... ':(glob)analysis/*.py'
+```
+
+With it the check prints nothing, which is the true answer: P2b touches no MLB code.
+
+**A check that always fires is not a check.** It is training to ignore output — the same
+lesson P2a learned when its 25-iteration cap turned out to be the exit condition on every
+single solve. Both look like guards and neither can fail meaningfully.
+
+### 2026-08-21 — 0.2596 IS reproducible; the input that dominates it was never recorded
+
+P2b began by failing to reproduce P2a's headline. `n=1,279` and the market's `0.4647`
+came back exactly; the model's 0.2596 did not, at any history depth tried.
+
+The cause matters more than the number. **`asof.ratings_as_of(df, season, week)` rates
+whatever plays it is handed, and it had no production caller** — so nobody had ever
+decided how much history to hand it, and that undecided argument dominates the result:
+
+| pbp handed to the batch solve | raw | opponent-adjusted |
+|---|---|---|
+| full 1999-2025 | — | 0.1643 |
+| rolling, current season only | — | 0.3026 |
+| rolling, one prior season | — | 0.3047 |
+| **fixed 2021-2025 window** | **0.2534** | **0.2596** |
+
+The last row reproduces P2a to four decimals *including the phase table* — 0.1845 /
+0.2111 / 0.3212 against the recorded 0.185 / 0.211 / 0.321. **P2a's number was never
+wrong. Its window was simply never written down**: the natural thing had happened,
+`load_pbp(seasons=range(2021, 2026))`, loading exactly the seasons under test.
+
+The spread between the best and worst caller choice is **0.14 of correlation — more than
+twenty times what the opponent adjustment itself bought (+0.006)**. The dominant input to
+the headline was an argument nobody had chosen, and the first real caller in P3 could
+have handed it full history and scored 0.1643 while believing it had 0.2596.
+
+**The general lesson: an uncommitted measurement is not a measurement.** The number was
+right and still unreproducible, because the harness lived in a shell command that was
+never saved. `scripts/nfl_walkforward.py` now takes `--history` explicitly.
+
+### 2026-08-21 — `load_schedules()` uses ERA-CORRECT team tags; `load_pbp()` does not
+
+`load_pbp()` normalises all 27 seasons to the current franchise tag — `teams.py` records
+this. `load_schedules()` does **not**: OAK appears through 2019, SD through 2016, STL
+through 2015, **924 games in total**.
+
+Joining the two therefore drops games **with no error**. It drops **zero** in 2021-2025,
+which is exactly why P2a never saw it — the benchmark window dodges the trap entirely,
+and any fold before 2020 would have lost a franchise silently.
+
+`teams.canonical()` existed for precisely this and had **zero production callers** — the
+same shape as P2a's dead `composite()`. `backtest.evaluation_games` is its first, and an
+unrecognised tag now raises rather than shrinking the sample quietly.
+
+### 2026-08-21 — `draft_picks` carries two traps, and the null-rate leak test catches only one
+
+Recorded because the next person to reach for draft capital deserves to start here.
+
+**A third abbreviation dialect.** `draft_picks.team` uses PFR tags — GNB, KAN, LVR, NOR,
+NWE, SDG, SFO, TAM — none of which are in `CURRENT_FRANCHISES` or in
+`LEGACY_ABBREVIATIONS`. Joining raw silently loses **8 franchises**, a quarter of the
+league. So the repo now knows three dialects: pbp (current), schedules (era-correct), and
+draft (PFR).
+
+**Career-outcome columns, half of them invisible to the P1b leak test.** A 2015 pick
+carries `games=108`, `probowls=1` — his whole career through 2025. P1b's empirical rule
+is "100% null on unplayed rows means post-hoc", and it works for `games`, `car_av`,
+`w_av` and `to`, which are all null for the 2026 class. It **misses**
+`probowls`, `seasons_started`, `allpro` and `hof`, which are **zero-filled rather than
+null** and so read as populated-and-safe while being pure hindsight for older classes.
+
+**The general lesson: a null-rate leak test finds columns upstream leaves empty, not
+columns upstream zero-fills.** An allowlist for this table has to be reasoned from what
+is knowable on draft day, not measured.
+
+### 2026-08-21 — the filter's `rating_var` is real but weak; do not oversell it to P4
+
+The variance reaches steady state within about three weeks — the process noise adds back
+what each update removes — and thereafter spans only ~20% across the league
+(0.0063-0.0075). It does **not** shrink as the season progresses.
+
+That is correct behaviour for a random-walk model, not a bug. But it means the variance
+differentiates teams only slightly, driven by play counts and byes. P4 should size from
+it knowing that, and should not expect a strong per-team uncertainty signal from this
+layer. Meanwhile the rating spread itself grows through the season (sd 0.064 in week 2 to
+0.091 in week 18), which is where the real information accumulates.
+
+### 2026-08-21 — the test baseline was 1009, not the 1006 a phase brief stated
+
+Verified on a clean tree at `main` (0d95cb0): 1009 collected and passing. The raw
+`def test_` count is unchanged (895) across the last three merges, so the difference is
+parametrisation and the 1006 figure was simply stale. P2b is anchored to 1009 → 1066.
 
 ### 2026-08-21 — installing from a worktree installs a STALE plist
 
@@ -1117,7 +1369,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
-| P2b | State-space estimator + preseason prior (**needs a decision: Vegas win totals are not in nflverse**) | not written | not started |
+| P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — `qb_epa`/`cpoe` verified present in pbp | not written | not started |
 | P2d | Dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |

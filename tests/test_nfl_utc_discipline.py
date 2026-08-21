@@ -41,6 +41,8 @@ NFL_PATHS = (
     "scripts/nfl_capture.py",
     "scripts/nfl_backfill.py",
     "scripts/nfl_futures_capture.py",
+    "scripts/nfl_walkforward.py",
+    "scripts/fit_nfl_state.py",
 )
 
 BANNED = {
