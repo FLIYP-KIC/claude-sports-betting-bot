@@ -23,6 +23,7 @@ import nflreadpy as nfl
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from analysis.nfl import backtest, fit, state  # noqa: E402
+from pipeline.nfl import nflverse  # noqa: E402
 
 # pbp is loaded from here so the filter's state is warm before the tuning
 # window opens. The HOLDOUT score is insensitive to it — 0.3642 whether the
@@ -34,6 +35,7 @@ HISTORY_FROM = 2014
 
 
 def main() -> None:
+    nflverse.use_shared_cache()   # disk cache: see its docstring
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--quick", action="store_true",
                         help="a 4-point grid, to check the wiring cheaply")

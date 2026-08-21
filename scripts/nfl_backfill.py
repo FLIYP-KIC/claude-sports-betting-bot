@@ -82,13 +82,34 @@ import nflreadpy as nfl  # noqa: E402
 
 from pipeline.nfl import capture, nflverse, snapshot  # noqa: E402
 
-# Earliest season worth asking any Tier B table for. Individual tables start
-# later (snap_counts 2013, injuries 2009, rosters_weekly 2002); asking below a
-# table's floor just fails that season, which is reported and skipped.
-EARLIEST_SEASON = 2002
+# Earliest season each per-season table can be asked for, MEASURED against
+# nflreadpy 0.1.5 on 2026-08-21 rather than assumed.
+#
+# This used to be one global 2002, justified by a comment listing the floors of
+# snap_counts (2013), injuries (2009) and rosters_weekly (2002) — none of which
+# take this code path at all, because they load their whole history in a single
+# seasons=True call. The only table that walks season by season is
+# depth_charts, and its floor is 2001. So the constant was set one year too
+# high for the one table it governed, and documented in terms of three tables
+# it did not, which is why nobody noticed 2001 was missing: 36,736 rows that
+# upstream serves and we never asked for.
+#
+# The lesson is the shape, not the year: a per-table limit expressed as one
+# global number is only right by coincidence.
+SEASON_FLOORS = {"depth_charts": 2001}
+
+# For any per-season table without a measured floor. Deliberately late enough
+# to be safe; a table that starts earlier belongs in SEASON_FLOORS with its
+# measured year, not here.
+DEFAULT_EARLIEST_SEASON = 2002
 
 # Pulled season-by-season because seasons=True raises upstream (quirk 2).
 PER_SEASON_TABLES = {"depth_charts"}
+
+
+def earliest_season(table: str) -> int:
+    """First season to ask ``table`` for."""
+    return SEASON_FLOORS.get(table, DEFAULT_EARLIEST_SEASON)
 
 # The baseline gets its own root, sibling to the live store — see the module
 # docstring for the measured schema incompatibility that forces this.
@@ -120,7 +141,7 @@ def _load_per_season(table: str, latest: int) -> pl.DataFrame:
     """Full history one season at a time, isolating per-season failures."""
     loader = nflverse.LOADERS[table]
     frames: list[pl.DataFrame] = []
-    for season in range(EARLIEST_SEASON, latest + 1):
+    for season in range(earliest_season(table), latest + 1):
         try:
             df = loader(seasons=[season])
         except Exception as e:  # noqa: BLE001 — a missing season is expected
@@ -162,6 +183,7 @@ def backfill_table(table: str, latest: int, dry_run: bool) -> dict:
 
 
 def main() -> int:
+    nflverse.use_shared_cache()   # disk cache: see its docstring
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--table", action="append", dest="tables",
                     help="backfill only this table (repeatable)")
@@ -176,8 +198,13 @@ def main() -> int:
     # Same mechanism the tests use; snapshot.py needs no knowledge of backfill.
     snapshot.RAW_ROOT = BACKFILL_ROOT
 
-    print(f"[nfl-backfill] one-time baseline, seasons {EARLIEST_SEASON}-{latest}"
+    # The floor is per table, so a single range in the header would be a
+    # comfortable lie — it is what hid the missing depth_charts 2001.
+    floor = min(earliest_season(t) for t in targets)
+    print(f"[nfl-backfill] one-time baseline, seasons {floor}-{latest}"
           f"{' (DRY RUN)' if args.dry_run else ''}")
+    for table in sorted(t for t in targets if t in SEASON_FLOORS):
+        print(f"               {table} floor {earliest_season(table)} (measured)")
     print(f"               writing to {BACKFILL_ROOT}")
     report = {t: backfill_table(t, latest, args.dry_run) for t in targets}
 
