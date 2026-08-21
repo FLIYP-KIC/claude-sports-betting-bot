@@ -1305,7 +1305,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | not started |
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
-| P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1066 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
+| P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1069 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — `qb_epa`/`cpoe` verified present in pbp | not written | not started |
 | P2d | Dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |

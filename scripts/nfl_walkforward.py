@@ -60,7 +60,7 @@ def main() -> None:
 
     first, last = args.seasons
     history = args.history if args.history is not None else first
-    pbp = nfl.load_pbp(seasons=list(range(history, last + 1)))
+    pbp = backtest.narrow(nfl.load_pbp(seasons=list(range(history, last + 1))))
     games = backtest.evaluation_games(nfl.load_schedules(), seasons=(first, last))
 
     raters = {"batch": _batch_rater, "state": _state_rater}

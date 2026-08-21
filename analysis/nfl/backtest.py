@@ -31,10 +31,36 @@ from .teams import CURRENT_FRANCHISES, LEGACY_ABBREVIATIONS
 DEFAULT_SEASONS = (2021, 2025)
 DEFAULT_MIN_WEEK = 2
 
+# The only pbp columns any rater here reads. `load_pbp()` returns 372, and the
+# batch solve's cost scales with the width of the frame it re-filters 85 times:
+# measured, going from 14 columns to 54 doubled it, and at full width a
+# full-history walk-forward takes roughly 48 minutes against about 5 projected.
+# A verification step nobody will wait for is a verification step nobody runs.
+PBP_COLUMNS = (
+    "season", "week", "posteam", "defteam", "play_type", "down", "epa", "success",
+)
+
 # Phase boundaries, chosen to match how the sample actually grows: three weeks
 # of near-nothing, a middle where the schedule is still unbalanced, and a
 # second half where every team has a real body of work.
 PHASES = (("wk 2-4", 2, 4), ("wk 5-9", 5, 9), ("wk 10-18", 10, 18))
+
+
+def narrow(pbp: pl.DataFrame) -> pl.DataFrame:
+    """``pbp`` reduced to the columns the raters read.
+
+    Raises on a missing column rather than carrying on with a narrower frame:
+    a rating silently computed without `success` is still a number, and it
+    reaches every price downstream looking exactly like a good one.
+    """
+    missing = [c for c in PBP_COLUMNS if c not in pbp.columns]
+    if missing:
+        raise ValueError(
+            f"pbp is missing {missing}, which every rater in this harness "
+            "reads. Upstream changed, and a rating computed without them "
+            "would still look like a number."
+        )
+    return pbp.select(PBP_COLUMNS)
 
 
 def evaluation_games(
@@ -85,15 +111,27 @@ def rating_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
     ``ratings_for(season, week)`` must return a frame with `team` and `rating`
     reflecting only what was knowable before that week kicked off.
 
-    A team the rater does not know RAISES. Skipping it is how a systematic
-    join failure disguises itself as a slightly smaller n.
+    A team the rater does not know RAISES, and so does a rater that returns
+    nothing for a whole week. Skipping either is how a systematic failure
+    disguises itself as a slightly smaller n — and the disguise flatters:
+    measured, a rater that quietly declines weeks 2-4 scores 0.3900 instead of
+    0.3642 on this benchmark, because early-season games are the hardest ones.
+    A burn-in, an off-by-one in a week index, or a --history that lands inside
+    the evaluation window all produce exactly that, and all used to exit 0.
     """
     out = []
     for (season, week), group in games.group_by(["season", "week"], maintain_order=True):
         table = ratings_for(season, week)
-        lookup = dict(zip(table["team"].to_list(), table["rating"].to_list()))
-        if not lookup:
-            continue
+        teams = table["team"].to_list()
+        if len(teams) != len(set(teams)):
+            duplicated = sorted({t for t in teams if teams.count(t) > 1})
+            raise ValueError(
+                f"the rating table for {season} week {week} lists {duplicated} "
+                "more than once. Building a lookup from it would silently keep "
+                "the last row, so a team would be priced off an arbitrary one "
+                "of its ratings."
+            )
+        lookup = dict(zip(teams, table["rating"].to_list()))
         for game in group.iter_rows(named=True):
             home, away = game["home_team"], game["away_team"]
             if home not in lookup or away not in lookup:
@@ -112,10 +150,24 @@ def rating_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
 
 
 def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
-    """Pearson r between ``column`` and the realised margin."""
+    """Pearson r between ``column`` and the realised margin.
+
+    Raises rather than returning NaN when ``column`` cannot separate anything.
+    A degenerate rating — every team identical — correlates to NaN, and NaN
+    compares False against everything, so `max()` over a grid of scores picks
+    it or skips it purely by enumeration order. A parameter set that rates all
+    32 teams the same must lose a fit, not win it by accident.
+    """
     if priced.height < 2:
         raise ValueError(
             f"correlation needs at least 2 games, got {priced.height}."
+        )
+    if priced[column].n_unique() < 2:
+        raise ValueError(
+            f"{column!r} takes one value across all {priced.height} games, so "
+            "its correlation is undefined rather than poor. Returning NaN here "
+            "would read as 'no signal' and would win or lose a grid search by "
+            "enumeration order."
         )
     return priced.select(pl.corr(column, "result")).item()
 

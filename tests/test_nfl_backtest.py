@@ -119,6 +119,18 @@ def test_correlation_is_invariant_to_an_additive_constant():
     shifted = base.with_columns(pl.col("edge") + 2.3)
     reference = backtest.correlation(base)
     assert reference == reference, "a constant edge would make this vacuous"
+    # Pins that correlation() reads the column it is GIVEN. Without this the
+    # test passes against an implementation that always correlates the market,
+    # because then both sides are trivially the same number.
+    assert reference != pytest.approx(backtest.correlation(base, "spread_line")), (
+        "correlation must read the column it is handed"
+    )
+    # Pins that correlation() reads the column it is GIVEN. Without this the
+    # test passes against an implementation that always correlates the market,
+    # because then both sides are trivially the same number.
+    assert reference != pytest.approx(backtest.correlation(base, "spread_line")), (
+        "correlation must read the column it is handed"
+    )
     assert backtest.correlation(shifted) == pytest.approx(reference)
 
 
@@ -132,18 +144,27 @@ def test_correlation_is_invariant_to_positive_scaling():
 
 
 def test_summarise_reports_n_and_both_correlations():
-    summary = backtest.summarise(backtest.rating_edges(_varied(), _ladder()))
+    priced = backtest.rating_edges(_varied(), _ladder())
+    summary = backtest.summarise(priced)
     assert summary["n"] == 8
-    # Finite, not merely present: a NaN correlation reads as "no signal".
-    assert summary["model"] == summary["model"]
-    assert summary["market"] == summary["market"]
+    # Pinned to the right columns, not merely present and finite. Swapping the
+    # two slots is a mutation the previous version could not see, and it would
+    # report the market's skill as the model's.
+    assert summary["model"] == pytest.approx(backtest.correlation(priced, "edge"))
+    assert summary["market"] == pytest.approx(backtest.correlation(priced, "spread_line"))
+    assert summary["model"] != pytest.approx(summary["market"])
 
 
 def test_summarise_splits_the_season_into_phases():
     """The model's deficit is not uniform across a season; an aggregate hides it."""
-    priced = pl.concat([
-        backtest.rating_edges(_varied(week=w), _ladder()) for w in (2, 6, 12)
-    ])
+    games = pl.concat([_varied(week=w) for w in (2, 6, 12)]).sort(
+        "season", "week", "game_id"
+    )
+    priced = backtest.rating_edges(games, _ladder())
+    # One call spanning three weeks, so a rating_edges that priced only the
+    # first (season, week) group would fail here. Three separate calls — which
+    # is what this test used to do — never exercised the loop at all.
+    assert priced.height == games.height
     assert set(backtest.summarise(priced)["phases"]) == {"wk 2-4", "wk 5-9", "wk 10-18"}
 
 
@@ -152,3 +173,46 @@ def test_pricing_no_games_raises_rather_than_reporting_nan():
     games = backtest.evaluation_games(_schedules([{}])).clear()
     with pytest.raises(ValueError, match="no games"):
         backtest.rating_edges(games, _rater({"KC": 0.3, "BUF": 0.1}))
+
+
+def test_a_rater_that_declines_a_whole_week_raises():
+    """The disguise that flatters: fewer games, a better-looking score.
+
+    A burn-in, an off-by-one in a week index, or a --history landing inside
+    the evaluation window all make a rater return nothing for early weeks.
+    Measured on the real benchmark, quietly declining weeks 2-4 moves the
+    score from 0.3642 to 0.3900 while n falls from 1279 to 893 — and it used
+    to exit 0.
+    """
+    games = pl.concat([_varied(week=w) for w in (2, 6)]).sort(
+        "season", "week", "game_id"
+    )
+    table = _ladder()
+
+    def burn_in(season, week):
+        return table(season, week) if week >= 6 else pl.DataFrame(
+            {"team": [], "rating": []}
+        )
+
+    with pytest.raises(KeyError):
+        backtest.rating_edges(games, burn_in)
+
+
+def test_a_team_listed_twice_in_a_rating_table_raises():
+    """dict(zip(...)) keeps the LAST row, so a duplicate prices off whichever
+    one happened to sort last — a silent, arbitrary rating."""
+    def doubled(season, week):
+        return pl.DataFrame({
+            "team": ["KC", "BUF", "KC"], "rating": [0.30, 0.10, -0.99],
+        })
+
+    with pytest.raises(ValueError, match="KC"):
+        backtest.rating_edges(backtest.evaluation_games(_schedules([{}])), doubled)
+
+
+def test_a_rating_that_separates_nothing_raises_rather_than_returning_nan():
+    """NaN compares False against everything, so it wins or loses a grid
+    search by enumeration order rather than by being good or bad."""
+    priced = backtest.rating_edges(_varied(), _rater({t: 0.5 for t in _TEAMS}))
+    with pytest.raises(ValueError, match="undefined"):
+        backtest.correlation(priced)

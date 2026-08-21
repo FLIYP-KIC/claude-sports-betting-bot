@@ -8,7 +8,7 @@ shrinks small samples, decays old evidence at a rate chosen deliberately, carrie
 uncertainty, and opens each season on a **backtestable** preseason prior — with the
 measurement itself committed as code rather than remembered.
 
-**Baseline: 1009 tests. This plan ends at 1066.**
+**Baseline: 1009 tests. This plan ends at 1069.**
 
 **Spec:** [2026-08-15-nfl-bot-design.md](../specs/2026-08-15-nfl-bot-design.md) §4.1
 
@@ -306,6 +306,18 @@ def test_correlation_is_invariant_to_an_additive_constant():
     shifted = base.with_columns(pl.col("edge") + 2.3)
     reference = backtest.correlation(base)
     assert reference == reference, "a constant edge would make this vacuous"
+    # Pins that correlation() reads the column it is GIVEN. Without this the
+    # test passes against an implementation that always correlates the market,
+    # because then both sides are trivially the same number.
+    assert reference != pytest.approx(backtest.correlation(base, "spread_line")), (
+        "correlation must read the column it is handed"
+    )
+    # Pins that correlation() reads the column it is GIVEN. Without this the
+    # test passes against an implementation that always correlates the market,
+    # because then both sides are trivially the same number.
+    assert reference != pytest.approx(backtest.correlation(base, "spread_line")), (
+        "correlation must read the column it is handed"
+    )
     assert backtest.correlation(shifted) == pytest.approx(reference)
 
 
@@ -319,18 +331,27 @@ def test_correlation_is_invariant_to_positive_scaling():
 
 
 def test_summarise_reports_n_and_both_correlations():
-    summary = backtest.summarise(backtest.rating_edges(_varied(), _ladder()))
+    priced = backtest.rating_edges(_varied(), _ladder())
+    summary = backtest.summarise(priced)
     assert summary["n"] == 8
-    # Finite, not merely present: a NaN correlation reads as "no signal".
-    assert summary["model"] == summary["model"]
-    assert summary["market"] == summary["market"]
+    # Pinned to the right columns, not merely present and finite. Swapping the
+    # two slots is a mutation the previous version could not see, and it would
+    # report the market's skill as the model's.
+    assert summary["model"] == pytest.approx(backtest.correlation(priced, "edge"))
+    assert summary["market"] == pytest.approx(backtest.correlation(priced, "spread_line"))
+    assert summary["model"] != pytest.approx(summary["market"])
 
 
 def test_summarise_splits_the_season_into_phases():
     """The model's deficit is not uniform across a season; an aggregate hides it."""
-    priced = pl.concat([
-        backtest.rating_edges(_varied(week=w), _ladder()) for w in (2, 6, 12)
-    ])
+    games = pl.concat([_varied(week=w) for w in (2, 6, 12)]).sort(
+        "season", "week", "game_id"
+    )
+    priced = backtest.rating_edges(games, _ladder())
+    # One call spanning three weeks, so a rating_edges that priced only the
+    # first (season, week) group would fail here. Three separate calls — which
+    # is what this test used to do — never exercised the loop at all.
+    assert priced.height == games.height
     assert set(backtest.summarise(priced)["phases"]) == {"wk 2-4", "wk 5-9", "wk 10-18"}
 
 
@@ -339,8 +360,50 @@ def test_pricing_no_games_raises_rather_than_reporting_nan():
     games = backtest.evaluation_games(_schedules([{}])).clear()
     with pytest.raises(ValueError, match="no games"):
         backtest.rating_edges(games, _rater({"KC": 0.3, "BUF": 0.1}))
-```
 
+
+def test_a_rater_that_declines_a_whole_week_raises():
+    """The disguise that flatters: fewer games, a better-looking score.
+
+    A burn-in, an off-by-one in a week index, or a --history landing inside
+    the evaluation window all make a rater return nothing for early weeks.
+    Measured on the real benchmark, quietly declining weeks 2-4 moves the
+    score from 0.3642 to 0.3900 while n falls from 1279 to 893 — and it used
+    to exit 0.
+    """
+    games = pl.concat([_varied(week=w) for w in (2, 6)]).sort(
+        "season", "week", "game_id"
+    )
+    table = _ladder()
+
+    def burn_in(season, week):
+        return table(season, week) if week >= 6 else pl.DataFrame(
+            {"team": [], "rating": []}
+        )
+
+    with pytest.raises(KeyError):
+        backtest.rating_edges(games, burn_in)
+
+
+def test_a_team_listed_twice_in_a_rating_table_raises():
+    """dict(zip(...)) keeps the LAST row, so a duplicate prices off whichever
+    one happened to sort last — a silent, arbitrary rating."""
+    def doubled(season, week):
+        return pl.DataFrame({
+            "team": ["KC", "BUF", "KC"], "rating": [0.30, 0.10, -0.99],
+        })
+
+    with pytest.raises(ValueError, match="KC"):
+        backtest.rating_edges(backtest.evaluation_games(_schedules([{}])), doubled)
+
+
+def test_a_rating_that_separates_nothing_raises_rather_than_returning_nan():
+    """NaN compares False against everything, so it wins or loses a grid
+    search by enumeration order rather than by being good or bad."""
+    priced = backtest.rating_edges(_varied(), _rater({t: 0.5 for t in _TEAMS}))
+    with pytest.raises(ValueError, match="undefined"):
+        backtest.correlation(priced)
+```
 - [ ] **Step 2: Run to verify it fails**
 
 ```bash
@@ -386,10 +449,36 @@ from .teams import CURRENT_FRANCHISES, LEGACY_ABBREVIATIONS
 DEFAULT_SEASONS = (2021, 2025)
 DEFAULT_MIN_WEEK = 2
 
+# The only pbp columns any rater here reads. `load_pbp()` returns 372, and the
+# batch solve's cost scales with the width of the frame it re-filters 85 times:
+# measured, going from 14 columns to 54 doubled it, and at full width a
+# full-history walk-forward takes roughly 48 minutes against about 5 projected.
+# A verification step nobody will wait for is a verification step nobody runs.
+PBP_COLUMNS = (
+    "season", "week", "posteam", "defteam", "play_type", "down", "epa", "success",
+)
+
 # Phase boundaries, chosen to match how the sample actually grows: three weeks
 # of near-nothing, a middle where the schedule is still unbalanced, and a
 # second half where every team has a real body of work.
 PHASES = (("wk 2-4", 2, 4), ("wk 5-9", 5, 9), ("wk 10-18", 10, 18))
+
+
+def narrow(pbp: pl.DataFrame) -> pl.DataFrame:
+    """``pbp`` reduced to the columns the raters read.
+
+    Raises on a missing column rather than carrying on with a narrower frame:
+    a rating silently computed without `success` is still a number, and it
+    reaches every price downstream looking exactly like a good one.
+    """
+    missing = [c for c in PBP_COLUMNS if c not in pbp.columns]
+    if missing:
+        raise ValueError(
+            f"pbp is missing {missing}, which every rater in this harness "
+            "reads. Upstream changed, and a rating computed without them "
+            "would still look like a number."
+        )
+    return pbp.select(PBP_COLUMNS)
 
 
 def evaluation_games(
@@ -440,15 +529,27 @@ def rating_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
     ``ratings_for(season, week)`` must return a frame with `team` and `rating`
     reflecting only what was knowable before that week kicked off.
 
-    A team the rater does not know RAISES. Skipping it is how a systematic
-    join failure disguises itself as a slightly smaller n.
+    A team the rater does not know RAISES, and so does a rater that returns
+    nothing for a whole week. Skipping either is how a systematic failure
+    disguises itself as a slightly smaller n — and the disguise flatters:
+    measured, a rater that quietly declines weeks 2-4 scores 0.3900 instead of
+    0.3642 on this benchmark, because early-season games are the hardest ones.
+    A burn-in, an off-by-one in a week index, or a --history that lands inside
+    the evaluation window all produce exactly that, and all used to exit 0.
     """
     out = []
     for (season, week), group in games.group_by(["season", "week"], maintain_order=True):
         table = ratings_for(season, week)
-        lookup = dict(zip(table["team"].to_list(), table["rating"].to_list()))
-        if not lookup:
-            continue
+        teams = table["team"].to_list()
+        if len(teams) != len(set(teams)):
+            duplicated = sorted({t for t in teams if teams.count(t) > 1})
+            raise ValueError(
+                f"the rating table for {season} week {week} lists {duplicated} "
+                "more than once. Building a lookup from it would silently keep "
+                "the last row, so a team would be priced off an arbitrary one "
+                "of its ratings."
+            )
+        lookup = dict(zip(teams, table["rating"].to_list()))
         for game in group.iter_rows(named=True):
             home, away = game["home_team"], game["away_team"]
             if home not in lookup or away not in lookup:
@@ -467,10 +568,24 @@ def rating_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
 
 
 def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
-    """Pearson r between ``column`` and the realised margin."""
+    """Pearson r between ``column`` and the realised margin.
+
+    Raises rather than returning NaN when ``column`` cannot separate anything.
+    A degenerate rating — every team identical — correlates to NaN, and NaN
+    compares False against everything, so `max()` over a grid of scores picks
+    it or skips it purely by enumeration order. A parameter set that rates all
+    32 teams the same must lose a fit, not win it by accident.
+    """
     if priced.height < 2:
         raise ValueError(
             f"correlation needs at least 2 games, got {priced.height}."
+        )
+    if priced[column].n_unique() < 2:
+        raise ValueError(
+            f"{column!r} takes one value across all {priced.height} games, so "
+            "its correlation is undefined rather than poor. Returning NaN here "
+            "would read as 'no signal' and would win or lose a grid search by "
+            "enumeration order."
         )
     return priced.select(pl.corr(column, "result")).item()
 
@@ -507,7 +622,6 @@ def format_summary(summary: dict, label: str) -> str:
         )
     return "\n".join(lines)
 ```
-
 The CLI. Its `--history` flag is the whole point: the window is named on the command
 line, never inferred from what the caller happened to load.
 
@@ -575,7 +689,7 @@ def main() -> None:
 
     first, last = args.seasons
     history = args.history if args.history is not None else first
-    pbp = nfl.load_pbp(seasons=list(range(history, last + 1)))
+    pbp = backtest.narrow(nfl.load_pbp(seasons=list(range(history, last + 1))))
     games = backtest.evaluation_games(nfl.load_schedules(), seasons=(first, last))
 
     raters = {"batch": _batch_rater, "state": _state_rater}
@@ -590,7 +704,6 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 ```
-
 The new script must be governed by the UTC rule, which reads a hand-maintained path list.
 
 ```python
@@ -604,7 +717,7 @@ The new script must be governed by the UTC rule, which reads a hand-maintained p
 python -m pytest tests/test_nfl_backtest.py tests/test_nfl_utc_discipline.py -q
 ```
 
-Expected: **1022 tests** in the full suite (1009 + 13).
+Expected: **1025 tests** in the full suite (1009 + 16).
 
 - [ ] **Step 5: Reproduce P2a on real data — this is the step that matters**
 
@@ -955,7 +1068,6 @@ def test_a_season_open_hook_that_forgets_a_team_raises():
     with pytest.raises(ValueError, match="KC"):
         state.run_filter(obs, season_open=drop_kc)
 ```
-
 ```python
 # tests/test_nfl_prior.py
 """The preseason prior: what a team is in September, before it has played."""
@@ -1077,7 +1189,6 @@ def _obs(**overrides) -> pl.DataFrame:
     }
     return pl.DataFrame([{**base, **overrides}]).cast(state._OBS_SCHEMA)
 ```
-
 - [ ] **Step 2: Run to verify it fails**
 
 - [ ] **Step 3: Implement the prior**
@@ -1176,7 +1287,6 @@ def regress(previous: pl.DataFrame, columns, carryover: float) -> pl.DataFrame:
         [(pl.col(name) * carryover).alias(name) for name in columns]
     )
 ```
-
 - [ ] **Step 4: Implement the filter**
 
 ```python
@@ -1367,7 +1477,6 @@ def run_filter(
         previous_season = season
 
         P = P + params.process_var                    # predict: the team drifts
-        out.append(_state_frame(season, week, teams, x, P))
 
         # Every update in a week reads the SAME prior state, so the order rows
         # arrive in cannot change the answer. Applying them as they are read
@@ -1394,6 +1503,7 @@ def run_filter(
             gain = P[i, k] / (P[i, k] + params.observation_var / plays)
             x[i, k] += gain * (y - x[i, k])
             P[i, k] *= 1.0 - gain
+        out.append(_state_frame(season, week, teams, x, P))
 
     return pl.concat(out)
 
@@ -1446,10 +1556,9 @@ def ratings_as_of(
         .sort("rating", descending=True)
     )
 ```
-
 - [ ] **Step 5: Verify green**
 
-Expected: **1057 tests** in the full suite (1022 + 24 + 11).
+Expected: **1060 tests** in the full suite (1025 + 24 + 11).
 
 - [ ] **Step 6: Measure it on real data**
 
@@ -1632,7 +1741,6 @@ def _two_window_fixture():
     observations = pl.DataFrame(obs_rows).cast(state._OBS_SCHEMA)
     return observations, pl.DataFrame(games)
 ```
-
 - [ ] **Step 2: Run to verify it fails**
 
 - [ ] **Step 3: Implement**
@@ -1773,7 +1881,6 @@ def fit(
         searched=len(candidates),
     )
 ```
-
 ```python
 # scripts/fit_nfl_state.py
 """Fit the NFL state-space filter on 2016-2020, score it once on 2021-2025.
@@ -1800,7 +1907,7 @@ import nflreadpy as nfl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from analysis.nfl import fit, state  # noqa: E402
+from analysis.nfl import backtest, fit, state  # noqa: E402
 
 # pbp is loaded from here so the filter has a burn-in before the tuning window.
 # Its score is insensitive to this: 0.3642 whether started in 1999, 2015 or
@@ -1819,7 +1926,7 @@ def main() -> None:
         if args.quick else fit.parameter_grid()
     )
     last = fit.HOLDOUT_SEASONS[1]
-    pbp = nfl.load_pbp(seasons=list(range(HISTORY_FROM, last + 1)))
+    pbp = backtest.narrow(nfl.load_pbp(seasons=list(range(HISTORY_FROM, last + 1))))
     observations = state.weekly_observations(pbp)
     schedules = nfl.load_schedules()
 
@@ -1848,7 +1955,6 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 ```
-
 ```python
 # tests/test_nfl_utc_discipline.py (fragment)
     "scripts/fit_nfl_state.py",
@@ -1856,7 +1962,7 @@ if __name__ == "__main__":
 
 - [ ] **Step 4: Verify green**
 
-Expected: **1066 tests** (1057 + 9). Then check the wiring cheaply:
+Expected: **1069 tests** (1060 + 9). Then check the wiring cheaply:
 
 ```bash
 python scripts/fit_nfl_state.py --quick
@@ -1934,7 +2040,7 @@ EOF
 
 ## Task 4: Verification, notes, and the PR
 
-- [ ] **Step 1: Full suite** — expect **1066** exactly. If it disagrees, report rather
+- [ ] **Step 1: Full suite** — expect **1069** exactly. If it disagrees, report rather
       than adjust.
 - [ ] **Step 2: MLB isolation** — the command at the top of this plan must print nothing,
       and the entrypoint import must succeed.
@@ -1960,7 +2066,7 @@ top of this plan. Paste the real output into the PR body — not a retyped versi
     1006 the brief stated.
   - **Deferred / Owed** — roster continuity to the live path, under the existing Tier B
     entry; a scale/HFA calibration to P3, since correlation deliberately cannot see them.
-  - **Phase status** — the P2b row, 1009 → 1066.
+  - **Phase status** — the P2b row, 1009 → 1069.
 
 - [ ] **Step 5: Open the PR.** State what shipped, where reality disagreed with the plan,
       which review findings were fixed and which deferred, and that a human need take **no**

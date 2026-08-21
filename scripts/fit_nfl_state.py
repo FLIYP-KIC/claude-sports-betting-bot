@@ -22,7 +22,7 @@ import nflreadpy as nfl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from analysis.nfl import fit, state  # noqa: E402
+from analysis.nfl import backtest, fit, state  # noqa: E402
 
 # pbp is loaded from here so the filter has a burn-in before the tuning window.
 # Its score is insensitive to this: 0.3642 whether started in 1999, 2015 or
@@ -41,7 +41,7 @@ def main() -> None:
         if args.quick else fit.parameter_grid()
     )
     last = fit.HOLDOUT_SEASONS[1]
-    pbp = nfl.load_pbp(seasons=list(range(HISTORY_FROM, last + 1)))
+    pbp = backtest.narrow(nfl.load_pbp(seasons=list(range(HISTORY_FROM, last + 1))))
     observations = state.weekly_observations(pbp)
     schedules = nfl.load_schedules()
 
