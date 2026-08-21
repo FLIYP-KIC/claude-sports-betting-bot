@@ -33,6 +33,12 @@ from config import (
 PHASE_PICKS = "picks"
 PHASE_CLOSE = "close"
 
+# A counter key only. phase_allowance() deliberately does NOT recognise it, so
+# an unrecognised phase still gets 0 there — futures are capped by the fixed
+# config.ODDS_FUTURES_DAILY_CALLS line item instead, and never draw on the
+# apportioned pool that protects MLB's close capture.
+PHASE_FUTURES = "futures"
+
 
 def days_left_in_month(today: date) -> int:
     """Days remaining in ``today``'s month, counting today itself.

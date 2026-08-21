@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.amilli.nfl-futures (P2b-0)
+
+  Captures the NFL Super Bowl futures board — the market's view of team
+  strength — into the Tier B snapshot store.
+
+  WHY IT CANNOT BE BACKFILLED: there is no historical archive of preseason
+  boards, at any price. The Odds API serves the CURRENT board only. So a day
+  not captured is market history that cannot be reconstructed — the same
+  argument that forced com.amilli.nfl-capture.
+
+  WHY IT RUNS DAILY EVEN THOUGH THE CADENCE IS SOMETIMES WEEKLY: the cadence
+  rule lives in the script, not here. It captures daily through the preseason
+  and weekly once the season opens, and no-ops cheaply otherwise — it reads
+  the store's last snapshot date and returns without touching the network.
+  Encoding "weekly" in launchd instead would mean a missed run waits a whole
+  week, and would need a second plist at the season boundary.
+
+  COST: 1 Odds API credit per capture, capped by ODDS_FUTURES_DAILY_CALLS and
+  enforced inside OddsClient. It is a fixed line item and does NOT draw on the
+  apportioned pool that protects MLB's CLV close capture.
+
+  08:15 local — after nfl-capture (08:00) so the two NFL jobs do not interleave
+  in the logs, and well clear of picks-morning (07:00). Nothing is shared
+  between them; the stagger is for humans reading log files.
+
+  ── Why the logs live in ~/Library/Logs/amilli, not in the project ────────
+  launchd's xpcproxy opens StandardOutPath/StandardErrorPath BEFORE exec'ing
+  the program. The project tree is under ~/Documents, which macOS protects
+  with TCC; once a log file there carries a stale com.apple.macl grant,
+  xpcproxy is denied file-read-data, posix_spawn fails with EPERM, and the
+  job dies in ~20ms having produced NO output anywhere except the unified
+  system log. That silently killed every scheduled run between 2026-07-17
+  and 2026-07-22. ~/Library/Logs is not TCC-protected, so it cannot recur.
+  ────────────────────────────────────────────────────────────────────────
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amilli.nfl-futures</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv/bin/python</string>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/scripts/nfl_futures_capture.py</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot</string>
+
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>8</integer>
+		<key>Minute</key>
+		<integer>15</integer>
+	</dict>
+
+	<key>StandardOutPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/nfl-futures.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/nfl-futures.err.log</string>
+
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>
