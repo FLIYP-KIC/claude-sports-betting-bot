@@ -97,3 +97,175 @@ def test_predict_refuses_to_overwrite_an_existing_prediction_column():
     frame = _priced([{"edge": 0.1}]).with_columns(pl.lit(99.0).alias("predicted"))
     with pytest.raises(ValueError, match="already a column"):
         margin.predict(frame, margin.MarginParams(hfa=2.0, points_per_rating=50.0))
+
+
+_RING = ("KC", "BUF", "DEN", "LV", "SEA", "LAC")
+
+# The map `_round_robin` builds its margins from. Handed to hfa_components
+# directly rather than refitted, so the residual is EXACTLY the dictated home
+# edge and each test isolates the decomposition from the fit. One test below
+# deliberately goes through fit_scale instead, to keep the two connected.
+_MAP = margin.MarginParams(hfa=2.0, points_per_rating=50.0)
+
+
+def _round_robin(strength: dict[str, float], home_edge: dict[str, float],
+                 noise: dict[tuple[str, str], float] | None = None,
+                 hidden: dict[str, float] | None = None,
+                 season: int = 2018) -> pl.DataFrame:
+    """Every team home and away against every other, margins DICTATED exactly.
+
+        margin = _MAP.hfa + _MAP.points_per_rating * edge
+                 + hidden[home] - hidden[away] + home_edge[home] + noise
+
+    with ``edge = (strength[home] - strength[away]) / _MAP.points_per_rating``,
+    so the residual against `_MAP` is exactly the hidden strength difference
+    plus the home edge plus the noise. Nothing is left to emerge.
+
+    ``hidden`` is STRENGTH THE RATING CANNOT SEE — it enters the margin but not
+    the edge, so the fitted map cannot remove it and it survives into the
+    residual as a per-team term. That is the realistic case, and it is the only
+    one in which the home-minus-away step does any work: when the edge captures
+    strength perfectly the residual is already clean, and a raw home mean would
+    pass a test that this fixture must fail.
+    """
+    noise, hidden = noise or {}, hidden or {}
+    rows = []
+    for home in _RING:
+        for away in _RING:
+            if home == away:
+                continue
+            edge = (strength[home] - strength[away]) / _MAP.points_per_rating
+            rows.append({
+                "game_id": f"{season}_{home}_{away}", "season": season, "week": 5,
+                "home_team": home, "away_team": away, "edge": edge,
+                "spread_line": 0.0,
+                "result": (_MAP.hfa + _MAP.points_per_rating * edge
+                           + hidden.get(home, 0.0) - hidden.get(away, 0.0)
+                           + home_edge[home] + noise.get((home, away), 0.0)),
+            })
+    return pl.DataFrame(rows)
+
+
+def test_a_dictated_per_team_advantage_is_recovered_exactly():
+    """No noise, so `sampling` must be 0 and `implied_true` the dictated variance.
+
+    EXACTLY, not approximately, because this one test pins BOTH corrections the
+    naive decomposition is missing. Without the finite-league factor the six
+    teams return 0.8 * 6.0 = 4.8 for KC and 9.6 for the variance; without the
+    home-only noise estimate `sampling` comes back 5.625 instead of 0 and the
+    answer 9.375 instead of 15.0. At the real N=32 those errors are quieter —
+    6.3% and a fraction of the away-side spread — and would simply have made
+    every number this phase reports a little too small.
+    """
+    edges = {"KC": 6.0, "BUF": -6.0, "DEN": 3.0,
+             "LV": -3.0, "SEA": 0.0, "LAC": 0.0}
+    out = margin.hfa_components(
+        _round_robin({t: 0.0 for t in _RING}, edges), _MAP)
+    assert out["sampling"] == pytest.approx(0.0, abs=1e-9)
+    assert out["observed"] == pytest.approx(15.0)
+    assert out["implied_true"] == pytest.approx(15.0)
+    recovered = dict(zip(out["per_team"]["team"], out["per_team"]["hfa"]))
+    assert recovered["KC"] == pytest.approx(6.0)
+    assert recovered["BUF"] == pytest.approx(-6.0)
+
+
+def test_team_strength_does_not_masquerade_as_home_advantage():
+    """The defect this decomposition exists to avoid, asserted where it bites.
+
+    DEN is 14 points better than LV in a way the RATING CANNOT SEE, and neither
+    has any home advantage. The strength therefore survives the fitted map and
+    lands in the residual, where a per-team mean reports it as a 33.6-point
+    spread of "home advantage" and home-minus-away must report zero.
+
+    Putting the strength somewhere the edge captures it would make this test
+    decorative: the fit would remove it, the residual would be zero, and a raw
+    home mean would pass too. Measured — that is exactly what the first version
+    of this test did.
+
+    It is also the one test that goes through `fit_scale`, so a sign or scale
+    disagreement between the fit and the decomposition cannot hide behind
+    dictated parameters everywhere. `strength` and `hidden` are put on
+    different teams with zero covariance so the fit still recovers `_MAP`
+    exactly.
+    """
+    strength = {"KC": 10.0, "BUF": -10.0, "DEN": 0.0,
+                "LV": 0.0, "SEA": 0.0, "LAC": 0.0}
+    hidden = {"KC": 0.0, "BUF": 0.0, "DEN": 14.0,
+              "LV": -14.0, "SEA": 0.0, "LAC": 0.0}
+    frame = _round_robin(strength, {t: 0.0 for t in _RING}, hidden=hidden)
+    fitted = margin.fit_scale(frame)
+    assert fitted.points_per_rating == pytest.approx(_MAP.points_per_rating)
+    assert fitted.hfa == pytest.approx(_MAP.hfa)
+
+    residual = frame.with_columns(
+        (pl.col("result")
+         - (fitted.hfa + fitted.points_per_rating * pl.col("edge"))).alias("r"))
+    naive = (residual.filter(pl.col("home_team") == "DEN")["r"].mean()
+             - residual.filter(pl.col("home_team") == "LV")["r"].mean())
+    assert naive > 30.0, "the naive statistic must be badly wrong, or the test is vacuous"
+
+    out = margin.hfa_components(frame, fitted)
+    assert out["observed"] == pytest.approx(0.0, abs=1e-9)
+    # `sampling` is POSITIVE here and that is correct, not a leak: DEN's home
+    # residuals differ across opponents because the rating cannot see their
+    # strength either, and from this model's point of view that variation is
+    # unpredictable — which is what game noise means. It inflates the term
+    # that gets SUBTRACTED, so the bias runs toward "no signal". That is the
+    # safe direction, and it is why the negative answer on real data is a
+    # conservative reading rather than an overstated one.
+    assert out["sampling"] > 0.0
+    assert out["implied_true"] < 0.0
+
+
+def test_identical_teams_return_a_negative_implied_variance():
+    """Noise that no team gets more of than another — dictated, not sampled.
+
+    The residual depends only on how far the visitor sits around the ring, so
+    every team hosts the same multiset of shocks and visits the same one. Their
+    means are therefore identical, `observed` is exactly 0, and `implied_true`
+    is exactly minus the sampling variance. That is what the real data's
+    negative answer means: the teams differ by LESS than chance alone would
+    make them differ.
+
+    Asserting this on random noise instead would be asserting that an unbiased
+    estimate of zero happened to land below it — measured at N=32, single-seed
+    `implied_true` ranges over +/-8 points of variance around a mean of -0.7,
+    so that test would pass or fail on the seed.
+    """
+    ladder = (-40.0, -20.0, 0.0, 20.0, 40.0)
+    circulant = {
+        (home, away): ladder[(j - i) % len(_RING) - 1]
+        for i, home in enumerate(_RING)
+        for j, away in enumerate(_RING) if home != away
+    }
+    out = margin.hfa_components(
+        _round_robin({t: 0.0 for t in _RING}, {t: 0.0 for t in _RING},
+                     noise=circulant), _MAP)
+    assert out["observed"] == pytest.approx(0.0, abs=1e-9)
+    # var(ladder, ddof=1) = 1000; sampling = 1000 * (1/5 + 1/5) / 0.8**2
+    assert out["sampling"] == pytest.approx(625.0)
+    assert out["implied_true"] == pytest.approx(-625.0)
+
+
+def test_a_team_seen_on_only_one_side_raises():
+    frame = _round_robin({t: 0.0 for t in _RING}, {t: 0.0 for t in _RING})
+    only_home = frame.filter(
+        (pl.col("home_team") != "LAC") | (pl.col("away_team") == "SEA")
+    ).filter(pl.col("away_team") != "LAC")
+    with pytest.raises(ValueError, match="only one side"):
+        margin.hfa_components(only_home, _MAP)
+
+
+def test_the_empty_stadium_season_is_excluded_from_the_components():
+    """2020 is given a huge dictated per-team advantage that must not appear."""
+    frame = pl.concat([
+        _round_robin({t: 0.0 for t in _RING}, {t: 0.0 for t in _RING},
+                     season=2018),
+        _round_robin({t: 0.0 for t in _RING},
+                     {t: 30.0 if t == "KC" else -6.0 for t in _RING},
+                     season=2020),
+    ])
+    assert margin.hfa_components(frame, _MAP)["observed"] == pytest.approx(
+        0.0, abs=1e-9)
+    assert margin.hfa_components(frame, _MAP, exclude_seasons=())[
+        "observed"] > 1.0

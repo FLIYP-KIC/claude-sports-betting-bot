@@ -154,3 +154,122 @@ def predict(
     return priced.with_columns(
         (params.hfa + params.points_per_rating * pl.col("edge")).alias(column)
     )
+
+
+def hfa_components(
+    priced: pl.DataFrame,
+    params: MarginParams,
+    exclude_seasons: tuple[int, ...] = EMPTY_STADIUM_SEASONS,
+) -> dict:
+    """Is home advantage a per-team quantity, or one league constant?
+
+    HOME MINUS AWAY, because a team's home margin is not its home advantage:
+    good teams win at home because they are good. Writing the margin as
+    ``s_home - s_away + h_home``, a team's mean home margin is
+    ``s_T - mean(s_opp) + h_T`` and its mean away margin (from its own side) is
+    ``s_T - mean(s_opp) - mean(h_opp)``, so the difference cancels the strength
+    term EXACTLY. Skipping this step is not a subtlety: on real data it puts
+    NE, GB, BAL and SEA at the top of a "home advantage" table that is
+    measuring how good they were.
+
+    ON THE RESIDUAL, not the raw margin, so opponent strength is already
+    removed by the fitted map. Otherwise the sampling term absorbs schedule
+    variation as well as game noise and over-subtracts, biasing the answer
+    toward "no signal" for nothing. The conclusion has to be earned.
+
+    Strength the map MISSES still lands in the residual, and shows up as
+    within-team scatter across a team's home games — so it is counted as game
+    noise and inflates the term that gets subtracted. The residual bias
+    therefore still runs toward "no signal", just far less of it. Read a
+    negative answer as conservative, never as overstated.
+
+    THE FINITE-LEAGUE CORRECTION, which is easy to miss and is worth 6.3% of
+    the answer at N=32. A team's opponents average ``(sum(h) - h_T)/(N - 1)``,
+    NOT ``mean(h)`` — a team never plays itself. Carrying that through,
+
+        diff_T = k * h_T + mean(h) * N/(N - 1),   k = (N - 2)/(N - 1)
+
+    so the raw difference is an ATTENUATED copy of the thing being measured,
+    and every variance built from it is attenuated by ``k**2``. Dividing back
+    out is what makes ``implied_true`` an estimate of the between-team variance
+    itself rather than of 0.937 of it. ``mean(diff)`` is still exactly
+    ``2 * mean(h)``, so the league constant needs no correction.
+
+    THE NOISE ESTIMATE COMES FROM THE HOME SIDE ONLY, pooled across teams. A
+    team's home residuals vary only by game noise, because its own home edge
+    is the same in every one of them. Its AWAY residuals also carry the spread
+    of its OPPONENTS' home edges — which is the very quantity being measured,
+    so using them would subtract the signal from itself. Measured on the
+    six-team fixture with a dictated between-team variance of 15.0 and no noise
+    at all, the away side reports a sampling variance of 5.625 where the truth
+    is 0, and the answer comes back 9.375 instead of 15.0.
+
+    Returns ``observed``, ``sampling`` and ``implied_true`` between-team
+    variances. ``implied_true = observed - sampling``, and a NEGATIVE value is
+    the honest signature of no signal at all: the teams differ by less than
+    chance alone would make them differ. Reported rather than clamped to zero,
+    because "negative" and "small" are different findings.
+    """
+    frame = priced.filter(~pl.col("season").is_in(exclude_seasons))
+    backtest.require_finite(frame, "edge")
+    backtest.require_finite(frame, "result")
+    residual = frame.with_columns(
+        (pl.col("result") - (params.hfa + params.points_per_rating * pl.col("edge")))
+        .alias("_residual")
+    )
+    home = residual.select(pl.col("home_team").alias("team"),
+                           pl.col("_residual").alias("m"))
+    away = residual.select(pl.col("away_team").alias("team"),
+                           (-pl.col("_residual")).alias("m"))
+    at_home = home.group_by("team").agg(
+        pl.len().alias("nh"), pl.col("m").mean().alias("mh"),
+        pl.col("m").std().alias("sh"))
+    at_away = away.group_by("team").agg(
+        pl.len().alias("na"), pl.col("m").mean().alias("ma"))
+    per_team = at_home.join(at_away, on="team", how="inner").sort("team")
+    seen = set(home["team"].to_list()) | set(away["team"].to_list())
+    missing = sorted(seen - set(per_team["team"].to_list()))
+    if missing:
+        raise ValueError(
+            f"{missing} appear on only one side of the ledger, so strength "
+            "cannot be cancelled for them. Dropping them would shrink the "
+            "sample without saying so, and would drop exactly the teams whose "
+            "schedule is unusual."
+        )
+    thin = per_team.filter((pl.col("nh") < 2) | (pl.col("na") < 2))
+    if thin.height:
+        raise ValueError(
+            f"{sorted(thin['team'].to_list())} have fewer than 2 games on one "
+            "side. Two home games are the minimum for the game-noise variance "
+            "this decomposition subtracts, and two away games the minimum for "
+            "an away mean that is not a single game."
+        )
+    teams = per_team.height
+    if teams < 3:
+        raise ValueError(
+            f"the finite-league correction (N - 2)/(N - 1) is 0 at N=2, so a "
+            f"{teams}-team league cannot be decomposed: with one opponent, "
+            "home-minus-away measures the pair and not either team."
+        )
+    attenuation = (teams - 2) / (teams - 1)
+    per_team = per_team.with_columns((pl.col("mh") - pl.col("ma")).alias("diff"))
+    league = float(per_team["diff"].mean()) / 2.0
+    per_team = per_team.with_columns(
+        ((pl.col("diff") - league * teams / (teams - 1)) / attenuation).alias("hfa")
+    )
+    observed = float(per_team.select(((pl.col("hfa") - league) ** 2).mean()).item())
+    noise = float(per_team.select(
+        (pl.col("sh") ** 2 * (pl.col("nh") - 1)).sum() / (pl.col("nh") - 1).sum()
+    ).item())
+    sampling = float(per_team.select(
+        (noise / pl.col("nh") + noise / pl.col("na")).mean()
+    ).item()) / attenuation ** 2
+    return {
+        "teams": teams,
+        "league": league,
+        "observed": observed,
+        "sampling": sampling,
+        "implied_true": observed - sampling,
+        "per_team": per_team.select("team", "nh", "na", "hfa").sort(
+            "hfa", descending=True),
+    }
