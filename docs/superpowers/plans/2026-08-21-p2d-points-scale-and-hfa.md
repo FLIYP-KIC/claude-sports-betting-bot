@@ -1,7 +1,12 @@
 # P2d — the points scale, and the HFA that lives in it
 
 **Status:** ready to implement
-**Tests:** 1147 → 1170
+**Tests:** 1147 → 1171
+
+> **Corrected during execution.** This header first said 1170, which was
+> arithmetic error in the plan, not a miscount in the code: Task 5 adds THREE
+> tests (two in `test_nfl_margin.py`, one in `test_nfl_qb.py`) and the total was
+> written as if it added two. Measured per task: 8 + 7 + 5 + 1 + 3 = 24.
 **Branch:** `claude/p2d-dynamic-hfa-dc1314` (off `main` @ `f7bb1bc`)
 **Touches:** `analysis/nfl/`, `scripts/`, `tests/`. **No MLB paths.**
 
@@ -37,34 +42,53 @@ smaller than pure sampling scatter:
 | raw margin, tune 2016-20 | 10.75 | 12.36 | **−1.61** |
 | raw margin, holdout 2021-25 | 9.16 | 9.77 | **−0.61** |
 | raw margin, 2011-25 | 2.71 | 3.78 | **−1.07** |
-| **residual, tune 2016-20 excl 2020** | 9.40 | 11.32 | **−1.92** |
-| residual, holdout 2021-25 | 7.55 | 8.70 | **−1.14** |
+| **residual, tune 2016-20 excl 2020** | 10.04 | 12.18 | **−2.143** |
+| residual, holdout 2021-25 | 8.07 | 9.35 | **−1.282** |
+
+> The two residual rows are the shipped `margin.hfa_components`, and they first
+> read −1.92 and −1.14. Both estimator corrections found while building Task 3
+> — the finite-league factor and the home-only noise estimate — moved them
+> *further* from zero. The rows above are the corrected ones.
 
 Corroborating: per-team HFA measured on tune predicts holdout at r=+0.22 on
 n=32 teams (~1.2 SE); the **market's own** per-team HFA is r=−0.12 tune to
-holdout, so the books do not carry one either; the top holdout "home teams"
-are DEN, MIA, CHI, CLE, DET while BAL and SEA — the two loudest stadiums in
-the league — sit at the bottom. That is a noise fingerprint, not a signal.
+holdout, so the books do not carry one either. And the single most legible
+number in the phase: on the tuning window the decomposition ranks **NYJ top at
++5.34 points and NYG bottom at −7.02.** They play in the same building. A
+12.4-point gap in "home advantage" between two teams sharing a stadium is not
+a weak signal, it is a picture of what noise looks like.
 
-And priced in points on the holdout, every candidate lands inside the noise
-floor, while the gap to the market is twenty times larger:
+And priced in points on the holdout, every dynamic candidate makes the model
+**worse**, monotonically in how much of it is applied, while the gap to the
+market is an order of magnitude larger than any of them:
 
 ```
 SHIPPED: constant hfa + scale    MAE 10.3339 (+0.0000)  RMSE 13.2453 (+0.0000)
 no HFA at all (hfa = 0)          MAE 10.4317 (+0.0979)  RMSE 13.4136 (+0.1683)
-per-team HFA, shrink 0.25        MAE 10.3253 (-0.0086)  RMSE 13.2240 (-0.0213)
-per-team HFA, shrink 0.50        MAE 10.3344 (+0.0006)  RMSE 13.2217 (-0.0236)
-per-team HFA, shrink 1.00        MAE 10.3957 (+0.0618)  RMSE 13.2741 (+0.0288)
+per-team HFA, shrink 0.25        MAE 10.3919 (+0.0580)  RMSE 13.3081 (+0.0628)
+per-team HFA, shrink 0.50        MAE 10.5394 (+0.2055)  RMSE 13.4646 (+0.2193)
+per-team HFA, shrink 1.00        MAE 11.0199 (+0.6860)  RMSE 14.0446 (+0.7993)
 neutral site -> hfa 0            MAE 10.3403 (+0.0064)  RMSE 13.2447 (-0.0006)
 MARKET (closing spread)          MAE  9.7658 (-0.5681)  RMSE 12.6160 (-0.6293)
 ```
 
-Two hand-picked coefficients invented during the probe and never fitted — a
-rest differential at 0.15 pts/day (−0.011 RMSE) and a divisional adjustment of
-−0.5 (+0.007 RMSE) — scored inside the same ±0.03 band as the fitted per-team
-term. **When made-up numbers tie the fitted one, the measurement cannot
-separate either from zero.** This is the P2b draft-capital result and the P2c
-CPOE result a third time.
+That table also first read differently, and the correction matters enough to
+state. With the uncorrected decomposition the per-team term looked like a tiny
+**improvement** at low weights (−0.021 and −0.024 RMSE), inside a ±0.03 band
+that two coefficients invented on the spot and never fitted — a rest
+differential at 0.15 pts/day and a divisional adjustment of −0.5 — also
+occupied. The reading then was "the measurement cannot separate any of these
+from zero." With the estimator corrected, the per-team edges are larger and
+unambiguously wrong: **every weight is worse, and worse in proportion.** The
+weaker conclusion would still have been the right decision. It would have been
+the right decision for a reason that was not true.
+
+Only the neutral-site term is *correct* rather than merely harmless — a
+neutral site is not a home game, so the constant should not apply — and it is
+worth 0.0006 of RMSE on the 23 holdout games played at one. It is measured and
+reported, not shipped, because a term that size cannot be told from nothing.
+
+This is the P2b draft-capital result and the P2c CPOE result a third time.
 
 **So the phase ships the instrument and the constant, and records the negative
 result.** A *constant* HFA is worth +0.17 RMSE against having none — real,
@@ -1024,9 +1048,14 @@ def _rated(pbp: pl.DataFrame, qb_pbp: pl.DataFrame) -> pl.DataFrame:
 def _price(rated: pl.DataFrame, schedules: pl.DataFrame,
            seasons: tuple[int, int]) -> pl.DataFrame:
     games = backtest.evaluation_games(schedules, seasons=seasons)
-    return backtest.rating_edges(games, lambda s, w: rated.filter(
+    priced = backtest.rating_edges(games, lambda s, w: rated.filter(
         (pl.col("season") == s) & (pl.col("week") == w)
     ))
+    # `location` is not something evaluation_games carries, and the neutral-site
+    # candidate below needs it. Joined here rather than widening the harness,
+    # because it is a property of the venue and not of the rating.
+    return priced.join(schedules.select("game_id", "location"),
+                       on="game_id", how="left", validate="1:1")
 
 
 def _per_team_table(priced: pl.DataFrame, params: margin.MarginParams,
@@ -1093,6 +1122,14 @@ def main() -> None:
             + weight * (pl.col("_home_edge").fill_null(0.0)
                         - pl.col("_away_edge").fill_null(0.0))
         )
+    # The one structurally certain dynamic term: a neutral site is not a home
+    # game, so the constant should not apply. It is correct in principle and
+    # worth 0.0006 of RMSE on the 23 holdout games that are played at one.
+    candidates["neutral site -> hfa 0"] = (
+        pl.when(pl.col("location") == "Neutral")
+        .then(pl.col("predicted") - params.hfa)
+        .otherwise(pl.col("predicted"))
+    )
     candidates["MARKET (closing spread)"] = pl.col("spread_line")
     for label, expression in candidates.items():
         scored = joined.with_columns(expression.alias("_candidate"))
@@ -1101,9 +1138,15 @@ def main() -> None:
         print(f"  {label:<32} MAE {m:7.4f} ({m - base_mae:+.4f})  "
               f"RMSE {r:7.4f} ({r - base_rmse:+.4f})")
 
+    # Compared at the precision margin.FITTED actually records. The shipped
+    # constants are rounded to four decimals — 1e-4 of a point, far below
+    # anything a price can mean — while fit_scale returns full precision, so an
+    # exact comparison can never be equal and the note would fire on every run.
+    # A promotion note that always prints is a promotion note nobody reads.
+    places = 4
     shipped = margin.MarginParams()
     if (shipped.hfa, shipped.points_per_rating) != (
-            params.hfa, params.points_per_rating):
+            round(params.hfa, places), round(params.points_per_rating, places)):
         print(f"\nNOTE: the fit differs from the shipped defaults ({shipped}).")
         print("Promote it by editing analysis/nfl/margin.py, not from here.")
 
@@ -1197,9 +1240,14 @@ FITTED = {
     "holdout_rmse": 13.2453,   # market 12.6160
     # Between-team variance of home advantage, strength cancelled. NEGATIVE on
     # both windows: teams differ by LESS than chance alone would make them.
-    # This is why no dynamic term ships.
-    "tune_hfa_implied_true": -1.920,
-    "holdout_hfa_implied_true": -1.142,
+    # This is why no dynamic term ships. The selection was made on the tuning
+    # window; the holdout agreed afterwards and was never consulted first.
+    #
+    # If a number is wanted for how empty that table is: on the tuning window
+    # it ranks NYJ top at +5.34 points and NYG bottom at -7.02. They play in
+    # the same building.
+    "tune_hfa_implied_true": -2.143,      # observed 10.040, sampling 12.182
+    "holdout_hfa_implied_true": -1.282,   # observed  8.066, sampling  9.348
 }
 ```
 
@@ -1241,7 +1289,7 @@ FITTED = {
 }
 ```
 
-Add these two tests:
+Add these three tests:
 
 ```python
 # tests/test_nfl_margin.py (fragment — APPEND, leave existing tests alone)
@@ -1289,7 +1337,7 @@ STOP and report it rather than editing the constant to match.
 
 ## Finishing
 
-1. `python -m pytest tests/ -q` → **exactly 1170**.
+1. `python -m pytest tests/ -q` → **exactly 1171**.
 2. MLB isolation, both halves:
    ```
    python -c "import run_daily, scripts.capture_closing, scripts.auto_grade, scripts.weekly_summary; print('entrypoints OK')"

@@ -57,9 +57,14 @@ def _rated(pbp: pl.DataFrame, qb_pbp: pl.DataFrame) -> pl.DataFrame:
 def _price(rated: pl.DataFrame, schedules: pl.DataFrame,
            seasons: tuple[int, int]) -> pl.DataFrame:
     games = backtest.evaluation_games(schedules, seasons=seasons)
-    return backtest.rating_edges(games, lambda s, w: rated.filter(
+    priced = backtest.rating_edges(games, lambda s, w: rated.filter(
         (pl.col("season") == s) & (pl.col("week") == w)
     ))
+    # `location` is not something evaluation_games carries, and the neutral-site
+    # candidate below needs it. Joined here rather than widening the harness,
+    # because it is a property of the venue and not of the rating.
+    return priced.join(schedules.select("game_id", "location"),
+                       on="game_id", how="left", validate="1:1")
 
 
 def _per_team_table(priced: pl.DataFrame, params: margin.MarginParams,
@@ -126,6 +131,14 @@ def main() -> None:
             + weight * (pl.col("_home_edge").fill_null(0.0)
                         - pl.col("_away_edge").fill_null(0.0))
         )
+    # The one structurally certain dynamic term: a neutral site is not a home
+    # game, so the constant should not apply. It is correct in principle and
+    # worth 0.0006 of RMSE on the 23 holdout games that are played at one.
+    candidates["neutral site -> hfa 0"] = (
+        pl.when(pl.col("location") == "Neutral")
+        .then(pl.col("predicted") - params.hfa)
+        .otherwise(pl.col("predicted"))
+    )
     candidates["MARKET (closing spread)"] = pl.col("spread_line")
     for label, expression in candidates.items():
         scored = joined.with_columns(expression.alias("_candidate"))
@@ -134,9 +147,15 @@ def main() -> None:
         print(f"  {label:<32} MAE {m:7.4f} ({m - base_mae:+.4f})  "
               f"RMSE {r:7.4f} ({r - base_rmse:+.4f})")
 
+    # Compared at the precision margin.FITTED actually records. The shipped
+    # constants are rounded to four decimals — 1e-4 of a point, far below
+    # anything a price can mean — while fit_scale returns full precision, so an
+    # exact comparison can never be equal and the note would fire on every run.
+    # A promotion note that always prints is a promotion note nobody reads.
+    places = 4
     shipped = margin.MarginParams()
     if (shipped.hfa, shipped.points_per_rating) != (
-            params.hfa, params.points_per_rating):
+            round(params.hfa, places), round(params.points_per_rating, places)):
         print(f"\nNOTE: the fit differs from the shipped defaults ({shipped}).")
         print("Promote it by editing analysis/nfl/margin.py, not from here.")
 

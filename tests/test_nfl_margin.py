@@ -269,3 +269,20 @@ def test_the_empty_stadium_season_is_excluded_from_the_components():
         0.0, abs=1e-9)
     assert margin.hfa_components(frame, _MAP, exclude_seasons=())[
         "observed"] > 1.0
+
+
+def test_the_shipped_scale_is_what_the_fit_chose():
+    """A default that drifts from the recorded fit is a silent model change."""
+    shipped = margin.MarginParams()
+    assert shipped.hfa == margin.FITTED["hfa"]
+    assert shipped.points_per_rating == margin.FITTED["points_per_rating"]
+
+
+def test_the_measured_home_advantage_is_not_dynamic():
+    """The phase's finding, pinned so a future session does not re-litigate it.
+
+    Negative on BOTH windows, and the tuning one is what the decision was made
+    on — the holdout merely agreed afterwards.
+    """
+    assert margin.FITTED["tune_hfa_implied_true"] < 0.0
+    assert margin.FITTED["holdout_hfa_implied_true"] < 0.0

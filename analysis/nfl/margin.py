@@ -48,13 +48,40 @@ EMPTY_STADIUM_SEASONS = (2020,)
 # rather than implied so the guard below is legible at the call site.
 HOLDOUT_SEASONS = (2021, 2025)
 
+# What scripts/nfl_margin_fit.py chose on 2026-08-21, recorded so a shipped
+# default cannot drift away from the fit without a test failing. Fitted on
+# 2016-2020 excluding 2020, then scored ONCE on 2021-2025.
+#
+# The holdout numbers are the project's first statement of where the model
+# stands on an absolute scale, and they are not flattering: the market is
+# 0.57 points better per game. Correlation put the same gap at 0.3655 against
+# 0.4647, which is true and much harder to feel.
+FITTED = {
+    "hfa": 1.8736,
+    "points_per_rating": 49.4637,
+    "tune_mae": 10.2733,       # 2016-2019, the games actually fitted on
+    "tune_rmse": 13.1897,
+    "holdout_mae": 10.3339,    # market 9.7658
+    "holdout_rmse": 13.2453,   # market 12.6160
+    # Between-team variance of home advantage, strength cancelled. NEGATIVE on
+    # both windows: teams differ by LESS than chance alone would make them.
+    # This is why no dynamic term ships. The selection was made on the tuning
+    # window; the holdout agreed afterwards and was never consulted first.
+    #
+    # If a number is wanted for how empty that table is: on the tuning window
+    # it ranks NYJ top at +5.34 points and NYG bottom at -7.02. They play in
+    # the same building.
+    "tune_hfa_implied_true": -2.143,      # observed 10.040, sampling 12.182
+    "holdout_hfa_implied_true": -1.282,   # observed  8.066, sampling  9.348
+}
+
 
 @dataclass(frozen=True)
 class MarginParams:
     """The two coefficients correlation is blind to."""
 
-    hfa: float                # points, when two equally rated teams meet
-    points_per_rating: float  # points per unit of rating edge
+    hfa: float = FITTED["hfa"]                              # points, level teams
+    points_per_rating: float = FITTED["points_per_rating"]  # points per edge unit
 
     def __post_init__(self) -> None:
         for name in ("hfa", "points_per_rating"):

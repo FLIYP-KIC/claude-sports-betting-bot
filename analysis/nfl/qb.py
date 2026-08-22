@@ -118,6 +118,22 @@ FITTED = {
     "cpoe_weight": 0.0,
     "tune": 0.3613,
     "holdout": 0.3655,
+    # THE INPUT THAT WAS NEVER RECORDED. Unlike the state filter, whose score
+    # is identical whether it starts in 1999, 2015 or 2020, this layer depends
+    # on how much play-by-play history was loaded — a career average is only
+    # as long as the career you fetched. Measured 2026-08-21, everything else
+    # held fixed:
+    #
+    #     history from   tune      holdout
+    #       2014        0.3608     0.3651
+    #       2010        0.3618     0.3653
+    #       2006        0.3615     0.3654
+    #       1999        0.3613     0.3655   <- what the numbers above are
+    #
+    # The tuning span, 0.0010, is comparable to this layer's entire headline
+    # gain of +0.0013. That is exactly the P2a failure — "a measurement whose
+    # dominant input is implicit is not a measurement" — one layer up.
+    "pbp_history_from": 1999,
 }
 
 
