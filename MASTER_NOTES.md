@@ -586,7 +586,7 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 ## Deferred / Owed
 
-### The Tier B starter projection — six sevenths of the QB layer's value
+### The Tier B starter projection — five sixths of the QB layer's value
 **Owed by:** P6 (news triage, inactives handler) · **Spec:** §4.2, §6.4.1
 
 Measured 2026-08-21: projecting "last game's starter" is worth **+0.0013** held out,
