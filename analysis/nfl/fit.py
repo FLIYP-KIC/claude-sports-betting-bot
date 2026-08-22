@@ -36,6 +36,19 @@ SEASON_OPEN_VAR = (0.005, 0.02, 0.08)
 TUNE_SEASONS = (2016, 2020)
 HOLDOUT_SEASONS = (2021, 2025)
 
+# What the search actually chose on 2026-08-21, recorded so that the shipped
+# default cannot drift away from the fit without a test failing. Membership in
+# the grid is not enough: 0.0005 is IN the grid, and 0.0005 is precisely the
+# hand-picked value the model's docstring disavows as holdout-peeked.
+FITTED = {
+    "process_var": 0.0003,
+    "observation_var": 1.2,
+    "season_carryover": 0.70,
+    "season_open_var": 0.005,
+    "tune": 0.3581,
+    "holdout": 0.3642,
+}
+
 # Seasons of play the filter needs before the tuning window so its state is
 # warm rather than still opening from zero. Measured on the TUNING window,
 # which is the one the choice is made on: starting at 1999, 2010 or 2014 gives
@@ -134,21 +147,65 @@ def score(
     return backtest.correlation(priced)
 
 
+def assert_warm(observations: pl.DataFrame, tune: tuple[int, int],
+                min_burn_in: int = MIN_BURN_IN_SEASONS) -> None:
+    """Raise unless the filter has enough history before ``tune`` opens.
+
+    Lives here, beside the constant that names it, rather than in the script.
+    It used to be arithmetic on two constants inside
+    ``scripts/fit_nfl_state.py`` — a file with no behavioural test — and it is
+    the ONLY thing separating the honest fit from the flattering one:
+    measured, at zero or one season of burn-in the search selects
+    ``process_var=0.0005`` and reports a holdout of 0.364932, which is exactly
+    the hand-picked number this phase disavows. At two or more it selects
+    0.0003 and reports 0.3642.
+
+    A guard that important belongs against the DATA, not against a constant a
+    caller may not use.
+    """
+    if observations is None or observations.is_empty():
+        return  # nothing to measure; the caller supplied no history
+    if "season" not in observations.columns:
+        return
+    earliest = observations["season"].min()
+    burn_in = tune[0] - earliest
+    if burn_in < min_burn_in:
+        raise ValueError(
+            f"observations start in {earliest} and the tuning window opens in "
+            f"{tune[0]}, leaving {burn_in} season(s) of burn-in; "
+            f"{min_burn_in} are needed. The fit would be made on a filter that "
+            "is still opening from zero, which measurably changes which "
+            "parameters win."
+        )
+
+
 def fit(
     observations: pl.DataFrame,
     schedules: pl.DataFrame,
     grid: tuple[state.FilterParams, ...] | None = None,
     tune: tuple[int, int] = TUNE_SEASONS,
     holdout: tuple[int, int] = HOLDOUT_SEASONS,
+    min_burn_in: int = MIN_BURN_IN_SEASONS,
     progress=None,
 ) -> FitResult:
     """Search ``grid`` on ``tune``, then score the winner once on ``holdout``."""
     assert_disjoint(tune, holdout)
+    assert_warm(observations, tune, min_burn_in)
     candidates = grid if grid is not None else parameter_grid()
 
     tuning_scores: dict[state.FilterParams, float] = {}
+    unscoreable: list[state.FilterParams] = []
     for index, params in enumerate(candidates, start=1):
-        tuning_scores[params] = score(observations, schedules, params, tune)
+        try:
+            tuning_scores[params] = score(observations, schedules, params, tune)
+        except ValueError as e:
+            # A candidate that cannot be scored LOSES; it does not kill a
+            # four-minute search after 299 others have been priced. Degenerate
+            # corners are reachable precisely because parameter_grid() takes
+            # arguments so the grid can be widened. Reported, never silent.
+            unscoreable.append(params)
+            print(f"  [fit] unscoreable, dropped: {params} — {e}")
+            continue
         if progress is not None:
             progress(index, len(candidates), params, tuning_scores[params])
 
@@ -159,5 +216,9 @@ def fit(
         # Computed AFTER the choice, from the chosen params alone. The holdout
         # never enters the ranking, which is the whole point of the module.
         holdout=score(observations, schedules, chosen, holdout),
-        searched=len(candidates),
+        # What was actually RANKED, not what was handed in. FilterParams is a
+        # frozen dataclass and therefore value-keyed, so duplicates in a grid
+        # collapse into one dict entry; reporting len(candidates) would claim
+        # work that never happened.
+        searched=len(tuning_scores),
     )
