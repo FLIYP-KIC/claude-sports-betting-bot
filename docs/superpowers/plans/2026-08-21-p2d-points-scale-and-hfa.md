@@ -466,14 +466,23 @@ def fit_scale(
         )
     edge = backtest.require_finite(frame, "edge")
     result = backtest.require_finite(frame, "result")
-    mean_edge, mean_result = edge.mean(), result.mean()
-    spread = float(((edge - mean_edge) ** 2).sum())
-    if spread == 0.0:
+    # DEGENERACY IS TESTED ON THE STORED VALUES, not on a derived sum, which
+    # is the same test `correlation()` makes and for the same reason. Measured
+    # 2026-08-21: polars sums Float64 pairwise, so the mean of three stored
+    # 0.1s is 0.10000000000000002, every deviation is -1.39e-17 instead of
+    # 0.0, and the sum of their squares is 5.78e-34. A `spread == 0.0` guard
+    # therefore does not fire on a perfectly degenerate rating, and the slope
+    # becomes a real division by a denormal — 0.0 when the margins happen to
+    # be constant too, and astronomically large when they are not. Either one
+    # then multiplies every edge into a price.
+    if edge.n_unique() < 2:
         raise ValueError(
             f"`edge` takes one value across all {frame.height} games, so the "
-            "slope is undefined rather than flat. Dividing by zero here would "
-            "produce an infinity that propagates into every price."
+            "slope is undefined rather than flat. Dividing by the spread here "
+            "would produce a number that propagates into every price."
         )
+    mean_edge, mean_result = edge.mean(), result.mean()
+    spread = float(((edge - mean_edge) ** 2).sum())
     slope = float(((edge - mean_edge) * (result - mean_result)).sum()) / spread
     return MarginParams(
         hfa=float(mean_result) - slope * float(mean_edge),
@@ -576,8 +585,23 @@ def test_the_empty_stadium_season_is_excluded_from_the_fit():
 
 
 def test_a_constant_edge_raises_rather_than_dividing_by_zero():
+    """A degenerate rating must lose the fit, not silently win a price.
+
+    THE EXACT-ZERO TEST DOES NOT FIRE HERE, which is why the guard reads
+    `n_unique` instead. Measured 2026-08-21: polars sums Float64 pairwise, so
+    the mean of three stored 0.1s is 0.10000000000000002, every deviation is
+    -1.39e-17 rather than 0.0, and the sum of their squares is 5.78e-34. The
+    assertion below pins that artifact so the guard cannot be "simplified"
+    back into one that passes on the very input it names.
+    """
+    frame = _dictated(3.0, 40.0, [0.1, 0.1, 0.1])
+    deviations = frame["edge"] - frame["edge"].mean()
+    assert float((deviations ** 2).sum()) != 0.0, (
+        "polars now sums this exactly; the test no longer pins the artifact "
+        "it describes, so re-derive the guard rather than trusting it"
+    )
     with pytest.raises(ValueError, match="one value"):
-        margin.fit_scale(_dictated(3.0, 40.0, [0.1, 0.1, 0.1]))
+        margin.fit_scale(frame)
 
 
 def test_predict_adds_points_without_touching_the_edge():
