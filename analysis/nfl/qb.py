@@ -116,6 +116,16 @@ def dropbacks(pbp: pl.DataFrame) -> pl.DataFrame:
     Rows with a null passer or a non-finite qb_epa are dropped — a NaN here
     propagates into a career average and then into every price downstream,
     looking exactly like a number.
+
+    ON REPRODUCIBILITY, because "deterministic" is worth being precise about.
+    Play COUNTS are exact and identical however the input is ordered. The EPA
+    and CPOE SUMS are not bit-identical under a row shuffle: floating-point
+    addition is not associative, and summing the same values in a different
+    order differs by ~7e-15. That is inherent to summing floats, not a defect
+    here, and it is thirteen orders of magnitude below anything this module
+    reports. It does not affect production runs, which read pbp in nflverse's
+    own stable order. `lead_passers` IS bit-identical under a shuffle, because
+    its tie-break is on identity rather than on an accumulated float.
     """
     if pbp.is_empty():
         return pl.DataFrame(schema={
