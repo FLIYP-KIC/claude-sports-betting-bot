@@ -550,40 +550,13 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 ## Deferred / Owed
 
-### 🔴 P2b Task 3 quality review — TERMINATED EARLY, must finish before P2c
-**Owed by:** P2c (QB layer), as the first thing done · **Agreed:** 2026-08-21
-
-The `phase-quality-reviewer` dispatched against `analysis/nfl/fit.py`,
-`scripts/fit_nfl_state.py` and `tests/test_nfl_state_fit.py` was killed mid-run by
-an Anthropic **monthly spend limit**, not by finishing. Its last message was:
-
-> "Two real findings. Let me nail down the `HISTORY_FROM` sensitivity precisely."
-
-**We never learned what those two findings were.** The three defects that were
-fixed in commit `65c4031` — the vacuous central-guarantee test, `assert_disjoint`
-accepting a backwards window, and a NaN score winning `select()` by enumeration
-order — were found by probing the same surface by hand afterwards. They may or
-may not be the reviewer's two; the overlap is unknown, and the `HISTORY_FROM`
-sensitivity it was mid-way through measuring was also examined by hand and is
-now guarded by `fit.MIN_BURN_IN_SEASONS`.
-
-So `fit.py` is the ONE surface in P2b that never received a completed
-adversarial review, and it is the surface whose entire job is preventing us from
-fitting on the games we then report. Re-run it before P2c starts:
-
-```
-phase-quality-reviewer (opus) on commits 2af74ae + 65c4031
-```
-
-Raise the spend limit first, or the same thing happens again:
-https://claude.ai/settings/usage
-
-**Process note learned the same day:** three reviewers were run concurrently
-against the SHARED worktree while it was also being edited. Their mutation
-harnesses (deliberately breaking a file, running the suite, reverting) collided
-with live edits — one full-suite run showed 28 spurious collection errors, and a
-`git add -A` during that window could have committed a mutation. It did not, and
-this was verified. **Give each reviewer its own worktree.**
+### ✅ RESOLVED 2026-08-21 — the P2b fit.py review is done
+**Was owed by:** P2c. Completed on a re-run with its own worktree and the
+already-fixed findings ruled out, so its budget went to new ground. Verdict:
+**no holdout leak, and no live correctness defect in fit.py** — verified by
+measurement, not reading (tuning scores are bit-identical with and without the
+holdout window's observations present, max |Δ| = 0.000e+00 across 24
+candidates). What it found was that the EVIDENCE was thin: see Measured facts.
 
 ### Rating edge → points: the scale and HFA are NOT in Layer 1a
 **Owed by:** P3 (game engine) · **Spec:** §4.3, §10.1
@@ -710,6 +683,57 @@ run is verified green.**
 ---
 
 ## Measured facts
+
+### 2026-08-21 — fit.py was right; seven mutations of it left the suite green
+
+The completed adversarial review of the fitting module found **no holdout leak
+and no live correctness defect**. The guarantee holds under direct attack:
+tuning scores computed with the holdout window's observations present are
+*bit-identical* to those computed with 2021-2025 deleted, and the tie-break
+order the docstring claims is genuinely what happens.
+
+What was thin was the evidence. Seven mutations left all 1,104 tests green:
+
+| mutation | consequence |
+|---|---|
+| `score()` ignores the params it is handed | all 300 candidates tie; `select()` returns whichever is first in grid order — the script prints the CORRECT tune and holdout numbers **beside completely wrong parameters** |
+| `score()` widens its window | the exact leak the module exists to prevent |
+| `assert_disjoint` off-by-one at the holdout's LAST season | two windows sharing 2025 pass |
+| `chosen = candidates[0]` — selection bypassed entirely | passed even the test named for the guarantee |
+| `TUNE_SEASONS = HOLDOUT_SEASONS` | fitting on precisely the games reported |
+| burn-in check deleted, or `HISTORY_FROM = 2015` | see below |
+| shipped default drifts `0.0003` → `0.0005` | membership in the grid was all that was checked, and 0.0005 IS in the grid |
+
+**The burn-in guard was the one that mattered.** Measured: at zero or one
+season of burn-in the search selects `process_var=0.0005` and reports a holdout
+of **0.364932** — precisely the hand-picked number this phase disavows as
+holdout-peeked. At two or more it selects 0.0003 and reports 0.3642.
+`MIN_BURN_IN_SEASONS = 2` sits exactly on that knife edge and is correct — but
+it lived as arithmetic on two constants inside a script with **no behavioural
+test at all**. It is now `fit.assert_warm()`, checked against the observations'
+own earliest season, beside the constant that names it.
+
+**Two vacuous fixtures, in a file already fixed once for exactly that.** The
+central-guarantee test used `grid=(a, b)` where `a` was both the tuning winner
+and the first candidate, so it could not tell "ranked by tune" from "`select()`
+never ran". And every `fit()` call reaching the real `score()` used a
+ONE-POINT grid, so no test ever exercised the objective with two different
+parameter sets or two different windows.
+
+**Also firing, not latent:** the script printed a line labelled "best so far"
+while passing the *current* candidate's score, so the sequence was
+non-monotonic and the final line **understated the winner by 0.0137**. In a
+report-only script whose whole thesis is honest reporting, that is the one
+number a human reads.
+
+Fixed alongside: a degenerate candidate now LOSES rather than aborting a
+four-minute search after 299 others have been priced, and `searched` reports
+what was actually ranked rather than what was handed in (`FilterParams` is
+frozen and value-keyed, so duplicates in a grid collapse).
+
+**The general lesson, third time in this phase: a fixture that has to
+*happen* to produce a disagreement is not a test of that disagreement.**
+Dictate the condition the test claims to check.
 
 ### 2026-08-21 — a "one-time" backfill that silently doubled on its second run
 
