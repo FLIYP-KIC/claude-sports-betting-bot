@@ -199,6 +199,15 @@ def require_finite(priced: pl.DataFrame, column: str) -> pl.Series:
             "a points metric over 0 games averages to NaN, which reads as 'no "
             "error' rather than 'nothing ran'."
         )
+    if not priced[column].dtype.is_numeric():
+        raise ValueError(
+            f"{column!r} has dtype {priced[column].dtype}, which is not a "
+            "number. A points metric needs points, and every non-numeric dtype "
+            "fails in a way that looks like an answer: a Boolean casts to 0/1 "
+            "and scores, a Datetime scores against its epoch, and a String of "
+            "digits passes the finiteness check below and then dies inside the "
+            "subtraction with a polars error instead of this one."
+        )
     usable = (
         priced[column].cast(pl.Float64, strict=False).is_finite().fill_null(False)
     )

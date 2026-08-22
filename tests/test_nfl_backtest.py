@@ -327,3 +327,16 @@ def test_summarise_points_reports_model_market_and_phases():
     assert summary["market"]["mae"] == pytest.approx(1.5)
     assert set(summary["phases"]) == {"wk 2-4", "wk 10-18"}
     assert summary["phases"]["wk 2-4"]["model"]["rmse"] == pytest.approx(3.0)
+
+
+def test_a_non_numeric_prediction_column_raises():
+    """Measured: a Boolean column scored mae=1.333 from its 0/1 cast.
+
+    A Datetime scores against its epoch, and a String of digits passes the
+    finiteness check and then dies inside the subtraction with a raw polars
+    error. Each turns a units mistake into something that reads like a result.
+    """
+    for values in ([True, False, True], ["1.0", "2.0", "3.0"]):
+        frame = pl.DataFrame({"predicted": values, "result": [1.0, 2.0, 3.0]})
+        with pytest.raises(ValueError, match="not a\\s+number"):
+            backtest.mae(frame)

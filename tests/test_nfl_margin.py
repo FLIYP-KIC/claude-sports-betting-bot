@@ -286,3 +286,33 @@ def test_the_measured_home_advantage_is_not_dynamic():
     """
     assert margin.FITTED["tune_hfa_implied_true"] < 0.0
     assert margin.FITTED["holdout_hfa_implied_true"] < 0.0
+
+
+def test_a_backwards_holdout_window_raises_rather_than_matching_nothing():
+    """The guard must not be switchable off by transposing two arguments.
+
+    Measured before the fix: 2023-2025 games under holdout=(2025, 2021) fitted
+    on pure holdout data and returned coefficients. `is_between(2025, 2021)`
+    matches nothing, so the leak check passed vacuously while still reading
+    like a leak check. `fit.assert_disjoint` rejects backwards windows first
+    for the same reason.
+    """
+    frame = _dictated(3.0, 40.0, [-0.2, 0.0, 0.2], season=2023)
+    with pytest.raises(ValueError, match="runs backwards"):
+        margin.fit_scale(frame, holdout=(2025, 2021))
+
+
+def test_a_null_season_raises_rather_than_being_silently_dropped():
+    """`is_between` and `is_in` are both null on a null, and filter drops those.
+
+    So the row is checked for a leak by neither guard and counted by neither
+    fit. Measured before the fix: three games in, one with season=None carrying
+    a wild result, and the fit came back exactly as if it were not there.
+    """
+    frame = pl.concat([
+        _dictated(3.0, 40.0, [-0.2, 0.2], season=2018),
+        _dictated(3.0, 40.0, [5.0], season=2018).with_columns(
+            pl.lit(None, dtype=pl.Int64).alias("season")),
+    ])
+    with pytest.raises(ValueError, match="`season` is null"):
+        margin.fit_scale(frame)

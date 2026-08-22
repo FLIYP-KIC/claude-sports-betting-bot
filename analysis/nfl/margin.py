@@ -117,7 +117,24 @@ def fit_scale(
                 f"{sorted(priced.columns)}. Pass the output of "
                 "backtest.rating_edges()."
             )
+    if priced["season"].null_count():
+        raise ValueError(
+            f"`season` is null in {priced['season'].null_count()} of "
+            f"{priced.height} games. Both filters below compare against it and "
+            "a null comparison is null, so those rows would be dropped from the "
+            "fit by the season exclusion AND skipped by the leak check — "
+            "neither counted nor checked, and silent either way."
+        )
     lo, hi = holdout
+    if lo > hi:
+        raise ValueError(
+            f"the holdout window {holdout} runs backwards, so is_between({lo}, "
+            f"{hi}) matches nothing and the leak check below passes vacuously. "
+            "Measured: fitting 2023-2025 games under holdout=(2025, 2021) "
+            "returned coefficients from pure holdout data without complaint. "
+            "fit.assert_disjoint rejects a backwards window first, for exactly "
+            "this reason."
+        )
     leaked = sorted(
         priced.filter(pl.col("season").is_between(lo, hi))["season"].unique()
     )

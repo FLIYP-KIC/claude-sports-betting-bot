@@ -1,7 +1,7 @@
 # P2d — the points scale, and the HFA that lives in it
 
 **Status:** ready to implement
-**Tests:** 1147 → 1171
+**Tests:** 1147 → 1174
 
 > **Corrected during execution.** This header first said 1170, which was
 > arithmetic error in the plan, not a miscount in the code: Task 5 adds THREE
@@ -1335,9 +1335,142 @@ STOP and report it rather than editing the constant to match.
 
 ---
 
+---
+
+## Task 6 — three defects found by probing the finished phase
+
+Added after Tasks 1-5 shipped. Two of them are in `fit_scale`'s holdout guard,
+which is the highest-stakes line in the phase: if it can be bypassed, every
+number P2d reports is a leak.
+
+**1. A backwards holdout window disables the guard entirely.** Measured:
+
+```
+fit_scale(<games from 2023, 2024, 2025>, holdout=(2025, 2021))
+  -> MarginParams(hfa=3.0, points_per_rating=39.99999999999999)
+```
+
+`is_between(2025, 2021)` matches nothing, so `leaked` is empty and the fit
+proceeds on pure holdout data without a word. This is verbatim the hole
+`fit.assert_disjoint` already documents and rejects — *"a guard that a typo can
+turn into a no-op is worse than no guard, because it still reads like one"* —
+reproduced one module over.
+
+**2. A null season is dropped by both filters, silently.** `is_between` and
+`is_in` both return null for a null input and `filter` drops null-predicate
+rows, so such a game is checked for a leak by neither guard and contributes to
+neither fit. Measured: three games in, one with `season=None` and a wild
+result, and the fit came back exactly as if that row did not exist.
+
+**3. `require_finite` accepts non-numeric columns.** It casts to Float64 only
+for the *check* and returns the original series, so: a Boolean scores
+`mae=1.333` from 0/1; a Datetime scores against its epoch; and a String of
+digits passes the finiteness check and then dies inside the subtraction with a
+raw polars `InvalidOperationError` rather than this module's own message. All
+three turn a units error into a plausible number, or nearly one.
+
+```python
+# analysis/nfl/margin.py (fragment — replace the holdout guard)
+    if priced["season"].null_count():
+        raise ValueError(
+            f"`season` is null in {priced['season'].null_count()} of "
+            f"{priced.height} games. Both filters below compare against it and "
+            "a null comparison is null, so those rows would be dropped from the "
+            "fit by the season exclusion AND skipped by the leak check — "
+            "neither counted nor checked, and silent either way."
+        )
+    lo, hi = holdout
+    if lo > hi:
+        raise ValueError(
+            f"the holdout window {holdout} runs backwards, so is_between({lo}, "
+            f"{hi}) matches nothing and the leak check below passes vacuously. "
+            "Measured: fitting 2023-2025 games under holdout=(2025, 2021) "
+            "returned coefficients from pure holdout data without complaint. "
+            "fit.assert_disjoint rejects a backwards window first, for exactly "
+            "this reason."
+        )
+    leaked = sorted(
+        priced.filter(pl.col("season").is_between(lo, hi))["season"].unique()
+    )
+    if leaked:
+        raise ValueError(
+            f"fit_scale was handed games from held-out season(s) {leaked}. The "
+            "scale and the home-field constant would then be fitted on the "
+            "games they are later reported on, which is the P2a mistake in "
+            "different clothes."
+        )
+```
+
+```python
+# analysis/nfl/backtest.py (fragment — insert before the finiteness check)
+    if not priced[column].dtype.is_numeric():
+        raise ValueError(
+            f"{column!r} has dtype {priced[column].dtype}, which is not a "
+            "number. A points metric needs points, and every non-numeric dtype "
+            "fails in a way that looks like an answer: a Boolean casts to 0/1 "
+            "and scores, a Datetime scores against its epoch, and a String of "
+            "digits passes the finiteness check below and then dies inside the "
+            "subtraction with a polars error instead of this one."
+        )
+```
+
+```python
+# tests/test_nfl_margin.py (fragment — APPEND, leave existing tests alone)
+def test_a_backwards_holdout_window_raises_rather_than_matching_nothing():
+    """The guard must not be switchable off by transposing two arguments.
+
+    Measured before the fix: 2023-2025 games under holdout=(2025, 2021) fitted
+    on pure holdout data and returned coefficients. `is_between(2025, 2021)`
+    matches nothing, so the leak check passed vacuously while still reading
+    like a leak check. `fit.assert_disjoint` rejects backwards windows first
+    for the same reason.
+    """
+    frame = _dictated(3.0, 40.0, [-0.2, 0.0, 0.2], season=2023)
+    with pytest.raises(ValueError, match="runs backwards"):
+        margin.fit_scale(frame, holdout=(2025, 2021))
+
+
+def test_a_null_season_raises_rather_than_being_silently_dropped():
+    """`is_between` and `is_in` are both null on a null, and filter drops those.
+
+    So the row is checked for a leak by neither guard and counted by neither
+    fit. Measured before the fix: three games in, one with season=None carrying
+    a wild result, and the fit came back exactly as if it were not there.
+    """
+    frame = pl.concat([
+        _dictated(3.0, 40.0, [-0.2, 0.2], season=2018),
+        _dictated(3.0, 40.0, [5.0], season=2018).with_columns(
+            pl.lit(None, dtype=pl.Int64).alias("season")),
+    ])
+    with pytest.raises(ValueError, match="`season` is null"):
+        margin.fit_scale(frame)
+```
+
+```python
+# tests/test_nfl_backtest.py (fragment — APPEND, leave existing tests alone)
+def test_a_non_numeric_prediction_column_raises():
+    """Measured: a Boolean column scored mae=1.333 from its 0/1 cast.
+
+    A Datetime scores against its epoch, and a String of digits passes the
+    finiteness check and then dies inside the subtraction with a raw polars
+    error. Each turns a units mistake into something that reads like a result.
+    """
+    for values in ([True, False, True], ["1.0", "2.0", "3.0"]):
+        frame = pl.DataFrame({"predicted": values, "result": [1.0, 2.0, 3.0]})
+        with pytest.raises(ValueError, match="not a\\s+number"):
+            backtest.mae(frame)
+```
+
+**Verify:** full suite → 1174.
+**Mutation-check:** remove the backwards-window branch and confirm the
+backwards test fails; remove the null-season branch and confirm its test fails;
+remove the dtype branch and confirm the Boolean case scores 1.333 again.
+
+**Commit:** `fix: three ways the leak guard and the points metric could be fooled`
+
 ## Finishing
 
-1. `python -m pytest tests/ -q` → **exactly 1171**.
+1. `python -m pytest tests/ -q` → **exactly 1174**.
 2. MLB isolation, both halves:
    ```
    python -c "import run_daily, scripts.capture_closing, scripts.auto_grade, scripts.weekly_summary; print('entrypoints OK')"
