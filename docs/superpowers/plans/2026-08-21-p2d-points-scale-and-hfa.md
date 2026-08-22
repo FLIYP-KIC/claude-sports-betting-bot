@@ -1,7 +1,7 @@
 # P2d — the points scale, and the HFA that lives in it
 
 **Status:** ready to implement
-**Tests:** 1147 → 1179
+**Tests:** 1147 → 1182
 
 > **Corrected during execution.** This header first said 1170, which was
 > arithmetic error in the plan, not a miscount in the code: Task 5 adds THREE
@@ -39,11 +39,17 @@ smaller than pure sampling scatter:
 
 | window | observed | sampling | implied true |
 |---|---|---|---|
-| raw margin, tune 2016-20 | 10.75 | 12.36 | **−1.61** |
-| raw margin, holdout 2021-25 | 9.16 | 9.77 | **−0.61** |
-| raw margin, 2011-25 | 2.71 | 3.78 | **−1.07** |
-| **residual, tune 2016-20 excl 2020** | 10.04 | 11.42 | **−1.381** |
-| residual, holdout 2021-25 | 8.07 | 8.76 | **−0.698** |
+| **tune 2016-20 excl 2020** | 10.04 | 11.42 | **−1.381** |
+| holdout 2021-25 | 8.07 | 8.76 | **−0.698** |
+
+> This table used to carry three more rows, labelled "raw margin", reading
+> −1.61 / −0.61 / −1.07. They came from the exploratory probe that motivated
+> the phase, which decomposed the raw margin with no finite-league correction,
+> away-side noise, and no `var(mean u)` term. **They do not reproduce under the
+> shipped estimator and never could** — `hfa_components` takes a residual by
+> construction. Sitting in one table with the shipped rows they read as
+> comparable measurements, which is the error this whole phase is about. They
+> are removed rather than restated: they were a reason to look, not evidence.
 
 > The two residual rows are the shipped `margin.hfa_components`, and they moved
 > **three times** before settling. −1.92 / −1.14 naively; −2.143 / −1.282 after
@@ -1615,9 +1621,141 @@ test fails; drop `teams/(teams - 1)` and confirm it fails too.
 
 **Commit:** `fix: the HFA sampling term was biased, so the answer was too negative`
 
+---
+
+## Task 8 — every fixture was a balanced round robin, and the real schedule is not
+
+A systematic mutation sweep of `hfa_components` — twelve mutations, full suite
+each time — found **five survivors**. Three share one root cause: every fixture
+in the file gives all teams the same number of home games and `nh == na`. The
+real NFL schedule gives teams 8 **or** 9 home games, so three terms that differ
+only under an unbalanced schedule were never exercised:
+
+| mutation | suite | why it survived |
+|---|---|---|
+| `noise` pooling: drop the `(nh-1)` weights | **1179 passed** | weighted and unweighted pooling coincide when every `nh` is equal |
+| `sampling`: `noise/na` → `noise/nh` | **1179 passed** | identical when `nh == na` |
+| `thin` guard `< 2` → `< 1` | **1179 passed** | no fixture has a team with one game on a side |
+| `teams < 3` guard disabled | **1179 passed** | no fixture has fewer than three teams |
+| drop `.sort("team")` | **1179 passed** | **cosmetic** — every statistic downstream is order-invariant, and the returned frame is re-sorted by `hfa`. Not closed, and not a defect. |
+
+The other seven mutations all turned the suite red, including the ones that
+matter most: dropping the square in `weight`, `/teams` instead of `/teams**2`,
+dropping the `-league` centring, `sum` instead of `mean` in `observed`, a `left`
+join instead of `inner`, a flipped residual sign, and dropping the negation on
+the away side.
+
+One fixture with a deliberately lopsided schedule closes the first three at
+once. Its expected values are derived by hand in the docstring rather than
+taken from the function, so it is a check and not a snapshot.
+
+```python
+# tests/test_nfl_margin.py (fragment — APPEND, leave existing tests alone)
+# (home, away, dictated residual). Deliberately LOPSIDED: A hosts four games
+# and visits three, B hosts two and visits three, C and D host and visit two.
+# Every other fixture in this file is a balanced round robin, which makes
+# `nh == na` for every team and hides any term that distinguishes them.
+_UNBALANCED = (
+    ("A", "B", 10.0), ("A", "C", -10.0), ("A", "D", 4.0), ("A", "B", -4.0),
+    ("B", "A", 0.0), ("B", "C", 0.0),
+    ("C", "A", 6.0), ("C", "D", -6.0),
+    ("D", "A", 2.0), ("D", "B", -2.0),
+)
+
+
+def test_an_unbalanced_schedule_is_decomposed_correctly():
+    """The real schedule gives teams 8 or 9 home games. Fixtures gave them all 5.
+
+    Three terms are invisible under a balanced schedule and were each mutated
+    away with the whole suite still green: the `(nh - 1)` weights in the pooled
+    noise, the `noise/na` half of the per-team sampling variance, and the
+    `nh < 2` half of the thin-team guard.
+
+    EVERY EXPECTED VALUE BELOW IS DERIVED BY HAND, so this is a check rather
+    than a snapshot of whatever the function currently returns:
+
+        nh = A 4, B 2, C 2, D 2      na = A 3, B 3, C 2, D 2
+        mh = 0 for all four          ma = A -8/3, B -4/3, C 5, D 1
+        diff = A 8/3, B 4/3, C -5, D -1   ->  mean -1/2, league -1/4
+        k = (4-2)/(4-1) = 2/3
+        hfa = 1.5 * (diff + 1/3)     ->  A 4.5, B 2.5, C -7, D -1
+        observed = mean((hfa - league)^2)
+                 = (4.75^2 + 2.75^2 + 6.75^2 + 0.75^2)/4 = 76.25/4 = 19.0625
+
+        sh^2 = A 232/3, B 0, C 72, D 8
+        noise = sum(sh^2 (nh-1)) / sum(nh-1) = 312/6 = 52
+                (unweighted it would be 39.33 — this is the weighting)
+        weight = sum over games of (1/nh_home + 1/na_away)^2 = 79/12
+        var_league = 52 * (79/12) / 16 = 21.395833...
+        mean(noise/nh + noise/na) = (91/3 + 130/3 + 52 + 52)/4 = 44.416666...
+        sampling = (44.416666... - 21.395833...) / (2/3)^2 = 51.796875
+        implied_true = 19.0625 - 51.796875 = -32.734375
+    """
+    frame = pl.DataFrame([
+        {"game_id": f"g{i}", "season": 2018, "week": 5, "home_team": home,
+         "away_team": away, "edge": 0.0, "spread_line": 0.0,
+         "result": _MAP.hfa + residual}
+        for i, (home, away, residual) in enumerate(_UNBALANCED)
+    ])
+    out = margin.hfa_components(frame, _MAP)
+    assert out["teams"] == 4
+    assert out["league"] == pytest.approx(-0.25)
+    assert out["observed"] == pytest.approx(19.0625)
+    assert out["sampling"] == pytest.approx(51.796875)
+    assert out["implied_true"] == pytest.approx(-32.734375)
+    recovered = dict(zip(out["per_team"]["team"], out["per_team"]["hfa"]))
+    assert recovered == {"A": pytest.approx(4.5), "B": pytest.approx(2.5),
+                         "C": pytest.approx(-7.0), "D": pytest.approx(-1.0)}
+    counts = dict(zip(out["per_team"]["team"],
+                      zip(out["per_team"]["nh"], out["per_team"]["na"])))
+    assert counts["A"] == (4, 3), "the fixture must stay lopsided or it tests nothing"
+
+
+def test_a_team_with_a_single_game_on_one_side_raises():
+    """One home game gives a `std` of null and a mean that is just that game.
+
+    The guard says so and had no coverage: relaxing it from `< 2` to `< 1` left
+    all 1181 tests green, because even the lopsided fixture above gives every
+    team two games a side. D hosts once here and visits three times.
+    """
+    games = (("A", "B"), ("A", "C"), ("A", "D"), ("B", "A"), ("B", "C"),
+             ("B", "D"), ("C", "A"), ("C", "B"), ("C", "D"), ("D", "A"))
+    frame = pl.DataFrame([
+        {"game_id": f"g{i}", "season": 2018, "week": 5, "home_team": home,
+         "away_team": away, "edge": 0.0, "spread_line": 0.0,
+         "result": _MAP.hfa + float(i)}
+        for i, (home, away) in enumerate(games)
+    ])
+    with pytest.raises(ValueError, match="fewer than 2 games"):
+        margin.hfa_components(frame, _MAP)
+
+
+def test_a_two_team_league_raises():
+    """`k = (N-2)/(N-1)` is 0 at N=2, so the de-attenuation divides by zero.
+
+    Unreachable with 32 NFL teams, and the guard still had no coverage: turning
+    it off left all 1179 tests green.
+    """
+    frame = pl.DataFrame([
+        {"game_id": f"g{i}", "season": 2018, "week": 5, "home_team": home,
+         "away_team": away, "edge": 0.0, "spread_line": 0.0, "result": 2.0 + i}
+        for i, (home, away) in enumerate(
+            [("A", "B"), ("B", "A"), ("A", "B"), ("B", "A")])
+    ])
+    with pytest.raises(ValueError, match="cannot be decomposed"):
+        margin.hfa_components(frame, _MAP)
+```
+
+**Verify:** full suite → 1182.
+**Mutation-check:** re-run all five survivors; the first three and the
+`teams < 3` one must now turn the suite red, and `.sort("team")` must still
+survive because it is cosmetic.
+
+**Commit:** `test: the fixtures were all balanced, so three terms went unchecked`
+
 ## Finishing
 
-1. `python -m pytest tests/ -q` → **exactly 1179**.
+1. `python -m pytest tests/ -q` → **exactly 1182**.
 2. MLB isolation, both halves:
    ```
    python -c "import run_daily, scripts.capture_closing, scripts.auto_grade, scripts.weekly_summary; print('entrypoints OK')"

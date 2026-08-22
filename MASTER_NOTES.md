@@ -786,6 +786,51 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-22 — every fixture was a balanced round robin, and three terms hid behind that
+
+A systematic mutation sweep of `hfa_components` — twelve mutations, full suite
+each time — found **five survivors**, and three shared one root cause: every
+fixture in `tests/test_nfl_margin.py` was a round robin, so every team had the
+same number of home games and `nh == na`. **The real NFL schedule gives teams 8
+or 9 home games.** Three terms that differ only under an unbalanced schedule
+were therefore never exercised:
+
+| mutation | before | after |
+|---|---|---|
+| pooled noise: drop the `(nh-1)` weights | 1179 passed | fails |
+| `sampling`: `noise/na` → `noise/nh` | 1179 passed | fails |
+| `thin` guard `< 2` → `< 1` | 1179 passed | fails |
+| `teams < 3` guard disabled | 1179 passed | fails |
+| drop `.sort("team")` | 1179 passed | **still passes — cosmetic, not a defect** |
+
+The other seven turned the suite red, including the ones that matter most:
+dropping the square in `weight`, `/teams` instead of `/teams**2`, dropping the
+`-league` centring, `sum` instead of `mean` in `observed`, a `left` join instead
+of `inner`, a flipped residual sign, and dropping the away-side negation.
+
+**The lesson generalises past this module.** A fixture that is *regular* —
+balanced, symmetric, equal-sized — silently identifies terms that the real data
+distinguishes. `nh` and `na` are different columns doing different jobs, and no
+test could tell them apart because no test ever made them differ. Closed by one
+deliberately lopsided fixture whose expected values are derived by hand in the
+docstring rather than taken from the function.
+
+### 2026-08-22 — three "raw margin" rows were quoted beside shipped ones and never reproduced
+
+The plan's headline table carried five rows: three labelled "raw margin"
+(−1.61 / −0.61 / −1.07) and two from the shipped estimator. The first three came
+from the exploratory probe that motivated the phase, which decomposed the RAW
+MARGIN with no finite-league correction, away-side noise, and no `var(mean u)`
+term. **They do not reproduce under `hfa_components` and never could** — it
+takes a residual by construction.
+
+Nothing about them was false when measured. What was false was the table: five
+rows, one header, reading as one comparable measurement. They have been removed
+rather than restated, because they were a reason to look and not evidence. **An
+exploratory number and a shipped number do not belong in the same table**, and
+this is the third time this phase has been caught presenting a figure without
+the conditions that produced it.
+
 ### 2026-08-22 — the HFA sampling term was biased, and the bias had already been measured and misread
 
 Found by adversarial review of the finished phase, then verified independently
@@ -1913,7 +1958,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
-| P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1179 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
+| P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1182 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
 | P3 | Margin PMF, total distribution, derive all markets — inherits P2d's fitted conditional mean and points metric | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |

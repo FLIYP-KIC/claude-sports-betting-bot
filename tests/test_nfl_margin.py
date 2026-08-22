@@ -369,3 +369,98 @@ def test_degenerate_margin_params_are_refused():
         margin.MarginParams(hfa=2.0, points_per_rating=float("inf"))
     # negative is DELIBERATELY allowed: an anti-predictive rating is a result
     assert margin.MarginParams(hfa=2.0, points_per_rating=-50.0).points_per_rating < 0
+
+
+# (home, away, dictated residual). Deliberately LOPSIDED: A hosts four games
+# and visits three, B hosts two and visits three, C and D host and visit two.
+# Every other fixture in this file is a balanced round robin, which makes
+# `nh == na` for every team and hides any term that distinguishes them.
+_UNBALANCED = (
+    ("A", "B", 10.0), ("A", "C", -10.0), ("A", "D", 4.0), ("A", "B", -4.0),
+    ("B", "A", 0.0), ("B", "C", 0.0),
+    ("C", "A", 6.0), ("C", "D", -6.0),
+    ("D", "A", 2.0), ("D", "B", -2.0),
+)
+
+
+def test_an_unbalanced_schedule_is_decomposed_correctly():
+    """The real schedule gives teams 8 or 9 home games. Fixtures gave them all 5.
+
+    Three terms are invisible under a balanced schedule and were each mutated
+    away with the whole suite still green: the `(nh - 1)` weights in the pooled
+    noise, the `noise/na` half of the per-team sampling variance, and the
+    `nh < 2` half of the thin-team guard.
+
+    EVERY EXPECTED VALUE BELOW IS DERIVED BY HAND, so this is a check rather
+    than a snapshot of whatever the function currently returns:
+
+        nh = A 4, B 2, C 2, D 2      na = A 3, B 3, C 2, D 2
+        mh = 0 for all four          ma = A -8/3, B -4/3, C 5, D 1
+        diff = A 8/3, B 4/3, C -5, D -1   ->  mean -1/2, league -1/4
+        k = (4-2)/(4-1) = 2/3
+        hfa = 1.5 * (diff + 1/3)     ->  A 4.5, B 2.5, C -7, D -1
+        observed = mean((hfa - league)^2)
+                 = (4.75^2 + 2.75^2 + 6.75^2 + 0.75^2)/4 = 76.25/4 = 19.0625
+
+        sh^2 = A 232/3, B 0, C 72, D 8
+        noise = sum(sh^2 (nh-1)) / sum(nh-1) = 312/6 = 52
+                (unweighted it would be 39.33 — this is the weighting)
+        weight = sum over games of (1/nh_home + 1/na_away)^2 = 79/12
+        var_league = 52 * (79/12) / 16 = 21.395833...
+        mean(noise/nh + noise/na) = (91/3 + 130/3 + 52 + 52)/4 = 44.416666...
+        sampling = (44.416666... - 21.395833...) / (2/3)^2 = 51.796875
+        implied_true = 19.0625 - 51.796875 = -32.734375
+    """
+    frame = pl.DataFrame([
+        {"game_id": f"g{i}", "season": 2018, "week": 5, "home_team": home,
+         "away_team": away, "edge": 0.0, "spread_line": 0.0,
+         "result": _MAP.hfa + residual}
+        for i, (home, away, residual) in enumerate(_UNBALANCED)
+    ])
+    out = margin.hfa_components(frame, _MAP)
+    assert out["teams"] == 4
+    assert out["league"] == pytest.approx(-0.25)
+    assert out["observed"] == pytest.approx(19.0625)
+    assert out["sampling"] == pytest.approx(51.796875)
+    assert out["implied_true"] == pytest.approx(-32.734375)
+    recovered = dict(zip(out["per_team"]["team"], out["per_team"]["hfa"]))
+    assert recovered == {"A": pytest.approx(4.5), "B": pytest.approx(2.5),
+                         "C": pytest.approx(-7.0), "D": pytest.approx(-1.0)}
+    counts = dict(zip(out["per_team"]["team"],
+                      zip(out["per_team"]["nh"], out["per_team"]["na"])))
+    assert counts["A"] == (4, 3), "the fixture must stay lopsided or it tests nothing"
+
+
+def test_a_team_with_a_single_game_on_one_side_raises():
+    """One home game gives a `std` of null and a mean that is just that game.
+
+    The guard says so and had no coverage: relaxing it from `< 2` to `< 1` left
+    all 1181 tests green, because even the lopsided fixture above gives every
+    team two games a side. D hosts once here and visits three times.
+    """
+    games = (("A", "B"), ("A", "C"), ("A", "D"), ("B", "A"), ("B", "C"),
+             ("B", "D"), ("C", "A"), ("C", "B"), ("C", "D"), ("D", "A"))
+    frame = pl.DataFrame([
+        {"game_id": f"g{i}", "season": 2018, "week": 5, "home_team": home,
+         "away_team": away, "edge": 0.0, "spread_line": 0.0,
+         "result": _MAP.hfa + float(i)}
+        for i, (home, away) in enumerate(games)
+    ])
+    with pytest.raises(ValueError, match="fewer than 2 games"):
+        margin.hfa_components(frame, _MAP)
+
+
+def test_a_two_team_league_raises():
+    """`k = (N-2)/(N-1)` is 0 at N=2, so the de-attenuation divides by zero.
+
+    Unreachable with 32 NFL teams, and the guard still had no coverage: turning
+    it off left all 1179 tests green.
+    """
+    frame = pl.DataFrame([
+        {"game_id": f"g{i}", "season": 2018, "week": 5, "home_team": home,
+         "away_team": away, "edge": 0.0, "spread_line": 0.0, "result": 2.0 + i}
+        for i, (home, away) in enumerate(
+            [("A", "B"), ("B", "A"), ("A", "B"), ("B", "A")])
+    ])
+    with pytest.raises(ValueError, match="cannot be decomposed"):
+        margin.hfa_components(frame, _MAP)
