@@ -1,0 +1,1181 @@
+# P2d — the points scale, and the HFA that lives in it
+
+**Status:** ready to implement
+**Tests:** 1147 → 1170
+**Branch:** `claude/p2d-dynamic-hfa-dc1314` (off `main` @ `f7bb1bc`)
+**Touches:** `analysis/nfl/`, `scripts/`, `tests/`. **No MLB paths.**
+
+---
+
+## Why this phase is not the phase it was named
+
+P2d was scoped as "dynamic home-field advantage". Two things were measured
+before planning, and both changed the shape of the work.
+
+**1. The current metric cannot see home advantage at all.** Correlation is
+invariant under `x -> a*x + b`, and HFA is exactly the `b`. Measured on the
+shipped P2c model over the 1,279 held-out games:
+
+```
+corr(edge +    0.0, result) = +0.3650997432
+corr(edge +    2.3, result) = +0.3650997432
+corr(edge +  100.0, result) = +0.3650997432
+corr(edge +  -50.0, result) = +0.3650997432
+```
+
+Identical to ten decimal places. Fitting HFA against this metric would select
+noise, exactly as `fit.py`'s docstring already warns about week 1.
+
+**2. There is no dynamic HFA in the data to fit.** Once team strength is
+cancelled — home mean minus away mean, so a good team's home wins stop
+masquerading as home advantage — the implied true between-team variance of HFA
+is **negative in every window**, meaning the observed spread between teams is
+smaller than pure sampling scatter:
+
+| window | observed | sampling | implied true |
+|---|---|---|---|
+| raw margin, tune 2016-20 | 10.75 | 12.36 | **−1.61** |
+| raw margin, holdout 2021-25 | 9.16 | 9.77 | **−0.61** |
+| raw margin, 2011-25 | 2.71 | 3.78 | **−1.07** |
+| **residual, tune 2016-20 excl 2020** | 9.40 | 11.32 | **−1.92** |
+| residual, holdout 2021-25 | 7.55 | 8.70 | **−1.14** |
+
+Corroborating: per-team HFA measured on tune predicts holdout at r=+0.22 on
+n=32 teams (~1.2 SE); the **market's own** per-team HFA is r=−0.12 tune to
+holdout, so the books do not carry one either; the top holdout "home teams"
+are DEN, MIA, CHI, CLE, DET while BAL and SEA — the two loudest stadiums in
+the league — sit at the bottom. That is a noise fingerprint, not a signal.
+
+And priced in points on the holdout, every candidate lands inside the noise
+floor, while the gap to the market is twenty times larger:
+
+```
+SHIPPED: constant hfa + scale    MAE 10.3339 (+0.0000)  RMSE 13.2453 (+0.0000)
+no HFA at all (hfa = 0)          MAE 10.4317 (+0.0979)  RMSE 13.4136 (+0.1683)
+per-team HFA, shrink 0.25        MAE 10.3253 (-0.0086)  RMSE 13.2240 (-0.0213)
+per-team HFA, shrink 0.50        MAE 10.3344 (+0.0006)  RMSE 13.2217 (-0.0236)
+per-team HFA, shrink 1.00        MAE 10.3957 (+0.0618)  RMSE 13.2741 (+0.0288)
+neutral site -> hfa 0            MAE 10.3403 (+0.0064)  RMSE 13.2447 (-0.0006)
+MARKET (closing spread)          MAE  9.7658 (-0.5681)  RMSE 12.6160 (-0.6293)
+```
+
+Two hand-picked coefficients invented during the probe and never fitted — a
+rest differential at 0.15 pts/day (−0.011 RMSE) and a divisional adjustment of
+−0.5 (+0.007 RMSE) — scored inside the same ±0.03 band as the fitted per-team
+term. **When made-up numbers tie the fitted one, the measurement cannot
+separate either from zero.** This is the P2b draft-capital result and the P2c
+CPOE result a third time.
+
+**So the phase ships the instrument and the constant, and records the negative
+result.** A *constant* HFA is worth +0.17 RMSE against having none — real,
+free, and the only part of this subject the data supports. A dynamic one is
+not built, and the reason is measured rather than asserted.
+
+## What this hands P3
+
+P3 keeps the distribution: the margin PMF with its spikes at |3| and |7|,
+σ ≈ 14.2, totals, and deriving every market. It inherits a fitted and tested
+conditional mean instead of having to build one, and it inherits a points
+metric so its own work is measurable from the first task.
+
+It also inherits the project's first absolute-scale statement of where the
+model stands: **10.33 points of MAE against the market's 9.77.**
+
+## Constraints
+
+- venv is in the MAIN checkout:
+  `/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv`
+- No MLB paths: `run_daily.py`, `:(glob)analysis/*.py`, `pipeline/odds.py`,
+  `tracker/`, `config.py`, `scripts/launchd/`. `analysis/nfl/**` is in scope —
+  the glob is deliberately non-recursive.
+- No launchd plist. Nothing here runs on a schedule.
+- NFL code may not read a naive clock (`tests/test_nfl_utc_discipline.py`).
+  `analysis/nfl` is already a scanned directory; the new script must be added
+  to `NFL_PATHS` explicitly.
+- Every NFL entry point loading nflverse must call `nflverse.use_shared_cache()`
+  and be listed in `MUST_USE_SHARED_CACHE` — the tuple is explicit, so a script
+  that is not added is not governed.
+
+---
+
+## Task 1 — the points metric, so the instrument can see an additive constant
+
+`backtest.py` reports correlation and nothing else. Add mean absolute error and
+root mean squared error against the realised margin, in points, with the same
+refusal-to-be-vague that `correlation()` already has.
+
+The null guard is the one that matters. polars' `.mean()` **skips** nulls, so
+one null prediction reports an error over a smaller sample than the one it
+names — the same silently-shrinking-sample failure `rating_edges` already
+raises on, arriving one step later, and exactly what a left join against an
+incomplete rating table produces.
+
+Append to `analysis/nfl/backtest.py`, after `correlation()` and before
+`summarise()`:
+
+```python
+# analysis/nfl/backtest.py (fragment — append after the correlation function)
+def require_finite(priced: pl.DataFrame, column: str) -> pl.Series:
+    """``column`` as a Series, raising unless every row carries a real number.
+
+    polars' ``.mean()`` SKIPS nulls, so a single null prediction shrinks the
+    denominator without shrinking the claim: nine games priced out of ten
+    reports a mean over nine and calls it the sample. That is the same
+    silently-smaller-sample failure `rating_edges` raises on, arriving one step
+    later, and a null prediction is exactly what a left join against an
+    incomplete rating table produces.
+
+    NaN and infinity are refused for the same reason wearing a different face.
+    A NaN propagates through the mean and reads as a number in a report; an
+    infinity swamps every other game in an RMSE.
+    """
+    if column not in priced.columns:
+        raise ValueError(
+            f"{column!r} is not a column of the priced frame, which carries "
+            f"{sorted(priced.columns)}. A points metric scores a prediction in "
+            "POINTS — a rating edge is not one until margin.predict() has "
+            "converted it."
+        )
+    if priced.height < 1:
+        raise ValueError(
+            "a points metric over 0 games averages to NaN, which reads as 'no "
+            "error' rather than 'nothing ran'."
+        )
+    usable = (
+        priced[column].cast(pl.Float64, strict=False).is_finite().fill_null(False)
+    )
+    unusable = priced.height - int(usable.sum())
+    if unusable:
+        raise ValueError(
+            f"{column!r} is null, NaN or infinite in {unusable} of "
+            f"{priced.height} games. polars skips nulls when averaging, so the "
+            "error would be reported over a smaller sample than the one it "
+            "names."
+        )
+    return priced[column]
+
+
+def _errors(priced: pl.DataFrame, column: str) -> pl.Series:
+    """``column`` minus the realised margin, once both are known to be real."""
+    return require_finite(priced, column) - require_finite(priced, "result")
+
+
+def mae(priced: pl.DataFrame, column: str = "predicted") -> float:
+    """Mean absolute error in POINTS against the realised margin.
+
+    The legible number: "the model's margin is off by this much on an average
+    game." Robust to the fat tails NFL margins actually have.
+    """
+    return _errors(priced, column).abs().mean()
+
+
+def rmse(priced: pl.DataFrame, column: str = "predicted") -> float:
+    """Root mean squared error in POINTS against the realised margin.
+
+    THE DECISION METRIC, because it is the sharper detector of the thing this
+    phase is about. An additive bias `b` on an unbiased predictor raises the
+    mean squared error by exactly `b**2`, so RMSE prices a wrong home-field
+    constant directly. MAE's response to the same bias is `f(0) * b**2`, which
+    for a margin distribution this wide is several times smaller.
+    """
+    return float((_errors(priced, column) ** 2).mean() ** 0.5)
+
+
+def summarise_points(
+    priced: pl.DataFrame,
+    prediction: str = "predicted",
+    market: str = "spread_line",
+) -> dict:
+    """n, the model's error and the market's, and the same split by phase.
+
+    The points twin of `summarise()`. Both are reported, never one instead of
+    the other: correlation is what P2a-P2c were measured on and comparability
+    across phases is worth keeping, while points are what a price is made of.
+    """
+    summary = {
+        "n": priced.height,
+        "model": {"mae": mae(priced, prediction), "rmse": rmse(priced, prediction)},
+        "market": {"mae": mae(priced, market), "rmse": rmse(priced, market)},
+        "phases": {},
+    }
+    for name, lo, hi in PHASES:
+        window = priced.filter(pl.col("week").is_between(lo, hi))
+        if window.height >= 1:
+            summary["phases"][name] = {
+                "n": window.height,
+                "model": {"mae": mae(window, prediction),
+                          "rmse": rmse(window, prediction)},
+                "market": {"mae": mae(window, market),
+                           "rmse": rmse(window, market)},
+            }
+    return summary
+
+
+def format_points_summary(summary: dict, label: str) -> str:
+    """One human-readable block, in points, for a script and for a PR body."""
+    def row(name: str, n: int, block: dict) -> str:
+        return (
+            f"  {name:<10}  model MAE {block['model']['mae']:6.3f} "
+            f"RMSE {block['model']['rmse']:6.3f}   "
+            f"market MAE {block['market']['mae']:6.3f} "
+            f"RMSE {block['market']['rmse']:6.3f}   (n={n})"
+        )
+    lines = [f"{label}  n={summary['n']}  [POINTS]",
+             row("overall", summary["n"], summary)]
+    for name, phase in summary["phases"].items():
+        lines.append(row(name, phase["n"], phase))
+    return "\n".join(lines)
+```
+
+Append these eight tests to `tests/test_nfl_backtest.py`:
+
+```python
+# tests/test_nfl_backtest.py (fragment — APPEND, leave existing tests alone)
+def _points(rows: list[dict]) -> pl.DataFrame:
+    """A priced frame with predictions already in points."""
+    base = {"season": 2021, "week": 5, "result": 0.0,
+            "predicted": 0.0, "spread_line": 0.0}
+    return pl.DataFrame([{**base, **r} for r in rows])
+
+
+def test_mae_is_the_mean_absolute_error():
+    """Dictated errors of 1, 3 and 8 average to 4.0."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 10.0, "predicted": 7.0},
+        {"result": -4.0, "predicted": 4.0},
+    ])
+    assert backtest.mae(frame) == pytest.approx(4.0)
+
+
+def test_rmse_is_the_root_mean_squared_error():
+    """The same errors 1, 3 and 8 -> sqrt((1 + 9 + 64) / 3)."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 10.0, "predicted": 7.0},
+        {"result": -4.0, "predicted": 4.0},
+    ])
+    assert backtest.rmse(frame) == pytest.approx((74.0 / 3.0) ** 0.5)
+
+
+def test_rmse_sees_the_constant_bias_that_correlation_cannot():
+    """The whole reason this phase exists, asserted rather than asserted about.
+
+    Adding a constant to every prediction leaves correlation bit-identical and
+    moves RMSE by exactly the square of the constant. A metric that cannot
+    move is a metric that cannot fit.
+    """
+    frame = _points([
+        {"result": float(i), "predicted": float(i)} for i in range(-5, 6)
+    ])
+    shifted = frame.with_columns((pl.col("predicted") + 3.0).alias("predicted"))
+    assert backtest.correlation(frame, "predicted") == pytest.approx(
+        backtest.correlation(shifted, "predicted"), abs=1e-12)
+    assert backtest.rmse(frame) == pytest.approx(0.0)
+    assert backtest.rmse(shifted) == pytest.approx(3.0)
+
+
+def test_a_null_prediction_raises_rather_than_shrinking_the_sample():
+    """polars averages over 2 rows and calls it 3 unless something objects."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 0.0, "predicted": None},
+    ])
+    with pytest.raises(ValueError, match="smaller sample"):
+        backtest.mae(frame)
+
+
+def test_a_non_finite_prediction_raises():
+    """A NaN propagates through a mean and still reads as a number."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 0.0, "predicted": float("nan")},
+    ])
+    with pytest.raises(ValueError, match="smaller sample"):
+        backtest.rmse(frame)
+
+
+def test_a_null_realised_margin_raises_too():
+    """The guard has to cover both sides; an ungraded game is not an error of 0."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": None, "predicted": 1.0},
+    ])
+    with pytest.raises(ValueError, match="smaller sample"):
+        backtest.mae(frame)
+
+
+def test_a_missing_prediction_column_raises_and_says_what_to_do():
+    """Scoring `edge` in points is a units error, not a small one."""
+    frame = _points([{"result": 0.0, "predicted": 1.0}]).drop("predicted")
+    with pytest.raises(ValueError, match="margin.predict"):
+        backtest.mae(frame)
+
+
+def test_summarise_points_reports_model_market_and_phases():
+    frame = _points(
+        [{"week": 3, "result": 7.0, "predicted": 4.0, "spread_line": 6.0}] * 2
+        + [{"week": 12, "result": -3.0, "predicted": 0.0, "spread_line": -1.0}] * 2
+    )
+    summary = backtest.summarise_points(frame)
+    assert summary["n"] == 4
+    assert summary["model"]["mae"] == pytest.approx(3.0)
+    assert summary["market"]["mae"] == pytest.approx(1.5)
+    assert set(summary["phases"]) == {"wk 2-4", "wk 10-18"}
+    assert summary["phases"]["wk 2-4"]["model"]["rmse"] == pytest.approx(3.0)
+```
+
+**Verify:** `python -m pytest tests/test_nfl_backtest.py -q` → 8 new tests pass.
+**Mutation-check before review:** delete the `unusable` branch of
+`require_finite` and confirm three tests fail; restore it.
+
+**Commit:** `feat: give the backtest an eye for points, not just ordering`
+
+---
+
+## Task 2 — `analysis/nfl/margin.py`: the fitted edge → margin map
+
+The conditional mean, `margin = hfa + points_per_rating * edge`, fitted by
+ordinary least squares on the **tuning window only**.
+
+Two guards carry the honesty. `fit_scale` raises if handed a row from the
+holdout window — the structural analogue of `fit.assert_disjoint`, so a leak
+is impossible rather than merely discouraged. And 2020 is excluded by name:
+it was played in empty stadiums, and including it drags the fitted constant
+from 1.87 down to 1.45, a 0.43-point error in the one coefficient this phase
+exists to get right.
+
+Note what is deliberately NOT done: MASTER_NOTES records a league HFA of
+~2.3 points, and that number is **not** imported here. It was measured over
+2002-2019 *and* 2021-2025, and 2021-2025 is the holdout. Using it would be a
+leak that reads like prudence.
+
+Create `analysis/nfl/margin.py`:
+
+```python
+# analysis/nfl/margin.py
+"""Rating edge -> expected margin, in POINTS: the scale, and the constant on top.
+
+WHY THIS EXISTS. Every number P2a through P2c reported is a CORRELATION, and
+correlation is invariant under ``x -> a*x + b`` for a > 0. That was deliberate
+— those phases modelled ordering, not points. But it means the instrument
+could not see either of the two quantities this module supplies:
+
+    margin = hfa + points_per_rating * edge
+
+because ``points_per_rating`` is exactly that ``a`` and ``hfa`` is exactly that
+``b``. Measured on the shipped model, corr(edge + c, result) is +0.3650997432
+for c = 0, 2.3, 100 and -50 — identical to ten decimal places. So P2d's first
+job was not to model home advantage but to build the eye that can see it.
+
+WHAT THIS IS NOT. A conditional MEAN, not a distribution. P3 owes the margin
+PMF with its spikes at |3| and |7|, sigma ~= 14.2, totals, and the derivation
+of every market from them. Nothing here prices a bet.
+
+THE CONSTANT IS FITTED, NEVER IMPORTED. MASTER_NOTES records a league home
+advantage of ~2.3 points and that number is deliberately not used here: it was
+measured over 2002-2019 AND 2021-2025, and 2021-2025 is the holdout. Importing
+it would be a leak that reads like prudence. What ships is fitted on the
+tuning window alone, and `fit_scale` raises rather than accept a holdout row.
+
+HOME ADVANTAGE IS A CONSTANT, MEASURED AND NOT ASSUMED. See `hfa_components`.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import polars as pl
+
+from . import backtest
+
+# 2020 was played in empty or near-empty stadiums, and it is the only season
+# in the modern record that was. Measured 2026-08-15: HFA was +0.17 that year
+# against +2.41 in 2011-2019 and +2.25 in 2021-2025. It sits inside the tuning
+# window, so leaving it in drags the fitted constant from 1.87 to 1.45 — a
+# 0.43-point error in the one coefficient this module exists to get right.
+#
+# This is an exclusion on a KNOWN exogenous fact about the tuning window, not
+# a choice made by looking at the holdout. That distinction is the whole
+# difference between a covariate and a peek.
+EMPTY_STADIUM_SEASONS = (2020,)
+
+# Mirrors fit.HOLDOUT_SEASONS. Duplicated as a default rather than imported so
+# that `fit_scale` has no reason to import the parameter search, and stated
+# rather than implied so the guard below is legible at the call site.
+HOLDOUT_SEASONS = (2021, 2025)
+
+
+@dataclass(frozen=True)
+class MarginParams:
+    """The two coefficients correlation is blind to."""
+
+    hfa: float                # points, when two equally rated teams meet
+    points_per_rating: float  # points per unit of rating edge
+
+    def __post_init__(self) -> None:
+        for name in ("hfa", "points_per_rating"):
+            value = getattr(self, name)
+            if value != value or value in (float("inf"), float("-inf")):
+                raise ValueError(f"{name} must be finite, got {value!r}")
+        if self.points_per_rating == 0.0:
+            raise ValueError(
+                "points_per_rating of 0 predicts the same margin for every "
+                "game, which is a rating switched off rather than a scale. A "
+                "NEGATIVE value is allowed: it means the rating is "
+                "anti-predictive, which is a result worth reporting honestly "
+                "rather than a state worth forbidding."
+            )
+
+
+def fit_scale(
+    priced: pl.DataFrame,
+    holdout: tuple[int, int] = HOLDOUT_SEASONS,
+    exclude_seasons: tuple[int, ...] = EMPTY_STADIUM_SEASONS,
+) -> MarginParams:
+    """Least squares of realised margin on rating edge, over TUNING games only.
+
+    The holdout guard is structural, not advisory: a frame carrying even one
+    season inside ``holdout`` raises. `fit.py` enforces the same direction for
+    the filter's parameters by handing `select` a mapping it cannot widen;
+    this is the same idea for a frame, which can be.
+    """
+    for column in ("season", "edge", "result"):
+        if column not in priced.columns:
+            raise ValueError(
+                f"fit_scale needs a {column!r} column; the frame carries "
+                f"{sorted(priced.columns)}. Pass the output of "
+                "backtest.rating_edges()."
+            )
+    lo, hi = holdout
+    leaked = sorted(
+        priced.filter(pl.col("season").is_between(lo, hi))["season"].unique()
+    )
+    if leaked:
+        raise ValueError(
+            f"fit_scale was handed games from held-out season(s) {leaked}. The "
+            "scale and the home-field constant would then be fitted on the "
+            "games they are later reported on, which is the P2a mistake in "
+            "different clothes."
+        )
+    frame = priced.filter(~pl.col("season").is_in(exclude_seasons))
+    if frame.height < 2:
+        raise ValueError(
+            f"a line needs at least 2 games, got {frame.height} after "
+            f"excluding seasons {exclude_seasons}."
+        )
+    edge = backtest.require_finite(frame, "edge")
+    result = backtest.require_finite(frame, "result")
+    mean_edge, mean_result = edge.mean(), result.mean()
+    spread = float(((edge - mean_edge) ** 2).sum())
+    if spread == 0.0:
+        raise ValueError(
+            f"`edge` takes one value across all {frame.height} games, so the "
+            "slope is undefined rather than flat. Dividing by zero here would "
+            "produce an infinity that propagates into every price."
+        )
+    slope = float(((edge - mean_edge) * (result - mean_result)).sum()) / spread
+    return MarginParams(
+        hfa=float(mean_result) - slope * float(mean_edge),
+        points_per_rating=slope,
+    )
+
+
+def predict(
+    priced: pl.DataFrame,
+    params: MarginParams,
+    column: str = "predicted",
+) -> pl.DataFrame:
+    """``priced`` with a points prediction added, leaving ``edge`` untouched.
+
+    A new column rather than a rewrite, for the reason `qb.apply_to` keeps
+    `qb_adjustment`: a price that cannot be decomposed cannot be explained,
+    and P4 will ask how much of an edge came from where.
+    """
+    if column in priced.columns:
+        raise ValueError(
+            f"{column!r} is already a column of the priced frame. Overwriting "
+            "it would silently discard whichever prediction got there first, "
+            "and both would keep reading like the current one."
+        )
+    backtest.require_finite(priced, "edge")
+    return priced.with_columns(
+        (params.hfa + params.points_per_rating * pl.col("edge")).alias(column)
+    )
+```
+
+Create `tests/test_nfl_margin.py` with these seven tests:
+
+```python
+# tests/test_nfl_margin.py
+"""The points scale, and the measurement that says home advantage is constant."""
+import polars as pl
+import pytest
+
+from analysis.nfl import margin
+
+
+def _priced(rows: list[dict]) -> pl.DataFrame:
+    base = {"game_id": "g", "season": 2018, "week": 5,
+            "home_team": "KC", "away_team": "BUF",
+            "result": 0.0, "spread_line": 0.0, "edge": 0.0}
+    return pl.DataFrame([{**base, **r} for r in rows])
+
+
+def _dictated(hfa: float, slope: float, edges, season: int = 2018,
+              per_team_hfa: dict[str, float] | None = None) -> pl.DataFrame:
+    """Games whose margin is EXACTLY ``hfa + slope * edge``, by construction.
+
+    Nothing here is left to happen: the answer is dictated and the test asks
+    whether the code recovers it.
+    """
+    per_team_hfa = per_team_hfa or {}
+    return _priced([
+        {"game_id": f"g{i}", "season": season, "edge": e,
+         "result": hfa + slope * e + per_team_hfa.get("KC", 0.0)}
+        for i, e in enumerate(edges)
+    ])
+
+
+def test_fit_recovers_a_dictated_slope_and_intercept():
+    params = margin.fit_scale(_dictated(3.0, 40.0, [-0.2, -0.05, 0.0, 0.1, 0.3]))
+    assert params.hfa == pytest.approx(3.0)
+    assert params.points_per_rating == pytest.approx(40.0)
+
+
+def test_the_intercept_is_the_margin_between_equally_rated_teams():
+    """That is what makes the intercept a home-field advantage and not a fudge."""
+    params = margin.fit_scale(_dictated(2.5, 50.0, [-0.3, -0.1, 0.1, 0.3]))
+    predicted = margin.predict(_priced([{"edge": 0.0}]), params)
+    assert predicted["predicted"].to_list() == [pytest.approx(2.5)]
+
+
+def test_fitting_on_a_holdout_season_raises():
+    """The scale may not be fitted on the games it is later reported on."""
+    frame = pl.concat([
+        _dictated(3.0, 40.0, [-0.2, 0.0, 0.2], season=2018),
+        _dictated(3.0, 40.0, [-0.1, 0.1], season=2023),
+    ])
+    with pytest.raises(ValueError, match="held-out season"):
+        margin.fit_scale(frame)
+
+
+def test_the_empty_stadium_season_is_excluded_from_the_fit():
+    """DICTATED, not hoped for: 2020 is given a different intercept on purpose.
+
+    Both seasons carry the same slope, so only the constant can move. If 2020
+    were pooled in, the fitted hfa would land between 2.0 and 12.0; excluded,
+    it must be exactly 2.0.
+    """
+    frame = pl.concat([
+        _dictated(2.0, 40.0, [-0.2, -0.1, 0.1, 0.2], season=2018),
+        _dictated(12.0, 40.0, [-0.2, -0.1, 0.1, 0.2], season=2020),
+    ])
+    assert margin.fit_scale(frame).hfa == pytest.approx(2.0)
+    assert margin.fit_scale(frame, exclude_seasons=()).hfa == pytest.approx(7.0)
+
+
+def test_a_constant_edge_raises_rather_than_dividing_by_zero():
+    with pytest.raises(ValueError, match="one value"):
+        margin.fit_scale(_dictated(3.0, 40.0, [0.1, 0.1, 0.1]))
+
+
+def test_predict_adds_points_without_touching_the_edge():
+    frame = _priced([{"edge": 0.1}, {"edge": -0.2}])
+    out = margin.predict(frame, margin.MarginParams(hfa=2.0, points_per_rating=50.0))
+    assert out["predicted"].to_list() == [pytest.approx(7.0), pytest.approx(-8.0)]
+    assert out["edge"].to_list() == frame["edge"].to_list()
+
+
+def test_predict_refuses_to_overwrite_an_existing_prediction_column():
+    """Two predictions in one frame both read like the current one."""
+    frame = _priced([{"edge": 0.1}]).with_columns(pl.lit(99.0).alias("predicted"))
+    with pytest.raises(ValueError, match="already a column"):
+        margin.predict(frame, margin.MarginParams(hfa=2.0, points_per_rating=50.0))
+```
+
+**Verify:** `python -m pytest tests/test_nfl_margin.py -q` → 7 pass.
+**Mutation-check before review:** drop the `leaked` guard and confirm
+`test_fitting_on_a_holdout_season_raises` fails; drop the `exclude_seasons`
+filter and confirm the 2020 test fails. Restore both.
+
+**Commit:** `feat: fit the rating edge to points, on the tuning window alone`
+
+---
+
+## Task 3 — the measurement that says home advantage is a constant
+
+The question P2d was named for: does home advantage vary by team? Answering it
+needs the confound removed first. **A team's home margin is not its home
+advantage** — good teams win at home because they are good. Cancel strength by
+taking each team's home mean minus its away mean, and decompose what is left
+into the part that could be real and the part that is sampling scatter.
+
+Run it on the **residual** from the fitted map rather than on raw margin.
+Opponent strength is then already removed, so the sampling term is game noise
+rather than game noise plus schedule variation — which would otherwise
+over-subtract and bias the answer toward "no signal" for free. The conclusion
+has to be earned by the data, not by a conservative estimator.
+
+Append to `analysis/nfl/margin.py`:
+
+```python
+# analysis/nfl/margin.py (fragment — append)
+def hfa_components(
+    priced: pl.DataFrame,
+    params: MarginParams,
+    exclude_seasons: tuple[int, ...] = EMPTY_STADIUM_SEASONS,
+) -> dict:
+    """Is home advantage a per-team quantity, or one league constant?
+
+    HOME MINUS AWAY, because a team's home margin is not its home advantage:
+    good teams win at home because they are good. Writing the margin as
+    ``s_home - s_away + h_home``, a team's mean home margin is
+    ``s_T - s_bar + h_T`` and its mean away margin (from its own side) is
+    ``s_T - s_bar - h_bar``, so the difference is ``h_T + h_bar`` and the
+    strength term cancels EXACTLY. Skipping this step is not a subtlety: on
+    real data it puts NE, GB, BAL and SEA at the top of a "home advantage"
+    table that is measuring how good they were.
+
+    ON THE RESIDUAL, not the raw margin, so opponent strength is already
+    removed by the fitted map. Otherwise the sampling term absorbs schedule
+    variation as well as game noise and over-subtracts, biasing the answer
+    toward "no signal" for nothing. The conclusion has to be earned.
+
+    Returns ``observed``, ``sampling`` and ``implied_true`` between-team
+    variances. ``implied_true = observed - sampling``, and a NEGATIVE value is
+    the honest signature of no signal at all: the teams differ by less than
+    chance alone would make them differ. Reported rather than clamped to zero,
+    because "negative" and "small" are different findings.
+    """
+    frame = priced.filter(~pl.col("season").is_in(exclude_seasons))
+    backtest.require_finite(frame, "edge")
+    backtest.require_finite(frame, "result")
+    residual = frame.with_columns(
+        (pl.col("result") - (params.hfa + params.points_per_rating * pl.col("edge")))
+        .alias("_residual")
+    )
+    home = residual.select(pl.col("home_team").alias("team"),
+                           pl.col("_residual").alias("m"))
+    away = residual.select(pl.col("away_team").alias("team"),
+                           (-pl.col("_residual")).alias("m"))
+    at_home = home.group_by("team").agg(
+        pl.len().alias("nh"), pl.col("m").mean().alias("mh"),
+        pl.col("m").std().alias("sh"))
+    at_away = away.group_by("team").agg(
+        pl.len().alias("na"), pl.col("m").mean().alias("ma"),
+        pl.col("m").std().alias("sa"))
+    per_team = at_home.join(at_away, on="team", how="inner").sort("team")
+    seen = set(home["team"].to_list()) | set(away["team"].to_list())
+    missing = sorted(seen - set(per_team["team"].to_list()))
+    if missing:
+        raise ValueError(
+            f"{missing} appear on only one side of the ledger, so strength "
+            "cannot be cancelled for them. Dropping them would shrink the "
+            "sample without saying so, and would drop exactly the teams whose "
+            "schedule is unusual."
+        )
+    thin = per_team.filter((pl.col("nh") < 2) | (pl.col("na") < 2))
+    if thin.height:
+        raise ValueError(
+            f"{sorted(thin['team'].to_list())} have fewer than 2 games on one "
+            "side, so the sampling variance that the whole decomposition "
+            "subtracts is undefined for them."
+        )
+    per_team = per_team.with_columns((pl.col("mh") - pl.col("ma")).alias("diff"))
+    league = float(per_team["diff"].mean()) / 2.0
+    per_team = per_team.with_columns((pl.col("diff") - league).alias("hfa"))
+    observed = float(per_team.select(((pl.col("hfa") - league) ** 2).mean()).item())
+    sampling = float(per_team.select(
+        (pl.col("sh") ** 2 / pl.col("nh") + pl.col("sa") ** 2 / pl.col("na")).mean()
+    ).item())
+    return {
+        "teams": per_team.height,
+        "league": league,
+        "observed": observed,
+        "sampling": sampling,
+        "implied_true": observed - sampling,
+        "per_team": per_team.select("team", "nh", "na", "hfa").sort(
+            "hfa", descending=True),
+    }
+```
+
+Append these five tests to `tests/test_nfl_margin.py`:
+
+```python
+# tests/test_nfl_margin.py (fragment — APPEND, leave existing tests alone)
+_RING = ("KC", "BUF", "DEN", "LV", "SEA", "LAC")
+
+
+def _round_robin(strength: dict[str, float], home_edge: dict[str, float],
+                 slope: float = 50.0, league_hfa: float = 2.0,
+                 noise: dict[tuple[str, str], float] | None = None,
+                 season: int = 2018) -> pl.DataFrame:
+    """Every team home and away against every other, margins DICTATED exactly.
+
+    ``margin = league_hfa + slope * edge + home_edge[home] + noise``, with
+    ``edge = (strength[home] - strength[away]) / slope`` so the fitted map
+    recovers `slope` and `league_hfa` and the residual is exactly the home
+    edge. Nothing is left to emerge.
+    """
+    noise = noise or {}
+    rows = []
+    for home in _RING:
+        for away in _RING:
+            if home == away:
+                continue
+            edge = (strength[home] - strength[away]) / slope
+            rows.append({
+                "game_id": f"{season}_{home}_{away}", "season": season, "week": 5,
+                "home_team": home, "away_team": away, "edge": edge,
+                "spread_line": 0.0,
+                "result": (league_hfa + slope * edge + home_edge[home]
+                           + noise.get((home, away), 0.0)),
+            })
+    return pl.DataFrame(rows)
+
+
+def test_a_dictated_per_team_advantage_is_recovered_exactly():
+    """Zero noise, so `sampling` is 0 and `implied_true` is the dictated variance."""
+    edges = {"KC": 6.0, "BUF": -6.0, "DEN": 3.0,
+             "LV": -3.0, "SEA": 0.0, "LAC": 0.0}
+    frame = _round_robin({t: 0.0 for t in _RING}, edges)
+    params = margin.fit_scale(frame)
+    out = margin.hfa_components(frame, params)
+    assert out["sampling"] == pytest.approx(0.0, abs=1e-9)
+    assert out["implied_true"] == pytest.approx(15.0)
+    recovered = dict(zip(out["per_team"]["team"], out["per_team"]["hfa"]))
+    assert recovered["KC"] == pytest.approx(6.0)
+    assert recovered["BUF"] == pytest.approx(-6.0)
+
+
+def test_team_strength_does_not_masquerade_as_home_advantage():
+    """The defect this decomposition exists to avoid, asserted directly.
+
+    KC is 14 points better than anyone and has NO home advantage. A naive mean
+    of its home margins says otherwise by a wide margin; home-minus-away must
+    say zero.
+    """
+    strength = {"KC": 14.0, "BUF": 0.0, "DEN": 0.0,
+                "LV": 0.0, "SEA": 0.0, "LAC": 0.0}
+    frame = _round_robin(strength, {t: 0.0 for t in _RING})
+    naive = (frame.filter(pl.col("home_team") == "KC")["result"].mean()
+             - frame.filter(pl.col("home_team") == "BUF")["result"].mean())
+    assert naive > 10.0, "the naive statistic must be badly wrong, or the test is vacuous"
+    out = margin.hfa_components(frame, margin.fit_scale(frame))
+    assert out["observed"] == pytest.approx(0.0, abs=1e-9)
+    assert out["implied_true"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_pure_noise_returns_a_non_positive_implied_variance():
+    """No team has any advantage; every apparent difference is scatter.
+
+    `observed` must still be clearly positive — otherwise the test would pass
+    because nothing varied rather than because the subtraction worked.
+    """
+    spread = {}
+    for i, home in enumerate(_RING):
+        for j, away in enumerate(_RING):
+            if home != away:
+                spread[(home, away)] = 20.0 * (((i * 7 + j * 13) % 5) - 2)
+    frame = _round_robin({t: 0.0 for t in _RING}, {t: 0.0 for t in _RING},
+                         noise=spread)
+    out = margin.hfa_components(frame, margin.fit_scale(frame))
+    assert out["observed"] > 0.5
+    assert out["implied_true"] < 0.0
+
+
+def test_a_team_seen_on_only_one_side_raises():
+    frame = _round_robin({t: 0.0 for t in _RING}, {t: 0.0 for t in _RING})
+    only_home = frame.filter(
+        (pl.col("home_team") != "LAC") | (pl.col("away_team") == "SEA")
+    ).filter(pl.col("away_team") != "LAC")
+    with pytest.raises(ValueError, match="only one side"):
+        margin.hfa_components(only_home, margin.fit_scale(frame))
+
+
+def test_the_empty_stadium_season_is_excluded_from_the_components():
+    """2020 is given a huge dictated per-team advantage that must not appear."""
+    normal = _round_robin({t: 0.0 for t in _RING}, {t: 0.0 for t in _RING},
+                          season=2018)
+    poisoned = _round_robin(
+        {t: 0.0 for t in _RING},
+        {t: 30.0 if t == "KC" else -6.0 for t in _RING}, season=2020)
+    frame = pl.concat([normal, poisoned])
+    params = margin.fit_scale(frame)
+    assert margin.hfa_components(frame, params)["observed"] == pytest.approx(
+        0.0, abs=1e-9)
+    assert margin.hfa_components(frame, params, exclude_seasons=())[
+        "observed"] > 1.0
+```
+
+**Verify:** `python -m pytest tests/test_nfl_margin.py -q` → 12 pass (7 + 5).
+**Mutation-check before review:** replace the home-minus-away difference with
+the raw home mean and confirm `test_team_strength_does_not_masquerade...`
+fails; remove the `missing` guard and confirm the one-sided test fails.
+
+**Commit:** `feat: measure whether home advantage varies by team, with strength cancelled`
+
+---
+
+## Task 4 — `scripts/nfl_margin_fit.py`, and the two discipline tuples
+
+The report that produces every number this phase claims. Report-only: it prints
+and writes nothing, the same contract as `scripts/fit_nfl_state.py`, because a
+fit that silently rewrites the model's defaults is a fit nobody reviews.
+
+`HISTORY_FROM = 1999` and it matters — see the finding recorded in Task 5.
+
+Create `scripts/nfl_margin_fit.py`:
+
+```python
+# scripts/nfl_margin_fit.py
+"""Fit the rating edge to POINTS on 2016-2020, score it once on 2021-2025.
+
+    python scripts/nfl_margin_fit.py
+
+Report-only: it prints and writes nothing. Promoting a result means editing
+margin.FITTED and MarginParams by hand, which is deliberate — the same
+contract as scripts/fit_nfl_state.py.
+
+WHAT IT ANSWERS, which correlation could not. corr(edge + c, result) is
+identical for every c, so P2a-P2c could not see the home-field constant at all.
+This prints the model's error in POINTS beside the market's, and then asks
+whether home advantage varies by team once team strength is cancelled.
+
+HISTORY_FROM IS 1999 AND IT MATTERS. The state filter is insensitive to it by
+design, but the QB layer is not: a quarterback's career average depends on how
+much of his career was loaded. Measured 2026-08-21, holding everything else
+fixed — 2014: tune 0.3608 / holdout 0.3651. 1999: tune 0.3613 / holdout 0.3655,
+which is what P2c recorded. Naming it here is how that stops being an
+unrecorded input.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import nflreadpy as nfl
+import polars as pl
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from analysis.nfl import backtest, fit, margin, qb, state  # noqa: E402
+from pipeline.nfl import nflverse  # noqa: E402
+
+HISTORY_FROM = 1999
+
+# The columns the QB layer reads. Selected explicitly because load_pbp returns
+# 372 and carrying them all through two passes is what made a walk-forward
+# take 48 minutes instead of 5.
+QB_COLUMNS = ("season", "week", "posteam", "play_type",
+              "passer_player_id", "qb_epa", "cpoe")
+
+# Rejected candidates, priced so the rejection is reproducible rather than a
+# claim in a notes file. The SELECTION was made on the tuning window by
+# hfa_components; this table is a REPORT of what the holdout would have said,
+# printed after the fact and never fed back into a choice.
+PER_TEAM_SHRINKAGE = (0.25, 0.50, 1.00)
+
+
+def _rated(pbp: pl.DataFrame, qb_pbp: pl.DataFrame) -> pl.DataFrame:
+    """The shipped P2c model: state-space rating plus the QB adjustment."""
+    return qb.apply_to(
+        state.run_filter(state.weekly_observations(pbp)),
+        qb.team_adjustment(qb_pbp),
+    )
+
+
+def _price(rated: pl.DataFrame, schedules: pl.DataFrame,
+           seasons: tuple[int, int]) -> pl.DataFrame:
+    games = backtest.evaluation_games(schedules, seasons=seasons)
+    return backtest.rating_edges(games, lambda s, w: rated.filter(
+        (pl.col("season") == s) & (pl.col("week") == w)
+    ))
+
+
+def _per_team_table(priced: pl.DataFrame, params: margin.MarginParams,
+                    components: dict) -> pl.DataFrame:
+    """Each team's fitted home edge, joined onto a frame by home and away."""
+    edges = components["per_team"].select("team", "hfa")
+    return (
+        priced
+        .join(edges.rename({"team": "home_team", "hfa": "_home_edge"}),
+              on="home_team", how="left")
+        .join(edges.rename({"team": "away_team", "hfa": "_away_edge"}),
+              on="away_team", how="left")
+    )
+
+
+def main() -> None:
+    nflverse.use_shared_cache()   # disk cache: see its docstring
+    fit.assert_disjoint(fit.TUNE_SEASONS, fit.HOLDOUT_SEASONS)
+
+    last = fit.HOLDOUT_SEASONS[1]
+    print(f"loading pbp {HISTORY_FROM}-{last} ...", flush=True)
+    raw = nfl.load_pbp(seasons=list(range(HISTORY_FROM, last + 1)))
+    rated = _rated(backtest.narrow(raw), raw.select(list(QB_COLUMNS)))
+    del raw
+    schedules = nfl.load_schedules()
+
+    tune = _price(rated, schedules, fit.TUNE_SEASONS)
+    holdout = _price(rated, schedules, fit.HOLDOUT_SEASONS)
+    print(f"\ncorrelation   tune {backtest.correlation(tune):+.4f}   "
+          f"holdout {backtest.correlation(holdout):+.4f}   "
+          "(the metric that cannot see any of what follows)")
+
+    params = margin.fit_scale(tune)
+    print(f"\nFITTED on {fit.TUNE_SEASONS}, excluding "
+          f"{margin.EMPTY_STADIUM_SEASONS}:")
+    print(f"  hfa                {params.hfa:.4f}")
+    print(f"  points_per_rating  {params.points_per_rating:.4f}\n")
+    for label, priced in (("tune   ", tune), ("HOLDOUT", holdout)):
+        print(backtest.format_points_summary(
+            backtest.summarise_points(margin.predict(priced, params)), label))
+        print()
+
+    print("home advantage, with team strength cancelled "
+          "(negative implied_true = no signal at all):")
+    for label, priced in (("tune   ", tune), ("HOLDOUT", holdout)):
+        c = margin.hfa_components(priced, params)
+        print(f"  {label}  teams {c['teams']}  league {c['league']:+.3f}  "
+              f"observed {c['observed']:6.3f}  sampling {c['sampling']:6.3f}  "
+              f"implied_true {c['implied_true']:+7.3f}")
+
+    print("\nrejected candidates on the HOLDOUT — a REPORT, not a selection.")
+    print("The choice was made on the tuning window above, before this ran.")
+    components = margin.hfa_components(tune, params)
+    joined = _per_team_table(margin.predict(holdout, params), params, components)
+    base_mae = backtest.mae(joined)
+    base_rmse = backtest.rmse(joined)
+    candidates = {
+        "SHIPPED: constant hfa + scale": pl.col("predicted"),
+        "no HFA at all (hfa = 0)": pl.col("predicted") - params.hfa,
+    }
+    for weight in PER_TEAM_SHRINKAGE:
+        candidates[f"per-team HFA, shrink {weight:.2f}"] = (
+            pl.col("predicted")
+            + weight * (pl.col("_home_edge").fill_null(0.0)
+                        - pl.col("_away_edge").fill_null(0.0))
+        )
+    candidates["MARKET (closing spread)"] = pl.col("spread_line")
+    for label, expression in candidates.items():
+        scored = joined.with_columns(expression.alias("_candidate"))
+        m = backtest.mae(scored, "_candidate")
+        r = backtest.rmse(scored, "_candidate")
+        print(f"  {label:<32} MAE {m:7.4f} ({m - base_mae:+.4f})  "
+              f"RMSE {r:7.4f} ({r - base_rmse:+.4f})")
+
+    shipped = margin.MarginParams()
+    if (shipped.hfa, shipped.points_per_rating) != (
+            params.hfa, params.points_per_rating):
+        print(f"\nNOTE: the fit differs from the shipped defaults ({shipped}).")
+        print("Promote it by editing analysis/nfl/margin.py, not from here.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The script is governed by neither discipline guard until it is named in them.
+Both tuples are explicit, so a script that is not added is not checked — and
+the failure is silent in both cases.
+
+```python
+# tests/test_nfl_cache_discipline.py (fragment — replace the tuple)
+MUST_USE_SHARED_CACHE = (
+    "scripts/nfl_capture.py",
+    "scripts/nfl_backfill.py",
+    "scripts/nfl_walkforward.py",
+    "scripts/fit_nfl_state.py",
+    "scripts/nfl_margin_fit.py",
+)
+```
+
+```python
+# tests/test_nfl_utc_discipline.py (fragment — replace the tuple)
+NFL_PATHS = (
+    "pipeline/nfl",
+    "analysis/nfl",
+    "scripts/nfl_capture.py",
+    "scripts/nfl_backfill.py",
+    "scripts/nfl_futures_capture.py",
+    "scripts/nfl_walkforward.py",
+    "scripts/fit_nfl_state.py",
+    "scripts/nfl_margin_fit.py",
+)
+```
+
+**Note:** `MarginParams()` is called with no arguments at the end of the
+script. It has no defaults until Task 5, so **Task 4 leaves the script
+importable but not yet runnable to completion**; Task 5 makes it run. Verify
+imports and the discipline tests here, and run the script end to end in Task 5.
+
+**Verify:**
+```
+python -c "import ast,pathlib; ast.parse(pathlib.Path('scripts/nfl_margin_fit.py').read_text())"
+python -m pytest tests/test_nfl_cache_discipline.py tests/test_nfl_utc_discipline.py -q
+```
+→ 21 pass (was 20).
+
+**Commit:** `feat: report the model's error in points, and price every HFA candidate`
+
+---
+
+## Task 5 — promote the fit, and record what the QB layer never wrote down
+
+Two things land together because both are "a measured number that was not
+recorded is not a measurement."
+
+**The fit.** Task 4's script produces the coefficients; freeze them, with a
+test that the shipped defaults cannot drift from what was fitted — the same
+guard `tests/test_nfl_state_fit.py:61` and `tests/test_nfl_qb.py:149` place on
+their own layers.
+
+**The QB layer's unrecorded input.** P2c recorded holdout r=0.3655. Measured
+2026-08-21, that number is only reachable with pbp loaded from **1999**; from
+2014 the same code gives 0.3651. The state filter is history-insensitive by
+design and documented as such, but the QB layer is not — a career average
+depends on how much career was loaded. The tuning-window span (0.3608 to
+0.3618) is **larger than the entire QB layer's headline gain of +0.0013.**
+This is the P2a failure — "the input that dominates it was never recorded" —
+recurring one layer up, and it is fixed by writing it down.
+
+Add to `analysis/nfl/margin.py`, after `HOLDOUT_SEASONS`:
+
+```python
+# analysis/nfl/margin.py (fragment — append after HOLDOUT_SEASONS)
+# What scripts/nfl_margin_fit.py chose on 2026-08-21, recorded so a shipped
+# default cannot drift away from the fit without a test failing. Fitted on
+# 2016-2020 excluding 2020, then scored ONCE on 2021-2025.
+#
+# The holdout numbers are the project's first statement of where the model
+# stands on an absolute scale, and they are not flattering: the market is
+# 0.57 points better per game. Correlation put the same gap at 0.3655 against
+# 0.4647, which is true and much harder to feel.
+FITTED = {
+    "hfa": 1.8736,
+    "points_per_rating": 49.4637,
+    "tune_mae": 10.2733,       # 2016-2019, the games actually fitted on
+    "tune_rmse": 13.1897,
+    "holdout_mae": 10.3339,    # market 9.7658
+    "holdout_rmse": 13.2453,   # market 12.6160
+    # Between-team variance of home advantage, strength cancelled. NEGATIVE on
+    # both windows: teams differ by LESS than chance alone would make them.
+    # This is why no dynamic term ships.
+    "tune_hfa_implied_true": -1.920,
+    "holdout_hfa_implied_true": -1.142,
+}
+```
+
+Change `MarginParams`' fields to take those defaults:
+
+```python
+# analysis/nfl/margin.py (fragment — replace the two field declarations)
+    hfa: float = FITTED["hfa"]                              # points, level teams
+    points_per_rating: float = FITTED["points_per_rating"]  # points per edge unit
+```
+
+Record the history dependence in `analysis/nfl/qb.py`, extending `FITTED`:
+
+```python
+# analysis/nfl/qb.py (fragment — replace the FITTED dict)
+FITTED = {
+    "shrinkage": 800.0,
+    "mix_window": 8,
+    "scale": 0.5,
+    "cpoe_weight": 0.0,
+    "tune": 0.3613,
+    "holdout": 0.3655,
+    # THE INPUT THAT WAS NEVER RECORDED. Unlike the state filter, whose score
+    # is identical whether it starts in 1999, 2015 or 2020, this layer depends
+    # on how much play-by-play history was loaded — a career average is only
+    # as long as the career you fetched. Measured 2026-08-21, everything else
+    # held fixed:
+    #
+    #     history from   tune      holdout
+    #       2014        0.3608     0.3651
+    #       2010        0.3618     0.3653
+    #       2006        0.3615     0.3654
+    #       1999        0.3613     0.3655   <- what the numbers above are
+    #
+    # The tuning span, 0.0010, is comparable to this layer's entire headline
+    # gain of +0.0013. That is exactly the P2a failure — "a measurement whose
+    # dominant input is implicit is not a measurement" — one layer up.
+    "pbp_history_from": 1999,
+}
+```
+
+Add these two tests:
+
+```python
+# tests/test_nfl_margin.py (fragment — APPEND, leave existing tests alone)
+def test_the_shipped_scale_is_what_the_fit_chose():
+    """A default that drifts from the recorded fit is a silent model change."""
+    shipped = margin.MarginParams()
+    assert shipped.hfa == margin.FITTED["hfa"]
+    assert shipped.points_per_rating == margin.FITTED["points_per_rating"]
+
+
+def test_the_measured_home_advantage_is_not_dynamic():
+    """The phase's finding, pinned so a future session does not re-litigate it.
+
+    Negative on BOTH windows, and the tuning one is what the decision was made
+    on — the holdout merely agreed afterwards.
+    """
+    assert margin.FITTED["tune_hfa_implied_true"] < 0.0
+    assert margin.FITTED["holdout_hfa_implied_true"] < 0.0
+```
+
+```python
+# tests/test_nfl_qb.py (fragment — APPEND, leave existing tests alone)
+def test_the_pbp_history_the_fit_used_is_recorded():
+    """This layer's score depends on it, and P2c did not write it down.
+
+    2014 gives 0.3651 where 1999 gives 0.3655, a span comparable to the
+    layer's whole reported gain. scripts/nfl_margin_fit.py must load from the
+    season named here or its numbers describe a different model.
+    """
+    assert qb.FITTED["pbp_history_from"] == 1999
+```
+
+**Verify — run the script end to end for real:**
+```
+python scripts/nfl_margin_fit.py
+```
+It must print `hfa 1.8736`, `points_per_rating 49.4637`, holdout model
+MAE 10.334 / market 9.766, both `implied_true` negative, and **no** "the fit
+differs from the shipped defaults" note. If any number disagrees with `FITTED`,
+STOP and report it rather than editing the constant to match.
+
+**Commit:** `feat: promote the fitted points scale, and record what P2c left implicit`
+
+---
+
+## Finishing
+
+1. `python -m pytest tests/ -q` → **exactly 1170**.
+2. MLB isolation, both halves:
+   ```
+   python -c "import run_daily, scripts.capture_closing, scripts.auto_grade, scripts.weekly_summary; print('entrypoints OK')"
+   git diff --stat origin/main...HEAD -- run_daily.py ':(glob)analysis/*.py' pipeline/odds.py tracker/ config.py scripts/launchd/
+   ```
+   The diff must print nothing. Note the `:(glob)` — a plain `analysis/`
+   pathspec matches recursively and would flag every file this phase adds.
+3. `python scripts/nfl_margin_fit.py` run for real, output pasted into the PR.
+4. MASTER_NOTES: a Decisions entry for the rescope and the negative result;
+   Measured facts for the points-scale numbers, the HFA decomposition, and the
+   QB history dependence; the P2d Phase status row; and the "Rating edge →
+   points" Deferred entry updated — the scale is no longer owed by P3.
+5. PR stating what shipped, what was measured and rejected, and that nothing
+   is installed or scheduled.
+
+## Not in scope
+
+- The margin **distribution** — PMF, the |3| and |7| spikes, σ ≈ 14.2. P3.
+- Totals, and deriving any market. P3.
+- `scripts/nfl_walkforward.py` is left alone: it has no tuning window, so it
+  has no scale to predict with, and giving it one would mean teaching it the
+  tune/holdout split it deliberately does not have.
+- Any per-team, venue, travel, rest or divisional HFA term. Measured, rejected,
+  recorded. Re-opening it needs new evidence, not a new grid.
