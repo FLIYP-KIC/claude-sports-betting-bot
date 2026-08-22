@@ -786,6 +786,37 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-22 — the P2d leak guard could be switched off by transposing two arguments
+
+Found by probing the finished phase. `margin.fit_scale` raises if handed a game
+from the holdout window — the structural anti-leak guard the whole phase rests
+on. Measured, before the fix:
+
+    fit_scale(<games from 2023, 2024, 2025>, holdout=(2025, 2021))
+      -> MarginParams(hfa=3.0, points_per_rating=39.99999999999999)
+
+`is_between(2025, 2021)` matches nothing, so `leaked` was empty and the fit ran
+on pure holdout data without a word. **`fit.assert_disjoint` already documents
+and rejects exactly this** — "a guard that a typo can turn into a no-op is worse
+than no guard, because it still reads like one" — and the new module reproduced
+the hole one file over. **When copying a guard's shape, copy its preconditions
+too.**
+
+Two more from the same probe:
+
+- **A null `season` was dropped by both filters and checked by neither.**
+  `is_between` and `is_in` return null on a null input and `filter` drops
+  null-predicate rows, so such a game was neither leak-checked nor counted.
+  Measured: three games in, one with `season=None` carrying a wild result, and
+  the fit returned exactly as if it were absent.
+- **`backtest.require_finite` accepted non-numeric columns.** It cast to Float64
+  for the *check* but returned the original series, so a Boolean scored
+  `mae=1.333` off its 0/1 cast, a Datetime scored against its epoch, and a
+  String of digits passed the check then died inside the subtraction with a raw
+  polars error instead of this module's own message.
+
+All three now raise, all three mutation-checked. Suite 1171 → 1174.
+
 ### 2026-08-22 — the model is 0.57 points per game behind the market
 
 The project's first absolute-scale number. Scale fitted on 2016–2020 excluding
@@ -1815,7 +1846,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
-| P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1171 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
+| P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1174 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
 | P3 | Margin PMF, total distribution, derive all markets — inherits P2d's fitted conditional mean and points metric | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
