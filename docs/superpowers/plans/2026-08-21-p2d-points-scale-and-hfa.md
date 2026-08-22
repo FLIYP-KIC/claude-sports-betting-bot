@@ -1,7 +1,7 @@
 # P2d — the points scale, and the HFA that lives in it
 
 **Status:** ready to implement
-**Tests:** 1147 → 1174
+**Tests:** 1147 → 1179
 
 > **Corrected during execution.** This header first said 1170, which was
 > arithmetic error in the plan, not a miscount in the code: Task 5 adds THREE
@@ -924,10 +924,16 @@ def test_identical_teams_return_a_negative_implied_variance():
     negative answer means: the teams differ by LESS than chance alone would
     make them differ.
 
-    Asserting this on random noise instead would be asserting that an unbiased
-    estimate of zero happened to land below it — measured at N=32, single-seed
-    `implied_true` ranges over +/-8 points of variance around a mean of -0.7,
-    so that test would pass or fail on the seed.
+    Asserting this on random noise instead would be asserting that a single
+    draw happened to land below zero — measured at N=32, single-seed
+    `implied_true` ranges over +/-8 points of variance, so that test would pass
+    or fail on the seed.
+
+    A NOTE ON A NUMBER THIS DOCSTRING USED TO CARRY. It said that range sat
+    "around a mean of -0.7" and called it noise. It was not noise. It was a
+    systematic bias in `sampling`, worth exactly -(2/N) of it, and correcting
+    that is what moved the expected value below from 625.0 to 1250/3. A
+    measurement taken with a broken instrument reads like a measurement.
     """
     ladder = (-40.0, -20.0, 0.0, 20.0, 40.0)
     circulant = {
@@ -1246,8 +1252,8 @@ FITTED = {
     # If a number is wanted for how empty that table is: on the tuning window
     # it ranks NYJ top at +5.34 points and NYG bottom at -7.02. They play in
     # the same building.
-    "tune_hfa_implied_true": -2.143,      # observed 10.040, sampling 12.182
-    "holdout_hfa_implied_true": -1.282,   # observed  8.066, sampling  9.348
+    "tune_hfa_implied_true": -1.381,      # observed 10.040, sampling 11.421
+    "holdout_hfa_implied_true": -0.698,   # observed  8.066, sampling  8.764
 }
 ```
 
@@ -1468,9 +1474,149 @@ remove the dtype branch and confirm the Boolean case scores 1.333 again.
 
 **Commit:** `fix: three ways the leak guard and the points metric could be fooled`
 
+---
+
+## Task 7 — the sampling term was biased, and five guards had no coverage
+
+From an adversarial review of the finished phase. One finding is substantive:
+**`implied_true` was systematically too negative**, so the headline "teams
+differ by less than chance" was partly the estimator rather than the teams.
+
+`observed` is the spread of the per-team values around **their own mean**, so
+what it carries is `mean(var(u_T)) − var(mean(u_T))`. `sampling` subtracted only
+the first term. One game's noise enters two teams' differences, so the second
+does not vanish. Verified independently by Monte Carlo, 600 replications at
+sd(noise)=14 with a dictated true variance:
+
+```
+  N  true_sd   truth   SHIPPED    bias |     FIXED    bias
+  6      0.0   0.000   -39.357 -39.357 |     1.832   1.832
+ 12      0.0   0.000    -6.625  -6.625 |     0.569   0.569
+ 32      0.0   0.000    -0.938  -0.938 |    -0.093  -0.093
+ 32      2.0   3.923     3.112  -0.811 |     3.957   0.034
+```
+
+The bias is `−(2/N) × sampling` at every N and every true variance. On the real
+32-team data:
+
+| window | implied_true, shipped | corrected |
+|---|---|---|
+| tune | −2.143 | **−1.381** |
+| holdout | −1.282 | **−0.698** |
+
+**The decision does not move** — both stay negative, so no dynamic HFA still
+ships. What moves is the magnitude, by 36–46%, and the reading.
+
+**It had already been measured, and misread.** A probe recorded "mean −0.708 at
+N=32" and `test_identical_teams_return_a_negative_implied_variance` wrote that
+into its docstring as noise around zero. An unbiased estimator has mean 0 there.
+That −0.708 was this bias.
+
+Also fixed: `_errors` now casts to Float64, because unsigned integer
+subtraction wraps — measured, `UInt8 [1,2,3]` against `[3,2,1]` reports
+`mae=85.33` where the truth is 1.333. And `margin.py`'s module docstring cited
+`+0.3650997432` for the invariance demonstration, which came from a run with
+pbp history from 2014; the canonical figure is `+0.3654997776`. That is this
+phase committing, in a docstring, the exact unrecorded-input error it added a
+test to `qb.py` to prevent.
+
+```python
+# analysis/nfl/margin.py (fragment — replace the FITTED variance entries)
+    "tune_hfa_implied_true": -1.381,      # observed 10.040, sampling 11.421
+    "holdout_hfa_implied_true": -0.698,   # observed  8.066, sampling  8.764
+```
+
+Five guards left the whole suite green when deleted. These are the two worth
+the most and three cheap ones:
+
+```python
+# tests/test_nfl_margin.py (fragment — APPEND, leave existing tests alone)
+def test_the_holdout_window_matches_the_parameter_search():
+    """`margin.HOLDOUT_SEASONS` is a hand-copy of `fit.HOLDOUT_SEASONS`.
+
+    Nothing pinned them together, so drifting margin's copy to (2022, 2025)
+    left all 1174 tests green — and `fit_scale` would then have stopped
+    guarding 2021 while still reading like it guarded everything. The phase
+    applied exactly this discipline to MarginParams against FITTED and not to
+    the higher-stakes constant.
+    """
+    assert margin.HOLDOUT_SEASONS == fit.HOLDOUT_SEASONS
+
+
+def test_a_dictated_league_constant_is_recovered_alongside_the_spread():
+    """Every other fixture here has a league constant of zero.
+
+    So both league-dependent terms were unprotected: dropping the `/2` from
+    `league`, or the `teams/(teams - 1)` factor from the per-team expression,
+    left the suite green. `league` is a REPORTED output — the driver prints it
+    — and on real data the residual's mean is near zero by construction, so a
+    factor-of-two error would have been invisible in the report as well.
+    """
+    edges = {"KC": 10.0, "BUF": -2.0, "DEN": 7.0,
+             "LV": 1.0, "SEA": 4.0, "LAC": 4.0}          # mean exactly 4.0
+    out = margin.hfa_components(
+        _round_robin({t: 0.0 for t in _RING}, edges), _MAP)
+    assert out["league"] == pytest.approx(4.0)
+    assert out["observed"] == pytest.approx(15.0)
+    assert out["implied_true"] == pytest.approx(15.0)
+    recovered = dict(zip(out["per_team"]["team"], out["per_team"]["hfa"]))
+    assert recovered["KC"] == pytest.approx(10.0)
+    assert recovered["BUF"] == pytest.approx(-2.0)
+
+
+def test_degenerate_margin_params_are_refused():
+    """Both validation branches carried a rationale and no coverage."""
+    with pytest.raises(ValueError, match="switched off"):
+        margin.MarginParams(hfa=2.0, points_per_rating=0.0)
+    with pytest.raises(ValueError, match="must be finite"):
+        margin.MarginParams(hfa=float("nan"), points_per_rating=50.0)
+    with pytest.raises(ValueError, match="must be finite"):
+        margin.MarginParams(hfa=2.0, points_per_rating=float("inf"))
+    # negative is DELIBERATELY allowed: an anti-predictive rating is a result
+    assert margin.MarginParams(hfa=2.0, points_per_rating=-50.0).points_per_rating < 0
+```
+
+```python
+# tests/test_nfl_backtest.py (fragment — APPEND, leave existing tests alone)
+def test_an_unsigned_prediction_column_does_not_wrap():
+    """Measured before the cast: UInt8 [1,2,3] vs [3,2,1] reported mae=85.33.
+
+    Unsigned subtraction wraps, and an error is a signed quantity. Margins are
+    whole numbers, so an unsigned column reaching a points metric is not exotic
+    — and the wrapped answer is still a number, in points, off by 64x.
+    """
+    frame = pl.DataFrame({
+        "predicted": pl.Series([1, 2, 3], dtype=pl.UInt8),
+        "result": pl.Series([3, 2, 1], dtype=pl.UInt8),
+    })
+    assert backtest.mae(frame) == pytest.approx(4.0 / 3.0)
+    assert backtest.rmse(frame) == pytest.approx((8.0 / 3.0) ** 0.5)
+
+
+def test_format_points_summary_puts_the_market_under_the_market_label():
+    """The whole formatter had no test: swapping the two labels stayed green."""
+    frame = _points([
+        {"week": 5, "result": 0.0, "predicted": 8.0, "spread_line": 1.0},
+        {"week": 5, "result": 0.0, "predicted": 8.0, "spread_line": 1.0},
+    ])
+    line = backtest.format_points_summary(
+        backtest.summarise_points(frame), "label").splitlines()[1]
+    assert "model MAE  8.000" in line
+    assert "market MAE  1.000" in line
+```
+
+**Verify:** full suite → 1179, then `python scripts/nfl_margin_fit.py` for real;
+both `implied_true` values must match `FITTED`.
+
+**Mutation-check:** delete `var_league` and confirm the circulant test's
+expected `1250/3` fails; drop the `/2` from `league` and confirm the new league
+test fails; drop `teams/(teams - 1)` and confirm it fails too.
+
+**Commit:** `fix: the HFA sampling term was biased, so the answer was too negative`
+
 ## Finishing
 
-1. `python -m pytest tests/ -q` → **exactly 1174**.
+1. `python -m pytest tests/ -q` → **exactly 1179**.
 2. MLB isolation, both halves:
    ```
    python -c "import run_daily, scripts.capture_closing, scripts.auto_grade, scripts.weekly_summary; print('entrypoints OK')"

@@ -8,9 +8,10 @@ could not see either of the two quantities this module supplies:
     margin = hfa + points_per_rating * edge
 
 because ``points_per_rating`` is exactly that ``a`` and ``hfa`` is exactly that
-``b``. Measured on the shipped model, corr(edge + c, result) is +0.3650997432
-for c = 0, 2.3, 100 and -50 — identical to ten decimal places. So P2d's first
-job was not to model home advantage but to build the eye that can see it.
+``b``. Measured on the shipped model over the held-out 2021-2025,
+corr(edge + c, result) is +0.3654997776 for c = 0, 2.3, 100 and -50 —
+identical to ten decimal places. So P2d's first job was not to model home
+advantage but to build the eye that can see it.
 
 WHAT THIS IS NOT. A conditional MEAN, not a distribution. P3 owes the margin
 PMF with its spikes at |3| and |7|, sigma ~= 14.2, totals, and the derivation
@@ -71,8 +72,8 @@ FITTED = {
     # If a number is wanted for how empty that table is: on the tuning window
     # it ranks NYJ top at +5.34 points and NYG bottom at -7.02. They play in
     # the same building.
-    "tune_hfa_implied_true": -2.143,      # observed 10.040, sampling 12.182
-    "holdout_hfa_implied_true": -1.282,   # observed  8.066, sampling  9.348
+    "tune_hfa_implied_true": -1.381,      # observed 10.040, sampling 11.421
+    "holdout_hfa_implied_true": -0.698,   # observed  8.066, sampling  8.764
 }
 
 
@@ -305,9 +306,34 @@ def hfa_components(
     noise = float(per_team.select(
         (pl.col("sh") ** 2 * (pl.col("nh") - 1)).sum() / (pl.col("nh") - 1).sum()
     ).item())
-    sampling = float(per_team.select(
+    # `observed` is the spread of the per-team values around THEIR OWN mean, so
+    # what it carries is `mean(var(u_T)) - var(mean(u_T))`, not `mean(var(u_T))`.
+    # Subtracting only the first term leaves a systematic NEGATIVE bias — the
+    # estimator reports agreement between teams that is really just the shared
+    # noise cancelling in the average. One game's noise enters two teams'
+    # differences, which is why the second term does not vanish.
+    #
+    # Measured before this correction, 600 replications on a balanced league
+    # with a dictated true variance and sd(noise)=14: the bias is
+    # `-(2/N) * sampling` at every N and every true variance — −39.4 at N=6,
+    # −6.6 at N=12, −0.94 at N=32 against a truth of exactly 0. With it, N=32
+    # comes back −0.093 under the null and +0.034 with signal.
+    #
+    # It was measured BEFORE and misread. A probe recorded "mean −0.708 at
+    # N=32" and a docstring here called it noise around zero. It was not noise;
+    # it was this.
+    counts = per_team.select("team", "nh", "na")
+    weight = float(
+        residual
+        .join(counts.select(pl.col("team").alias("home_team"), "nh"), on="home_team")
+        .join(counts.select(pl.col("team").alias("away_team"), "na"), on="away_team")
+        .select((1.0 / pl.col("nh") + 1.0 / pl.col("na")).pow(2).sum())
+        .item()
+    )
+    var_league = noise * weight / teams ** 2
+    sampling = (float(per_team.select(
         (noise / pl.col("nh") + noise / pl.col("na")).mean()
-    ).item()) / attenuation ** 2
+    ).item()) - var_league) / attenuation ** 2
     return {
         "teams": teams,
         "league": league,

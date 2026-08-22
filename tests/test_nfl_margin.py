@@ -2,7 +2,7 @@
 import polars as pl
 import pytest
 
-from analysis.nfl import margin
+from analysis.nfl import fit, margin
 
 
 def _priced(rows: list[dict]) -> pl.DataFrame:
@@ -227,10 +227,16 @@ def test_identical_teams_return_a_negative_implied_variance():
     negative answer means: the teams differ by LESS than chance alone would
     make them differ.
 
-    Asserting this on random noise instead would be asserting that an unbiased
-    estimate of zero happened to land below it — measured at N=32, single-seed
-    `implied_true` ranges over +/-8 points of variance around a mean of -0.7,
-    so that test would pass or fail on the seed.
+    Asserting this on random noise instead would be asserting that a single
+    draw happened to land below zero — measured at N=32, single-seed
+    `implied_true` ranges over +/-8 points of variance, so that test would pass
+    or fail on the seed.
+
+    A NOTE ON A NUMBER THIS DOCSTRING USED TO CARRY. It said that range sat
+    "around a mean of -0.7" and called it noise. It was not noise. It was a
+    systematic bias in `sampling`, worth exactly -(2/N) of it, and correcting
+    that is what moved the expected value below from 625.0 to 1250/3. A
+    measurement taken with a broken instrument reads like a measurement.
     """
     ladder = (-40.0, -20.0, 0.0, 20.0, 40.0)
     circulant = {
@@ -242,9 +248,11 @@ def test_identical_teams_return_a_negative_implied_variance():
         _round_robin({t: 0.0 for t in _RING}, {t: 0.0 for t in _RING},
                      noise=circulant), _MAP)
     assert out["observed"] == pytest.approx(0.0, abs=1e-9)
-    # var(ladder, ddof=1) = 1000; sampling = 1000 * (1/5 + 1/5) / 0.8**2
-    assert out["sampling"] == pytest.approx(625.0)
-    assert out["implied_true"] == pytest.approx(-625.0)
+    # var(ladder, ddof=1) = 1000. mean per-team sampling is 1000*(1/5+1/5) =
+    # 400; var of their mean is 1000*30*(2/5)**2/36 = 133.33; the difference
+    # over 0.8**2 is 1250/3.
+    assert out["sampling"] == pytest.approx(1250 / 3)
+    assert out["implied_true"] == pytest.approx(-1250 / 3)
 
 
 def test_a_team_seen_on_only_one_side_raises():
@@ -316,3 +324,48 @@ def test_a_null_season_raises_rather_than_being_silently_dropped():
     ])
     with pytest.raises(ValueError, match="`season` is null"):
         margin.fit_scale(frame)
+
+
+def test_the_holdout_window_matches_the_parameter_search():
+    """`margin.HOLDOUT_SEASONS` is a hand-copy of `fit.HOLDOUT_SEASONS`.
+
+    Nothing pinned them together, so drifting margin's copy to (2022, 2025)
+    left all 1174 tests green — and `fit_scale` would then have stopped
+    guarding 2021 while still reading like it guarded everything. The phase
+    applied exactly this discipline to MarginParams against FITTED and not to
+    the higher-stakes constant.
+    """
+    assert margin.HOLDOUT_SEASONS == fit.HOLDOUT_SEASONS
+
+
+def test_a_dictated_league_constant_is_recovered_alongside_the_spread():
+    """Every other fixture here has a league constant of zero.
+
+    So both league-dependent terms were unprotected: dropping the `/2` from
+    `league`, or the `teams/(teams - 1)` factor from the per-team expression,
+    left the suite green. `league` is a REPORTED output — the driver prints it
+    — and on real data the residual's mean is near zero by construction, so a
+    factor-of-two error would have been invisible in the report as well.
+    """
+    edges = {"KC": 10.0, "BUF": -2.0, "DEN": 7.0,
+             "LV": 1.0, "SEA": 4.0, "LAC": 4.0}          # mean exactly 4.0
+    out = margin.hfa_components(
+        _round_robin({t: 0.0 for t in _RING}, edges), _MAP)
+    assert out["league"] == pytest.approx(4.0)
+    assert out["observed"] == pytest.approx(15.0)
+    assert out["implied_true"] == pytest.approx(15.0)
+    recovered = dict(zip(out["per_team"]["team"], out["per_team"]["hfa"]))
+    assert recovered["KC"] == pytest.approx(10.0)
+    assert recovered["BUF"] == pytest.approx(-2.0)
+
+
+def test_degenerate_margin_params_are_refused():
+    """Both validation branches carried a rationale and no coverage."""
+    with pytest.raises(ValueError, match="switched off"):
+        margin.MarginParams(hfa=2.0, points_per_rating=0.0)
+    with pytest.raises(ValueError, match="must be finite"):
+        margin.MarginParams(hfa=float("nan"), points_per_rating=50.0)
+    with pytest.raises(ValueError, match="must be finite"):
+        margin.MarginParams(hfa=2.0, points_per_rating=float("inf"))
+    # negative is DELIBERATELY allowed: an anti-predictive rating is a result
+    assert margin.MarginParams(hfa=2.0, points_per_rating=-50.0).points_per_rating < 0

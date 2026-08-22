@@ -223,8 +223,17 @@ def require_finite(priced: pl.DataFrame, column: str) -> pl.Series:
 
 
 def _errors(priced: pl.DataFrame, column: str) -> pl.Series:
-    """``column`` minus the realised margin, once both are known to be real."""
-    return require_finite(priced, column) - require_finite(priced, "result")
+    """``column`` minus the realised margin, once both are known to be real.
+
+    BOTH SIDES ARE CAST TO Float64 FIRST, because an error is a signed
+    quantity and some numeric dtypes cannot hold one. Measured: with UInt8
+    predictions [1, 2, 3] against results [3, 2, 1], the subtraction wraps and
+    `mae` reports 85.33 where the truth is 1.333 — a number, in points, off by
+    a factor of 64. Margins are whole numbers, so an unsigned column reaching
+    here is not exotic.
+    """
+    values = require_finite(priced, column).cast(pl.Float64)
+    return values - require_finite(priced, "result").cast(pl.Float64)
 
 
 def mae(priced: pl.DataFrame, column: str = "predicted") -> float:

@@ -340,3 +340,30 @@ def test_a_non_numeric_prediction_column_raises():
         frame = pl.DataFrame({"predicted": values, "result": [1.0, 2.0, 3.0]})
         with pytest.raises(ValueError, match="not a\\s+number"):
             backtest.mae(frame)
+
+
+def test_an_unsigned_prediction_column_does_not_wrap():
+    """Measured before the cast: UInt8 [1,2,3] vs [3,2,1] reported mae=85.33.
+
+    Unsigned subtraction wraps, and an error is a signed quantity. Margins are
+    whole numbers, so an unsigned column reaching a points metric is not exotic
+    — and the wrapped answer is still a number, in points, off by 64x.
+    """
+    frame = pl.DataFrame({
+        "predicted": pl.Series([1, 2, 3], dtype=pl.UInt8),
+        "result": pl.Series([3, 2, 1], dtype=pl.UInt8),
+    })
+    assert backtest.mae(frame) == pytest.approx(4.0 / 3.0)
+    assert backtest.rmse(frame) == pytest.approx((8.0 / 3.0) ** 0.5)
+
+
+def test_format_points_summary_puts_the_market_under_the_market_label():
+    """The whole formatter had no test: swapping the two labels stayed green."""
+    frame = _points([
+        {"week": 5, "result": 0.0, "predicted": 8.0, "spread_line": 1.0},
+        {"week": 5, "result": 0.0, "predicted": 8.0, "spread_line": 1.0},
+    ])
+    line = backtest.format_points_summary(
+        backtest.summarise_points(frame), "label").splitlines()[1]
+    assert "model MAE  8.000" in line
+    assert "market MAE  1.000" in line
