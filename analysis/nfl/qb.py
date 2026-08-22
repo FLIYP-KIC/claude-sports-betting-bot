@@ -22,11 +22,11 @@ Measured, and this is the number that justifies the phase:
     projection = last game's lead passer      +0.0013 held out  <- what ships
     projection = the QB who actually started  +0.0078 held out  <- ORACLE, a leak
 
-**Six sevenths of this layer's value is locked behind knowing who starts**,
-which is precisely what the Tier B capture running since 2026-08-20 is
-accumulating and what P6 turns into a live edge. The seam has to exist before
-that can be plugged in, which is why the small backtestable half is worth
-building now.
+**Five sixths of this layer's value is locked behind knowing who starts** —
+(0.0078 − 0.0013) / 0.0078 = 0.83 — which is precisely what the Tier B capture
+running since 2026-08-20 is accumulating and what P6 turns into a live edge.
+The seam has to exist before that can be plugged in, which is why the small
+backtestable half is worth building now.
 
 The shipped +0.0013 is small, and the aggregate is the wrong way to read it.
 Split the held-out games by how large the adjustment is and the shape appears:
@@ -38,12 +38,6 @@ The layer is **inert where it should be inert** and bites where it was designed
 to. That is the shape a real mechanism has and a fitted artefact does not — and
 it is only 32.5% of team-weeks that get a non-zero adjustment at all, because
 an unchanged starter now cancels to exactly zero.
-
-**About two thirds of this layer's value is locked behind knowing who starts**,
-which is precisely what the Tier B capture running since 2026-08-20 is
-accumulating, and what P6 exists to turn into a live edge. The seam has to
-exist before that can be plugged in, which is why the small backtestable half
-is worth building now.
 
 WHAT THE ADJUSTMENT IS. The team rating already embeds whatever passing its
 history contained. So the correction is a DIFFERENCE, never a level:
@@ -79,6 +73,23 @@ import polars as pl
 # actual throws, which is where its 31.5% of nulls comes from.
 DROPBACK = "pass"
 
+# The grid searched on 2016-2020, and what it chose. Recorded as constants for
+# the same reason analysis/nfl/fit.py records its own: a default that drifts
+# outside what was searched should be a test failure, not a footnote. Scored
+# once afterwards on 2021-2025 — tuning r=0.3613, held out r=0.3655 against a
+# 0.3642 baseline.
+SHRINKAGE_GRID = (100.0, 200.0, 400.0, 800.0)
+MIX_WINDOW_GRID = (3, 4, 6, 8)
+SCALE_GRID = (0.25, 0.5, 0.75, 1.0)
+
+FITTED = {
+    "shrinkage": 800.0,
+    "mix_window": 8,
+    "scale": 0.5,
+    "tune": 0.3613,
+    "holdout": 0.3655,
+}
+
 
 @dataclass(frozen=True)
 class QbParams:
@@ -93,10 +104,9 @@ class QbParams:
     missing on 31.5% of dropbacks.
     """
 
-    shrinkage: float = 800.0   # dropbacks of league-average prior a QB carries
-    mix_window: int = 8        # team-games of trailing QB mix the rating embeds
-    scale: float = 0.5         # how much of the QB delta reaches the rating
-    cpoe_weight: float = 0.0   # fitted to zero — see above
+    shrinkage: float = FITTED["shrinkage"]     # dropbacks of prior a QB carries
+    mix_window: int = FITTED["mix_window"]     # team-games of trailing QB mix
+    scale: float = FITTED["scale"]             # how much of the delta lands
 
     def __post_init__(self) -> None:
         if self.shrinkage <= 0:
@@ -106,8 +116,11 @@ class QbParams:
             )
         if self.mix_window < 1:
             raise ValueError(f"mix_window must be >= 1, got {self.mix_window}")
-        if not 0.0 <= self.cpoe_weight <= 1.0:
-            raise ValueError(f"cpoe_weight must be in [0, 1], got {self.cpoe_weight}")
+        if not 0.0 < self.scale <= 4.0:
+            raise ValueError(
+                f"scale must be in (0, 4], got {self.scale}. At 0 the layer is "
+                "switched off silently rather than removed."
+            )
 
 
 def dropbacks(pbp: pl.DataFrame) -> pl.DataFrame:
@@ -127,7 +140,11 @@ def dropbacks(pbp: pl.DataFrame) -> pl.DataFrame:
     own stable order. `lead_passers` IS bit-identical under a shuffle, because
     its tie-break is on identity rather than on an accumulated float.
     """
-    if pbp.is_empty():
+    # A frame with no rows AND no columns — what an unfilled DataFrame looks
+    # like — cannot be filtered by name, so it is answered before the filter.
+    # The schema matches what real pbp produces, which is the only source this
+    # branch can be reached from in production.
+    if not pbp.columns:
         return pl.DataFrame(schema={
             "passer_player_id": pl.String, "season": pl.Int32, "week": pl.Int32,
             "epa_sum": pl.Float64, "plays": pl.UInt32,
@@ -188,7 +205,13 @@ def qb_values(frame: pl.DataFrame, params: QbParams | None = None) -> pl.DataFra
     """
     params = params or QbParams()
     if frame.is_empty():
-        return frame.with_columns(pl.lit(0.0).alias("value"))
+        # The SAME five columns as the populated path, with the SAME dtypes,
+        # derived from the input rather than hardcoded — pbp arrives Int32 and
+        # a hand-built fixture Int64, and a concat across the two paths raised
+        # on both counts. A public function contradicting itself.
+        return frame.select("passer_player_id", "season", "week", "plays").with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("value")
+        )
 
     prior = frame.join(league_epa(frame), on=["season", "week"], how="left")
     prior = prior.with_columns([
@@ -200,14 +223,8 @@ def qb_values(frame: pl.DataFrame, params: QbParams | None = None) -> pl.DataFra
     k = params.shrinkage
     mean = pl.col("league")
     epa_value = (pl.col("ps") + k * mean) / (pl.col("pn") + k) - mean
-    # CPOE is a percentage; /100 puts it on roughly the same footing as EPA per
-    # dropback so cpoe_weight reads as a blend rather than a unit conversion.
-    cpoe_value = pl.when(pl.col("cn") > 0).then(
-        pl.col("cs") / (pl.col("cn") + k) / 100.0
-    ).otherwise(0.0)
-    w = params.cpoe_weight
     played = prior.with_columns(
-        ((1.0 - w) * epa_value + w * cpoe_value).alias("value")
+        epa_value.alias("value")
     ).select("passer_player_id", "season", "week", "plays", "value")
     return _carry_forward(played, frame)
 
@@ -279,6 +296,29 @@ def lead_passers(pbp: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _lagged(projected: pl.DataFrame, window: int) -> pl.DataFrame:
+    """Attach the previous ``window`` lead passers to each team-week.
+
+    SORTS FIRST, and that is load-bearing. Callers hand this the result of a
+    left join, and polars documents join output order as unspecified — "might
+    differ across Polars versions or even between different runs". These lag
+    columns ARE the QB mix the adjustment is measured against, so an order
+    change silently rewrites it. Measured on the streaming engine: 42.6% of
+    team-weeks got a different adjustment, the largest by 0.1777 — bigger than
+    the largest legitimate adjustment in 27 seasons. KC 2023 week 9 went from
+    exactly 0.0, Mahomes starting as usual, to a fabricated +0.1777 upgrade,
+    with no error anywhere.
+
+    Extracted so the sort can be tested. Inline it was a no-op on today's eager
+    path, so no test could tell whether it was there.
+    """
+    lags = [
+        pl.col("passer_player_id").shift(i).over(["team", "season"]).alias(f"lag{i}")
+        for i in range(1, window + 1)
+    ]
+    return projected.sort(["team", "season", "week"]).with_columns(lags)
+
+
 def team_adjustment(pbp: pl.DataFrame, params: QbParams | None = None) -> pl.DataFrame:
     """Per (team, season, week): how much the projected starter moves the rating.
 
@@ -304,8 +344,6 @@ def team_adjustment(pbp: pl.DataFrame, params: QbParams | None = None) -> pl.Dat
         projected
         .join(v.rename({"passer_player_id": "projected", "value": "projected_value"}),
               on=["projected", "season", "week"], how="left")
-        .join(v.rename({"value": "own_value"}),
-              on=["passer_player_id", "season", "week"], how="left")
     )
     # The mix the rating was built on: WHICH quarterbacks played the trailing
     # games, each valued AS OF NOW rather than as of back then.
@@ -317,13 +355,8 @@ def team_adjustment(pbp: pl.DataFrame, params: QbParams | None = None) -> pl.Dat
     # difference was supposed to prevent. Valuing the same names at the same
     # instant makes an unchanged starter cancel to exactly 0.0, and leaves only
     # the part that is genuinely about a change of quarterback.
-    lags = [
-        pl.col("passer_player_id").shift(i).over(["team", "season"]).alias(f"lag{i}")
-        for i in range(1, params.mix_window + 1)
-    ]
     mixed = (
-        projected.with_columns(lags)
-        .unpivot(
+        _lagged(projected, params.mix_window)         .unpivot(
             index=["team", "season", "week", "projected_value"],
             on=[f"lag{i}" for i in range(1, params.mix_window + 1)],
             variable_name="which", value_name="past_id",
@@ -348,9 +381,19 @@ def apply_to(states: pl.DataFrame, adjustment: pl.DataFrame) -> pl.DataFrame:
     — how much of an edge came from the QB layer is a question P4 will ask, and
     a rating that has silently absorbed it cannot answer.
     """
+    if "qb_adjustment" in states.columns:
+        raise ValueError(
+            "states already carries a qb_adjustment column. The join would "
+            "suffix the incoming one and fill_null would operate on the stale "
+            "column, silently discarding the real adjustment."
+        )
     if states.is_empty():
         return states.with_columns(pl.lit(0.0).alias("qb_adjustment"))
-    joined = states.join(adjustment, on=["team", "season", "week"], how="left")
+    # validate="m:1": duplicate (team, season, week) rows in `adjustment` would
+    # fan the states frame out and silently duplicate ratings. team_adjustment
+    # cannot produce duplicates, but a caller that concatenates two runs can.
+    joined = states.join(adjustment, on=["team", "season", "week"],
+                         how="left", validate="m:1")
     return joined.with_columns(
         pl.col("qb_adjustment").fill_null(0.0)
     ).with_columns(

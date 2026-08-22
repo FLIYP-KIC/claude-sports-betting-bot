@@ -40,7 +40,7 @@ Held out on 2021-2025, n=1,279:
     projection = last game's lead passer      +0.0013   <- what ships
     projection = the QB who actually started  +0.0078   <- ORACLE, a leak
 
-**Six sevenths of the value is locked behind knowing who starts.** That is not a failure
+**Five sixths of the value is locked behind knowing who starts** — (0.0078 − 0.0013)/0.0078 = 0.83. That is not a failure
 of the model; it is the measurement that tells us what the Tier B capture is worth and
 why P6 matters. The seam has to exist before that can be plugged in.
 
@@ -730,6 +730,56 @@ run is verified green.**
 ---
 
 ## Measured facts
+
+### 2026-08-21 — the P2c review: one latent defect that would have fabricated QB upgrades
+
+The completed adversarial review of the QB layer found **no live correctness defect**
+and confirmed point-in-time under truncation on real data — 2016-2020 adjustments
+bit-identical with and without the 2021-2025 rows. It killed 27 of 42 mutations. The 15
+that survived were the finding.
+
+**The one that mattered.** `team_adjustment` computed its lag columns — the entire "QB
+mix that built the rating" — on the result of a left join, **without re-sorting**. Polars
+documents join output order as unspecified and free to change "across Polars versions or
+even between different runs". Measured on the streaming engine, where the order does
+differ: **42.6% of team-weeks got a different adjustment**, the largest by **0.1777** —
+bigger than the largest legitimate adjustment in 27 seasons. KC 2023 week 9 went from
+exactly 0.0, Mahomes starting as usual, to a fabricated **+0.1777** upgrade, silently.
+
+Latent on today's eager path, armed by a polars upgrade rather than by anything in this
+repo. The sort is now in `_lagged`, extracted specifically so it can be tested — inline
+it was a no-op today and no test could tell whether it was there.
+
+**The filler fixture was inert at the numerator.** `_league(weeks, qb_epa=0.0)` was never
+called with a non-zero EPA, so every filler passer had `epa_sum` of exactly 0.0. That
+fixed the league-mean DENOMINATOR — which is why it de-vacuumed the earlier tests — while
+leaving the numerator dead. Dropping `.over("passer_player_id")` from the career sum, so
+every quarterback's "career" becomes a running total across ALL passers, therefore left
+all 19 tests green while taking adjustment std from 0.0106 to **1.0174 (96x)** and max
+|adj| from 0.150 to **7.98**. The filler now carries real EPA, and one test pins a
+hand-computed value.
+
+**`cpoe_value` was ~4.7x off, so `cpoe_weight` was a scale knob, not a blend.** Measured
+std: `epa_value` 0.0342 against `cpoe_value` 0.0073. Raising the weight mostly SHRANK the
+layer, which the grid's `scale` axis was simultaneously trying to set — so "the fit did
+not want CPOE" was confounded with "the fit reduced scale". Two further unit errors in
+the same three lines: `k` is a shrinkage in DROPBACKS but the denominator counted only
+CPOE-bearing plays (68.5% of them), and `cpoe_value` shrank toward 0 while `epa_value`
+shrank toward the league mean — real league CPOE is **+0.122**, not 0. The term is
+**removed** rather than shipped as a knob that is wrong when switched on; spec §4.2's CPOE
+input is recorded as unbuilt, with the units problem written down so a future attempt
+starts right.
+
+Also fixed: three of four `QbParams` were unpinned while the docstring claimed
+`fit.py`'s discipline — `mix_window` 8→40 and `scale` 0.5→2.0 each left the suite green.
+There is a `FITTED` record and a declared grid now. `apply_to` silently discarded the
+real adjustment when `states` already had a `qb_adjustment` column, and fanned the frame
+out on duplicate keys. `qb_values` returned a different schema on its empty path, so
+concatenating an empty result with a real one raised.
+
+**The docstring gave two different answers to the number the phase is justified on** —
+"six sevenths" and "about two thirds", 17 lines apart, from a duplicated paragraph. The
+arithmetic says **five sixths** (0.83). Corrected here and in the module.
 
 ### 2026-08-21 — three P2c defects the tests caught during construction, two of which moved the number
 
@@ -1575,7 +1625,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
-| P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1132 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
+| P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1142 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | Dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |

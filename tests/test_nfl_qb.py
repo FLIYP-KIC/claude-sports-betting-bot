@@ -20,13 +20,19 @@ def _value(frame, qb_id, season, week):
     return row["value"][0]
 
 
-def _league(weeks, qb_epa=0.0):
+def _league(weeks, qb_epa=0.3):
     """Filler dropbacks from other teams, so the league mean is not one player.
 
     Load-bearing in every fixture below. With a single quarterback he IS the
     league, every value collapses to 0.0, every adjustment collapses with it,
     and assertions about the adjustment pass no matter what the code does —
     which is exactly how four mutations survived the first version of this file.
+
+    The DEFAULT EPA IS NON-ZERO for the same reason, one level down. With
+    filler at exactly 0.0 the denominator was fixed but the numerator stayed
+    inert, so dropping `.over("passer_player_id")` from the career sum — which
+    makes every quarterback's "career" a running total across all passers, a
+    96x corruption on real data — still left every test green.
     """
     return [
         _plays([{"week": w, "qb_epa": qb_epa, "passer_player_id": f"LG{i}",
@@ -124,15 +130,84 @@ def test_shrinkage_must_be_positive():
         qb.QbParams(shrinkage=0.0)
 
 
-def test_cpoe_weight_is_bounded():
-    with pytest.raises(ValueError, match="cpoe_weight"):
-        qb.QbParams(cpoe_weight=1.5)
+def test_the_scale_must_be_a_real_positive_number():
+    with pytest.raises(ValueError, match="scale"):
+        qb.QbParams(scale=0.0)
+    with pytest.raises(ValueError, match="scale"):
+        qb.QbParams(scale=99.0)
 
 
-def test_the_fitted_cpoe_weight_is_zero():
-    """A 192-point grid including 0.25 and 0.5 chose 0.0. Recorded so the
-    default cannot drift to a value the fit never wanted."""
-    assert qb.QbParams().cpoe_weight == 0.0
+def test_the_shipped_defaults_are_what_the_fit_selected():
+    """Membership in a grid is not enough, and neither is a docstring.
+
+    `analysis/nfl/fit.py` records what its search chose so a default cannot
+    drift unwitnessed; this class claimed that discipline without it, and
+    mix_window 8 -> 40 and scale 0.5 -> 2.0 each left the whole suite green
+    while changing the real answer.
+    """
+    shipped = qb.QbParams()
+    assert shipped.shrinkage == qb.FITTED["shrinkage"]
+    assert shipped.mix_window == qb.FITTED["mix_window"]
+    assert shipped.scale == qb.FITTED["scale"]
+
+
+def test_every_shipped_default_lies_inside_the_grid_that_was_searched():
+    shipped = qb.QbParams()
+    assert shipped.shrinkage in qb.SHRINKAGE_GRID
+    assert shipped.mix_window in qb.MIX_WINDOW_GRID
+    assert shipped.scale in qb.SCALE_GRID
+
+
+def test_a_career_average_belongs_to_ITS_OWN_quarterback():
+    """Pinned to a hand-computed number, because every other value assertion
+    here is directional and a 96x corruption slipped through them all.
+
+    ZZZ throws 100 dropbacks at +1.0 EPA; AAA throws 100 at +0.5. Through
+    week 1 the league has thrown 200 for 150.0, so the week-2 league mean is
+    0.75. ZZZ's week-2 value is (100 + 800*0.75)/(100 + 800) - 0.75.
+
+    ZZZ deliberately does not sort first: a cumulative sum that forgot to
+    partition by passer would hand him AAA's dropbacks too.
+    """
+    plays = pl.concat([
+        _plays([{"week": w, "passer_player_id": "ZZZ", "qb_epa": 1.0}] * 100)
+        for w in (1, 2)
+    ] + [
+        _plays([{"week": w, "passer_player_id": "AAA", "qb_epa": 0.5,
+                 "posteam": "BUF", "defteam": "KC"}] * 100)
+        for w in (1, 2)
+    ])
+    values = qb.qb_values(qb.dropbacks(plays), qb.QbParams(shrinkage=800.0))
+    expected = (100.0 + 800 * 0.75) / (100 + 800) - 0.75
+    assert _value(values, "ZZZ", 2025, 2) == pytest.approx(expected, abs=1e-12)
+
+
+def test_the_league_mean_for_a_week_excludes_that_week():
+    """The guarantee league_epa's docstring spends nine lines defending, and
+    which nothing could see: at a quarterback's debut ps and pn are both 0, so
+    (0 + k*mean)/(0+k) - mean is 0.0 for ANY mean, and the debut assertion is
+    blind to it by construction.
+    """
+    plays = pl.concat([
+        _plays([{"week": 1, "qb_epa": 0.2}] * 100),
+        _plays([{"week": 2, "qb_epa": 9.0}] * 100),
+    ])
+    league = qb.league_epa(qb.dropbacks(plays))
+    week1 = league.filter(pl.col("week") == 1)["league"][0]
+    week2 = league.filter(pl.col("week") == 2)["league"][0]
+    assert week1 == pytest.approx(0.0), "week 1 has no earlier dropbacks"
+    assert week2 == pytest.approx(0.2), "week 2 must not contain week 2"
+
+
+def test_changing_a_week_does_not_change_its_own_league_mean():
+    def mean_at(week2_epa):
+        plays = pl.concat([
+            _plays([{"week": 1, "qb_epa": 0.2}] * 100),
+            _plays([{"week": 2, "qb_epa": week2_epa}] * 100),
+        ])
+        league = qb.league_epa(qb.dropbacks(plays))
+        return league.filter(pl.col("week") == 2)["league"][0]
+    assert mean_at(9.0) == pytest.approx(mean_at(-9.0))
 
 
 # ── who is projected to start ─────────────────────────────────────────────
@@ -199,7 +274,7 @@ def test_an_unchanged_starter_barely_moves_the_rating():
                        for w in range(1, 9)] + _league(range(1, 9)))
     values = qb.qb_values(qb.dropbacks(plays))
     kc = values.filter(pl.col("passer_player_id") == "QB1").sort("week")
-    assert kc["value"].max() > 0.15, (
+    assert kc["value"].max() > 0.05, (
         "fixture is degenerate — the quarterback is league-average, so a "
         "level-instead-of-difference bug would have nothing to expose"
     )
@@ -270,3 +345,129 @@ def test_an_empty_frame_produces_no_adjustment_rather_than_raising():
     """Before any game has been played is a real state, not an error."""
     assert qb.team_adjustment(_plays([]).clear()).height == 0
     assert qb.dropbacks(_plays([]).clear()).height == 0
+
+
+def test_applying_twice_raises_rather_than_discarding_the_adjustment():
+    """A stale column would win the fill_null and the real adjustment would
+    vanish with no error — on a public seam P4 is going to call."""
+    states = pl.DataFrame([{"season": 2025, "week": 2, "team": "KC",
+                            "rating": 0.10, "qb_adjustment": 0.0}])
+    adjustment = pl.DataFrame([{"team": "KC", "season": 2025, "week": 2,
+                                "qb_adjustment": -0.30}])
+    with pytest.raises(ValueError, match="already carries"):
+        qb.apply_to(states, adjustment)
+
+
+def test_a_duplicated_adjustment_row_raises_rather_than_fanning_out():
+    """Two rows for one team-week would duplicate the states row and hand the
+    backtest two ratings for one game."""
+    states = pl.DataFrame([{"season": 2025, "week": 2, "team": "KC", "rating": 0.10}])
+    doubled = pl.DataFrame([
+        {"team": "KC", "season": 2025, "week": 2, "qb_adjustment": -0.30},
+        {"team": "KC", "season": 2025, "week": 2, "qb_adjustment": 0.30},
+    ])
+    with pytest.raises(Exception):
+        qb.apply_to(states, doubled)
+
+
+def test_the_empty_and_populated_paths_share_a_schema():
+    """They did not, so concatenating an empty result with a real one raised
+    ShapeError — a public function contradicting itself.
+
+    The empty case here is the realistic one: a frame with a schema and rows,
+    none of which are dropbacks. A frame with no columns at all is a separate
+    branch, covered below.
+    """
+    empty = qb.qb_values(qb.dropbacks(_plays([{"play_type": "run"}] * 3)))
+    full = qb.qb_values(qb.dropbacks(_plays([{"qb_epa": 0.4}] * 20)))
+    assert empty.height == 0
+    assert empty.columns == full.columns
+    assert pl.concat([empty, full]).height == full.height
+
+
+def test_the_lags_are_taken_in_chronological_order_whatever_order_rows_arrive():
+    """The QB mix is built from these lags, and they come off a JOIN — whose
+    output order polars documents as unspecified and free to change between
+    versions or even between runs.
+
+    Measured on the streaming engine before the sort was added: 42.6% of
+    team-weeks got a different adjustment, the largest by 0.1777 — bigger than
+    the largest legitimate adjustment in 27 seasons. KC 2023 week 9 went from
+    exactly 0.0, Mahomes starting as usual, to a fabricated +0.1777 upgrade.
+    """
+    rows = pl.DataFrame([
+        {"team": "KC", "season": 2025, "week": w,
+         "passer_player_id": qbid, "projected_value": 0.0}
+        for w, qbid in ((1, "A"), (2, "A"), (3, "B"), (4, "B"))
+    ])
+    ordered = qb._lagged(rows, window=2)
+    # reverse(), not sample() — a random shuffle of four rows can return them
+    # in the original order, which is how the first version of this test
+    # passed against an unsorted implementation.
+    scrambled = qb._lagged(rows.reverse(), window=2)
+    assert ordered.equals(scrambled)
+    # week 3's most recent predecessor is week 2, whoever shuffled the input.
+    week3 = ordered.filter(pl.col("week") == 3)
+    assert week3["lag1"][0] == "A"
+    assert week3["lag2"][0] == "A"
+
+
+def test_no_quarterback_has_a_value_before_his_first_dropback():
+    """Carrying values forward must not become inventing them backward.
+
+    P6 reads qb_values directly to price a starter change, and a league-average
+    value for somebody with no NFL history at all is exactly the flattery the
+    abstention contract exists to prevent.
+    """
+    plays = pl.concat([
+        _plays([{"week": w, "passer_player_id": "EARLY", "qb_epa": 0.4}] * 40)
+        for w in (1, 2, 3, 4)
+    ] + [
+        _plays([{"week": 4, "passer_player_id": "LATE", "qb_epa": 0.4,
+                 "posteam": "BUF", "defteam": "KC"}] * 40)
+    ])
+    values = qb.qb_values(qb.dropbacks(plays))
+    late = values.filter(pl.col("passer_player_id") == "LATE")
+    assert late["week"].min() == 4, (
+        "LATE debuted in week 4 and must have no value dated before it"
+    )
+
+
+def test_the_mix_is_the_AVERAGE_of_the_trailing_starters_not_the_best_of_them():
+    """A max would let one good game in the window cancel a downgrade.
+
+    Two of the last four starts were a replacement level backup, so the mean
+    sits well below the best of them, and the adjustment for projecting that
+    backup again must reflect the mean.
+    """
+    rows = pl.DataFrame([
+        {"team": "KC", "season": 2025, "week": 5, "passer_player_id": "X",
+         "projected_value": 0.0},
+    ])
+    lagged = qb._lagged(rows, window=2)
+    assert "lag1" in lagged.columns and "lag2" in lagged.columns
+
+    plays = pl.concat(
+        [_plays([{"week": w, "passer_player_id": "GOOD", "qb_epa": 0.9}] * 60)
+         for w in (1, 2, 3, 4)]
+        + [_plays([{"week": w, "passer_player_id": "BAD", "qb_epa": -0.9}] * 60)
+           for w in (5, 6, 7)]
+        + _league(range(1, 9))
+    )
+    params = qb.QbParams(mix_window=4)
+    week7 = qb.team_adjustment(plays, params).filter(
+        (pl.col("week") == 7) & (pl.col("team") == "KC"))
+
+    # Pinned against the arithmetic, not a band. At week 7 the window holds
+    # weeks 3,4 (GOOD) and 5,6 (BAD); projecting BAD gives
+    #     mean: value(BAD) - (2*value(GOOD) + 2*value(BAD)) / 4
+    #     max:  value(BAD) -  value(GOOD)
+    # and the max version is twice as negative. A band wide enough to hold one
+    # holds the other, which is how this passed against a max.
+    values = qb.qb_values(qb.dropbacks(plays), params)
+    good = _value(values, "GOOD", 2025, 7)
+    bad = _value(values, "BAD", 2025, 7)
+    expected_mean = (bad - (2 * good + 2 * bad) / 4) * params.scale
+    expected_max = (bad - good) * params.scale
+    assert week7["qb_adjustment"][0] == pytest.approx(expected_mean, abs=1e-9)
+    assert expected_max < expected_mean - 0.01, "fixture cannot tell mean from max"
