@@ -20,6 +20,42 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-21 — P2c: the QB layer, and why most of its value is not backtestable
+
+`team_rating = non_qb_rating + qb_value` (spec §4.2) ships as a **difference**, never a
+level: `value(projected starter) − value(the QB mix that built the rating)`, both sides
+strictly earlier. An unchanged starter cancels to exactly 0.0, so the layer cannot
+double-count passing the team rating already contains.
+
+**The layer splits in two, and only one half is backtestable:**
+
+| | tier | status |
+|---|---|---|
+| how good is this quarterback | **A** — every dropback is game-dated | shipped, point-in-time |
+| who will start this game | **A** gives only "last game's starter", right **89.2%** | shipped |
+| | **B** — depth charts, injuries — the real answer | captured since 2026-08-20, owed to P6 |
+
+Held out on 2021-2025, n=1,279:
+
+    projection = last game's lead passer      +0.0013   <- what ships
+    projection = the QB who actually started  +0.0078   <- ORACLE, a leak
+
+**Six sevenths of the value is locked behind knowing who starts.** That is not a failure
+of the model; it is the measurement that tells us what the Tier B capture is worth and
+why P6 matters. The seam has to exist before that can be plugged in.
+
+The aggregate +0.0013 is the wrong way to read the layer. By how large the adjustment is:
+games where a quarterback changed (n=257) improve **+0.0078**; steady-starter games
+(n=1,022) move **+0.0001**. Inert where it should be inert, biting where designed — and
+only 32.5% of team-weeks get a non-zero adjustment at all.
+
+**Two spec inputs measured and not shipped.** CPOE: the 192-point grid included weights
+0.25 and 0.5 and chose **0.0** — it shares 67% of its variance with qb_epa and is null on
+31.5% of dropbacks. A draft-capital rookie prior: would serve the **1.2%** of
+lead-passer team-weeks with zero prior dropbacks, which shrinkage already sends to the
+league mean, at the cost of registering `load_draft_picks` and the leak surface P2b
+already declined.
+
 ### 2026-08-21 — P2b: the rating is a FILTER, and prior seasons decay rather than pool
 
 Layer 1a is no longer a batch fixed-point solve over whatever plays the caller passed
@@ -550,6 +586,17 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 ## Deferred / Owed
 
+### The Tier B starter projection — six sevenths of the QB layer's value
+**Owed by:** P6 (news triage, inactives handler) · **Spec:** §4.2, §6.4.1
+
+Measured 2026-08-21: projecting "last game's starter" is worth **+0.0013** held out,
+while knowing who actually starts is worth **+0.0078** — an oracle that is a leak in a
+backtest and simply the truth on a Wednesday. `analysis/nfl/qb.py` takes the projection
+as its own step precisely so a Tier B source can replace it without touching the value
+model. Depth charts and injuries have been captured daily since 2026-08-20; they become
+backtestable from the 2026 season and earn weight from forward CLV attribution before
+that.
+
 ### ✅ RESOLVED 2026-08-21 — the P2b fit.py review is done
 **Was owed by:** P2c. Completed on a re-run with its own worktree and the
 already-fixed findings ruled out, so its budget went to new ground. Verdict:
@@ -683,6 +730,49 @@ run is verified green.**
 ---
 
 ## Measured facts
+
+### 2026-08-21 — three P2c defects the tests caught during construction, two of which moved the number
+
+All three were found because a test **dictated a condition** instead of hoping a fixture
+produced one — the lesson this phase has now learned four times.
+
+**1. The league mean was not point-in-time.** `league_epa` averaged the whole frame, so
+appending one later week changed a quarterback's value three weeks earlier from 0.0 to
+0.87. The shrinkage term `k * mean` is weighted by `1/(pn + k)`, which differs per
+quarterback, so the mean does NOT cancel in the difference the adjustment takes.
+
+**2. The mix was valued as of THEN, which made the adjustment a level.** A career average
+grows as a quarterback throws, so his old values sit below his current one — and an
+UNCHANGED starter drew a persistent +0.06 to +0.08 every week, exactly the double-count
+that making this a difference was supposed to prevent. Valuing the trailing starters as
+of NOW makes an unchanged starter cancel to exactly 0.0.
+
+**Fixing 1 and 2 moved the honest gain from +0.0025 to +0.0013.** The earlier, better
+number was partly the double-counting artefact. Recorded as the correction it is.
+
+**3. A quarterback had a value only in weeks he actually threw**, so the projected
+starter's lookup returned null and the adjustment silently became 0.0 in precisely the
+benched-or-injured case the layer exists for. Values carry forward now, which is exact:
+a career-to-date average over strictly-earlier dropbacks is genuinely unchanged by a week
+he sat out.
+
+**Four mutations also survived the first version of the test file** — the leaking
+projection, the level-instead-of-difference, an ignored `scale`, and a row-order
+tie-break — every one because the fixture had a single quarterback who therefore WAS the
+league, making every value 0.0 and every assertion vacuous. The fixtures now assert they
+are non-degenerate before asserting behaviour.
+
+### 2026-08-21 — measured NFL quarterback facts
+
+| Fact | Value |
+|---|---|
+| `qb_epa` nulls on dropbacks | 0.0% (1 of 222,041) |
+| `cpoe` nulls on dropbacks | **31.5%** — must be counted separately |
+| lead passer's share of team dropbacks | median 1.000, p10 0.939 |
+| last game's starter starts again | **89.2%** (n=5,438) |
+| QB value spread, p90−p10 | **0.347** EPA/dropback |
+| corr(mean qb_epa, mean cpoe) | 0.819 across 175 QBs |
+| lead passers with 0 prior career dropbacks | 1.2% (4.4% under 50) |
 
 ### 2026-08-21 — fit.py was right; seven mutations of it left the suite green
 
@@ -1485,7 +1575,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
-| P2c | QB layer — `qb_epa`/`cpoe` verified present in pbp | not written | not started |
+| P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1132 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | Dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
