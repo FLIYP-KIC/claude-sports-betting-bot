@@ -50,10 +50,27 @@ a change has already happened and the filter has not fully caught up.
 
 TWO SPEC INPUTS MEASURED AND NOT SHIPPED:
 
-  CPOE — correlates 0.819 with mean qb_epa across the 175 QBs with 300+
-  dropbacks, so only ~33% of its variance is independent, and it is null on
-  31.5% of dropbacks. `cpoe_weight` exists and defaults to 0.0, the same
-  contract as config.BLEND_WEIGHTS: absent until fitted is the honest default.
+  CPOE — built correctly, measured properly, and the fit still does not want
+  it. Worth spelling out, because the FIRST answer here was not a finding at
+  all. The original term divided by a bare 100, which left cpoe_value 4.7x
+  smaller than epa_value, so raising `cpoe_weight` mostly shrank the whole
+  layer — something the grid's `scale` axis was independently setting. The two
+  were indistinguishable, and "the fit did not want CPOE" was unsupported.
+
+  Rebuilt: shrunk toward a point-in-time league CPOE (+0.1218, not zero),
+  converted by a measured CPOE_TO_EPA, and abstaining where there is no CPOE
+  at all. That puts the two signals within 1.22x of each other, so the weight
+  is a genuine blend, and 55% of CPOE is independent of qb_epa (corr 0.670
+  across the 197 qualifying QBs) — real signal on paper.
+
+  Searched as its own axis over {0, 0.15, 0.3, 0.5}, the tuning window still
+  picks **0.0**, declining monotonically as the weight rises (0.3613 / 0.3612 /
+  0.3609 / 0.3606). The HELD-OUT window would prefer 0.5 (0.3655 / 0.3660 /
+  0.3664 / 0.3668) — and we are not taking it. Selecting the weight the
+  holdout likes is the in-sample mistake this repo has already corrected twice,
+  and the whole spread is ±0.0013, comfortably inside noise. `cpoe_weight`
+  ships at 0.0 on the tuning window's answer, with the axis declared so a
+  future refit on more data can revisit it honestly.
 
   A DRAFT-CAPITAL ROOKIE PRIOR — would serve the 1.2% of lead-passer
   team-weeks whose quarterback has zero prior career dropbacks (4.4% under 50).
@@ -81,11 +98,24 @@ DROPBACK = "pass"
 SHRINKAGE_GRID = (100.0, 200.0, 400.0, 800.0)
 MIX_WINDOW_GRID = (3, 4, 6, 8)
 SCALE_GRID = (0.25, 0.5, 0.75, 1.0)
+CPOE_WEIGHT_GRID = (0.0, 0.15, 0.3, 0.5)
+
+# CPOE is a completion percentage; qb_epa is points per dropback. Blending
+# them needs a conversion, and the first attempt used a bare /100, which is a
+# unit change rather than a measured one. Across the 197 quarterbacks with 300+
+# dropbacks AND any CPOE data, sd(career qb_epa) is 0.1176 and sd(career CPOE)
+# is 3.8725, so the factor that puts them on the same footing is 0.03037 —
+# three times the /100 that shipped first. With the wrong factor `cpoe_weight`
+# was not a blend at all, it was a way of shrinking the whole layer, which the
+# `scale` axis of the grid was independently setting. The fit could not tell
+# the two apart, so "the fit did not want CPOE" was never a real finding.
+CPOE_TO_EPA = 0.03037
 
 FITTED = {
     "shrinkage": 800.0,
     "mix_window": 8,
     "scale": 0.5,
+    "cpoe_weight": 0.0,
     "tune": 0.3613,
     "holdout": 0.3655,
 }
@@ -107,6 +137,7 @@ class QbParams:
     shrinkage: float = FITTED["shrinkage"]     # dropbacks of prior a QB carries
     mix_window: int = FITTED["mix_window"]     # team-games of trailing QB mix
     scale: float = FITTED["scale"]             # how much of the delta lands
+    cpoe_weight: float = FITTED["cpoe_weight"]  # share of the blend CPOE takes
 
     def __post_init__(self) -> None:
         if self.shrinkage <= 0:
@@ -116,6 +147,10 @@ class QbParams:
             )
         if self.mix_window < 1:
             raise ValueError(f"mix_window must be >= 1, got {self.mix_window}")
+        if not 0.0 <= self.cpoe_weight <= 1.0:
+            raise ValueError(
+                f"cpoe_weight must be in [0, 1], got {self.cpoe_weight}"
+            )
         if not 0.0 < self.scale <= 4.0:
             raise ValueError(
                 f"scale must be in (0, 4], got {self.scale}. At 0 the layer is "
@@ -183,17 +218,27 @@ def league_epa(frame: pl.DataFrame) -> pl.DataFrame:
     """
     weekly = (
         frame.group_by(["season", "week"])
-        .agg(pl.col("epa_sum").sum().alias("s"), pl.col("plays").sum().alias("n"))
+        .agg(pl.col("epa_sum").sum().alias("s"), pl.col("plays").sum().alias("n"),
+             pl.col("cpoe_sum").sum().alias("cs"),
+             pl.col("cpoe_plays").sum().alias("cn"))
         .sort(["season", "week"])
     )
     return weekly.with_columns([
         (pl.col("s").cum_sum() - pl.col("s")).alias("prior_s"),
         (pl.col("n").cum_sum() - pl.col("n")).alias("prior_n"),
+        (pl.col("cs").cum_sum() - pl.col("cs")).alias("prior_cs"),
+        (pl.col("cn").cum_sum() - pl.col("cn")).alias("prior_cn"),
     ]).with_columns(
         pl.when(pl.col("prior_n") > 0)
         .then(pl.col("prior_s") / pl.col("prior_n"))
-        .otherwise(0.0).alias("league")
-    ).select("season", "week", "league")
+        .otherwise(0.0).alias("league"),
+        # Shrunk toward the league's OWN completion rate, not toward zero. The
+        # measured league mean CPOE is +0.1218, so shrinking to 0 was pulling
+        # every quarterback below average rather than toward it.
+        pl.when(pl.col("prior_cn") > 0)
+        .then(pl.col("prior_cs") / pl.col("prior_cn"))
+        .otherwise(0.0).alias("league_cpoe"),
+    ).select("season", "week", "league", "league_cpoe")
 
 
 def qb_values(frame: pl.DataFrame, params: QbParams | None = None) -> pl.DataFrame:
@@ -223,8 +268,29 @@ def qb_values(frame: pl.DataFrame, params: QbParams | None = None) -> pl.DataFra
     k = params.shrinkage
     mean = pl.col("league")
     epa_value = (pl.col("ps") + k * mean) / (pl.col("pn") + k) - mean
+
+    # Structurally identical to epa_value — shrunk toward a point-in-time
+    # league mean in the metric's own observation units — then converted to
+    # EPA-per-dropback footing so `cpoe_weight` is a genuine blend.
+    cpoe_mean = pl.col("league_cpoe")
+    cpoe_value = (
+        (pl.col("cs") + k * cpoe_mean) / (pl.col("cn") + k) - cpoe_mean
+    ) * CPOE_TO_EPA
+
+    # ABSTENTION, not a zero. CPOE does not exist in pbp before 2006 —
+    # measured coverage is 0.000 for 1999-2005 and ~0.90 after — and 35 of the
+    # 232 quarterbacks with 300+ career dropbacks have none at all. Blending a
+    # 0.0 in for them would read as "exactly league average" and dilute the EPA
+    # signal we do have, which is the flattery the abstention contract exists
+    # to prevent. With no CPOE evidence the value is pure EPA.
+    w = params.cpoe_weight
+    blended = (
+        pl.when(pl.col("cn") > 0)
+        .then((1.0 - w) * epa_value + w * cpoe_value)
+        .otherwise(epa_value)
+    )
     played = prior.with_columns(
-        epa_value.alias("value")
+        blended.alias("value")
     ).select("passer_player_id", "season", "week", "plays", "value")
     return _carry_forward(played, frame)
 

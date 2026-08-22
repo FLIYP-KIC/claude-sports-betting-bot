@@ -759,16 +759,27 @@ all 19 tests green while taking adjustment std from 0.0106 to **1.0174 (96x)** a
 |adj| from 0.150 to **7.98**. The filler now carries real EPA, and one test pins a
 hand-computed value.
 
-**`cpoe_value` was ~4.7x off, so `cpoe_weight` was a scale knob, not a blend.** Measured
+**`cpoe_value` was ~4.7x off, so `cpoe_weight` was a scale knob, not a blend — and the
+term has since been REBUILT and re-tested, see below.** Measured
 std: `epa_value` 0.0342 against `cpoe_value` 0.0073. Raising the weight mostly SHRANK the
 layer, which the grid's `scale` axis was simultaneously trying to set — so "the fit did
 not want CPOE" was confounded with "the fit reduced scale". Two further unit errors in
 the same three lines: `k` is a shrinkage in DROPBACKS but the denominator counted only
 CPOE-bearing plays (68.5% of them), and `cpoe_value` shrank toward 0 while `epa_value`
-shrank toward the league mean — real league CPOE is **+0.122**, not 0. The term is
-**removed** rather than shipped as a knob that is wrong when switched on; spec §4.2's CPOE
-input is recorded as unbuilt, with the units problem written down so a future attempt
-starts right.
+shrank toward the league mean — real league CPOE is **+0.122**, not 0. **Rebuilt rather than dropped**, because "the fit did not want CPOE" was never a
+supported finding: shrunk toward a point-in-time league CPOE (+0.1218, not zero),
+converted by a measured `CPOE_TO_EPA = 0.03037`, and abstaining where there is no CPOE
+at all — it does not exist in pbp before 2006 (coverage 0.000 for 1999-2005) and 35 of
+the 232 QBs with 300+ dropbacks have none. That brings the two signals within **1.22x**,
+so the weight is a genuine blend, and 55% of CPOE is independent of qb_epa.
+
+Searched as its own axis over {0, 0.15, 0.3, 0.5}, **the tuning window still picks 0.0**
+— declining monotonically (0.3613 / 0.3612 / 0.3609 / 0.3606) while the held-out window
+rises (0.3655 / 0.3660 / 0.3664 / 0.3668). **We take the tuning window's answer.**
+Selecting the weight the holdout prefers is precisely the in-sample mistake this repo has
+corrected twice, and the whole spread is ±0.0013. The difference from before is that this
+is now a real finding rather than a confounded one, and the axis is declared so a future
+refit on more data can revisit it honestly.
 
 Also fixed: three of four `QbParams` were unpinned while the docstring claimed
 `fit.py`'s discipline — `mix_window` 8→40 and `scale` 0.5→2.0 each left the suite green.
@@ -1625,7 +1636,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
-| P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1142 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
+| P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | Dynamic HFA | not written | not started |
 | P3 | Margin PMF, total distribution, derive all markets | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |

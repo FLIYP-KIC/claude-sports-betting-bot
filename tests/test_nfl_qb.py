@@ -471,3 +471,71 @@ def test_the_mix_is_the_AVERAGE_of_the_trailing_starters_not_the_best_of_them():
     expected_max = (bad - good) * params.scale
     assert week7["qb_adjustment"][0] == pytest.approx(expected_mean, abs=1e-9)
     assert expected_max < expected_mean - 0.01, "fixture cannot tell mean from max"
+
+
+# ── the CPOE term ─────────────────────────────────────────────────────────
+
+def test_cpoe_is_shrunk_toward_the_LEAGUE_rate_not_toward_zero():
+    """League mean CPOE is +0.1218, so shrinking to 0 pulled every
+    quarterback below average rather than toward it."""
+    plays = pl.concat([
+        _plays([{"week": w, "qb_epa": 0.0, "cpoe": 5.0}] * 60) for w in (1, 2, 3)
+    ] + [
+        _plays([{"week": w, "qb_epa": 0.0, "cpoe": 5.0, "passer_player_id": "LG",
+                 "posteam": "BUF", "defteam": "KC"}] * 60) for w in (1, 2, 3)
+    ])
+    values = qb.qb_values(qb.dropbacks(plays), qb.QbParams(cpoe_weight=1.0))
+    # Everyone completes at exactly the league rate, so nobody is above or
+    # below it. Shrinking toward 0 would make them all look above average.
+    assert _value(values, "QB1", 2025, 3) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_a_quarterback_with_no_cpoe_data_falls_back_to_pure_epa():
+    """CPOE does not exist in pbp before 2006 — measured coverage 0.000 for
+    1999-2005 — and 35 of the 232 QBs with 300+ career dropbacks have none.
+
+    Blending a 0.0 in for them would read as 'exactly league average' and
+    dilute the EPA signal we do have.
+    """
+    no_cpoe = [
+        _plays([{"week": w, "qb_epa": 0.6, "cpoe": None}] * 60)
+        .with_columns(pl.col("cpoe").cast(pl.Float64))
+        for w in (1, 2, 3)
+    ]
+    plays = pl.concat(no_cpoe + _league(range(1, 4)))
+    without_cpoe = qb.qb_values(qb.dropbacks(plays), qb.QbParams(cpoe_weight=0.0))
+    with_cpoe = qb.qb_values(qb.dropbacks(plays), qb.QbParams(cpoe_weight=0.9))
+    a = _value(without_cpoe, "QB1", 2025, 3)
+    b = _value(with_cpoe, "QB1", 2025, 3)
+    assert a == pytest.approx(b), (
+        "a quarterback with no CPOE evidence must be valued on EPA alone, not "
+        "dragged toward league average by a fabricated zero"
+    )
+    assert abs(a) > 0.01, "fixture is degenerate — QB1 is league-average on EPA"
+
+
+def test_the_two_signals_are_on_comparable_footing():
+    """Otherwise cpoe_weight is a scale knob, not a blend — which is exactly
+    what made the first measurement of it meaningless.
+
+    Measured across real QBs: sd(career qb_epa) 0.1176, sd(career CPOE)
+    3.8725, so the conversion is 0.03037 and not the bare 1/100 that shipped.
+    """
+    assert qb.CPOE_TO_EPA == pytest.approx(0.03037)
+    assert qb.CPOE_TO_EPA > 3 * 0.01, "a bare /100 leaves CPOE ~3x too small"
+
+
+def test_the_cpoe_weight_is_bounded():
+    with pytest.raises(ValueError, match="cpoe_weight"):
+        qb.QbParams(cpoe_weight=1.5)
+    with pytest.raises(ValueError, match="cpoe_weight"):
+        qb.QbParams(cpoe_weight=-0.1)
+
+
+def test_the_fitted_cpoe_weight_is_zero_and_the_axis_was_searched():
+    """0.0 is the TUNING window's answer, not an omission. The held-out window
+    would prefer 0.5 — taking that would be the in-sample mistake this repo
+    has already corrected twice."""
+    assert qb.QbParams().cpoe_weight == qb.FITTED["cpoe_weight"] == 0.0
+    assert 0.5 in qb.CPOE_WEIGHT_GRID, "the axis must actually have been searched"
+    assert len(qb.CPOE_WEIGHT_GRID) >= 3
