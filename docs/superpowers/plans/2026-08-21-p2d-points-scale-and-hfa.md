@@ -42,13 +42,14 @@ smaller than pure sampling scatter:
 | raw margin, tune 2016-20 | 10.75 | 12.36 | **−1.61** |
 | raw margin, holdout 2021-25 | 9.16 | 9.77 | **−0.61** |
 | raw margin, 2011-25 | 2.71 | 3.78 | **−1.07** |
-| **residual, tune 2016-20 excl 2020** | 10.04 | 12.18 | **−2.143** |
-| residual, holdout 2021-25 | 8.07 | 9.35 | **−1.282** |
+| **residual, tune 2016-20 excl 2020** | 10.04 | 11.42 | **−1.381** |
+| residual, holdout 2021-25 | 8.07 | 8.76 | **−0.698** |
 
-> The two residual rows are the shipped `margin.hfa_components`, and they first
-> read −1.92 and −1.14. Both estimator corrections found while building Task 3
-> — the finite-league factor and the home-only noise estimate — moved them
-> *further* from zero. The rows above are the corrected ones.
+> The two residual rows are the shipped `margin.hfa_components`, and they moved
+> **three times** before settling. −1.92 / −1.14 naively; −2.143 / −1.282 after
+> Task 3's finite-league factor and home-only noise estimate; −1.381 / −0.698
+> after Task 7 removed a bias in the sampling term. Negative throughout, which
+> is the only part the decision depended on.
 
 Corroborating: per-team HFA measured on tune predicts holdout at r=+0.22 on
 n=32 teams (~1.2 SE); the **market's own** per-team HFA is r=−0.12 tune to

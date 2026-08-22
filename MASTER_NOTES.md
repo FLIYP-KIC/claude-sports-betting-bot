@@ -33,7 +33,7 @@ documents for week 1.
 
 **And there is nothing dynamic to fit.** With team strength cancelled, the
 implied true between-team variance of HFA is **negative on both windows** —
-tune −2.143, holdout −1.282. The teams differ by *less* than chance alone would
+tune −1.381, holdout −0.698. The teams differ by *less* than chance alone would
 make them differ. The single most legible number: on the tuning window the
 decomposition ranks **NYJ top at +5.34 points and NYG bottom at −7.02**, and
 they play in the same building.
@@ -786,6 +786,67 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-22 — the HFA sampling term was biased, and the bias had already been measured and misread
+
+Found by adversarial review of the finished phase, then verified independently
+before acting on it.
+
+`hfa_components.observed` is the spread of the per-team values around **their
+own mean**, so what it carries is `mean(var(u_T)) − var(mean(u_T))`. `sampling`
+subtracted only the first term. One game's noise enters **two** teams'
+differences, so the second does not vanish, and `implied_true` came out
+systematically too negative — the estimator was reporting agreement between
+teams that was really the shared noise cancelling in the average.
+
+Monte Carlo, 600 replications at sd(noise)=14 against a dictated truth of
+exactly 0. The bias is `−(2/N) × sampling` at every N and every true variance:
+
+| N | shipped bias | corrected bias |
+|---|---|---|
+| 6 | −39.36 | +1.83 |
+| 12 | −6.63 | +0.57 |
+| 32 | **−0.94** | **−0.09** |
+| 32, true var 3.92 | −0.81 | +0.03 |
+
+On the real data:
+
+| window | shipped | corrected |
+|---|---|---|
+| tune | −2.143 | **−1.381** |
+| holdout | −1.282 | **−0.698** |
+
+**The decision does not move** — both stay negative, so no dynamic HFA ships
+either way. The magnitude moves by 36–46%, and so does the reading: roughly 40%
+of the negativity was the estimator, not the teams agreeing.
+
+**The bias had already been measured, and written down as noise.** A probe
+recorded "mean −0.708 at N=32", and the circulant test's docstring called it
+noise around zero. An unbiased estimator has mean 0 there. That −0.708 *was*
+this bias. Measuring with a broken instrument and keeping the conclusion — in
+the phase whose entire subject is that failure. **The number that looks like
+the centre of a noisy distribution is the first place to look for a bias.**
+
+Two more from the same review:
+
+- **Unsigned subtraction wraps.** `UInt8` predictions `[1,2,3]` against results
+  `[3,2,1]` reported `mae=85.33` where the truth is 1.333 — a number, in points,
+  off by 64×. An error is a signed quantity; `_errors` now casts to Float64.
+  Margins are whole numbers, so an unsigned column reaching a points metric is
+  not exotic.
+- **`margin.py`'s module docstring cited `+0.3650997432`** for the invariance
+  demonstration. That figure came from a run with pbp history from 2014; the
+  canonical one is `+0.3654997776`. This phase committed, in a docstring, the
+  exact unrecorded-input error it added a test to `qb.py` to prevent.
+
+**Five guards left the entire suite green when deleted**, and now do not:
+`margin.HOLDOUT_SEASONS` drifting from `fit.HOLDOUT_SEASONS` — the higher-stakes
+constant, and the one that would silently stop guarding a season if P3 moves the
+window; the `/2` in `league` and the `teams/(teams−1)` factor, both invisible
+because every fixture had a league constant of zero and real-data residuals
+average to near zero by construction; `MarginParams`' two validation branches;
+and the whole of `format_points_summary`. **A fixture set that never exercises a
+term protects nothing about it.**
+
 ### 2026-08-22 — the P2d leak guard could be switched off by transposing two arguments
 
 Found by probing the finished phase. `margin.fit_scale` raises if handed a game
@@ -845,8 +906,12 @@ cancelled by home-mean-minus-away-mean:
 
 | window | observed | sampling | implied true |
 |---|---|---|---|
-| tune 2016–2020 excl 2020 | 10.040 | 12.182 | **−2.143** |
-| holdout 2021–2025 | 8.066 | 9.348 | **−1.282** |
+| tune 2016–2020 excl 2020 | 10.040 | 11.421 | **−1.381** |
+| holdout 2021–2025 | 8.066 | 8.764 | **−0.698** |
+
+> **Corrected later the same day.** These first read −2.143 and −1.282, from a
+> `sampling` term that was itself biased. See the entry above; the conclusion
+> did not move, the magnitude did.
 
 Negative means the teams differ by **less** than sampling scatter alone would
 make them. Corroborating, from probes: per-team HFA on tune predicts holdout at
@@ -1723,9 +1788,11 @@ plan for the per-task walk (785 → 814 → 756).
 
 - **A variance decomposition over 32 team-means cannot be unit-tested with a
   random fixture.** Measured: under pure noise, single-seed `implied_true`
-  spans ±8 around a mean of −0.7, so `assert implied_true < 0` passes or fails
-  on the seed. `tests/test_nfl_margin.py` dictates a circulant shock pattern
-  instead, giving an exact expected answer. See Measured facts 2026-08-22.
+  spans ±8, so `assert implied_true < 0` passes or fails on the seed.
+  `tests/test_nfl_margin.py` dictates a circulant shock pattern instead, giving
+  an exact expected answer. **And the −0.7 that range was first reported around
+  was not its centre — it was a bias in the estimator.** See Measured facts
+  2026-08-22.
 
 - **RULE (enforced, not advisory): NFL code may not read a naive clock.**
   `tests/test_nfl_utc_discipline.py` AST-scans every NFL module and FAILS the build on
@@ -1846,7 +1913,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
-| P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1174 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
+| P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1179 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
 | P3 | Margin PMF, total distribution, derive all markets — inherits P2d's fitted conditional mean and points metric | not written | not started |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
