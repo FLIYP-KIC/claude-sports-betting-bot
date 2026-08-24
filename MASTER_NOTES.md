@@ -786,6 +786,100 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-08-24 — `spread_line` is a CLOSING line, and it is published before kickoff
+
+**Open question 2, closed.** Not by inference: `nflverse/nfldata` — the repository
+that publishes the very `games.csv` that `load_schedules()` serves — publishes
+`data/closing_lines.csv` and `data/initial_lines.csv` beside it. So the question
+is a join.
+
+| Comparison | n | exact | mean \|diff\| | MAE vs realised margin |
+|---|---|---|---|---|
+| `spread_line` vs `closing_lines.csv` (2006–2018, home SPREAD side) | 3,368 | 67.31% | 0.2295 | **10.4374** vs 10.4388 |
+| `spread_line` vs `initial_lines.csv` (Westgate openers, 2021) | 272 | 6.25% | 3.3989 | **10.7812** vs 11.1949 |
+
+Against the closing series the disagreement is a **rounding** signature — 0
+(n=2,267), +0.5 (443), −0.5 (359), 91.12% within a half point, 97.15% within a
+point — and predictive accuracy is identical to **0.0015 points of MAE**.
+Against the opening series it disagrees 93.75% of the time by a mean of 3.40
+points and is **0.41 MAE / 0.51 RMSE better**. An opening line is measurably
+worse than a closing line. This one is not.
+
+**And it is populated BEFORE kickoff.** Of 272 unplayed 2026 games, 112 carry a
+`spread_line` — weeks 1–13 in full plus four week-16 games, exactly the horizon
+books have posted. 27 of 28 seasons carry zero nulls; only the in-progress 2026
+does. So for a completed game the stored value is the last pre-kickoff quote,
+and for an upcoming game it is a live one.
+
+Three consequences:
+
+1. **Conditioning the margin PMF's SHAPE on the spread is legitimate** (spec
+   §4.3) — it is knowable before kickoff in the backtest and in production
+   alike. Conditioning the MEAN on it is not, and P3 closes that structurally.
+2. **P2d's market benchmark is a hard one.** "The market is 0.57 points better
+   per game" is measured against a closing line, not a soft opener. It stands.
+3. **There is a train/serve skew, and it is bounded.** The backtest conditions
+   on a settled close; picks-morning conditions on a line hours-to-days from
+   closing. Sub-point — which is why the shape must be smooth in the
+   conditioning variable rather than read off hard-edged bands.
+
+Reproduce: `curl -sL https://raw.githubusercontent.com/nflverse/nfldata/master/data/closing_lines.csv`,
+join `alt_game_id` → `game_id`, keep the row whose `side` is `home_team`, and
+compare against `-line` (a favourite's own line is negative; nflverse's
+`spread_line` is positive when home is favoured).
+
+### 2026-08-24 — the key-number table includes POSTSEASON, and \|7\| has since decayed
+
+The 2026-08-15 entry below records "2002–2025, n=6,499" without the condition
+that produced it. Measured: **all six percentages reproduce exactly only with
+postseason games INCLUDED.** Regular season alone is n=6,223 — |3| 14.82%,
+|7| 9.08%. The gate quotes those figures, and the evaluation set
+(`backtest.evaluation_games`: REG, weeks 2–18) is a different population again:
+
+| Window | n | \|3\| | \|7\| | \|6\| | \|10\| | \|4\| | \|14\| | sd |
+|---|---|---|---|---|---|---|---|---|
+| 2002–2025, all game types (the notes' figure) | 6,499 | 14.94% | 9.02% | 6.22% | 5.45% | 4.95% | 4.91% | — |
+| 2002–2025 REG only | 6,223 | 14.82% | 9.08% | 6.19% | 5.54% | 4.95% | 4.85% | 14.642 |
+| 2002–2020 REG (shape pool) | 4,864 | 14.86% | 9.46% | 6.00% | 5.76% | 4.91% | 5.02% | 14.768 |
+| 2016–2020 REG (tune era) | 1,280 | 14.22% | 9.38% | 6.56% | 4.84% | 4.30% | 5.86% | 14.231 |
+| **2021–2025 REG wk≥2 — THE BENCHMARK SET** | **1,279** | **15.01%** | **7.82%** | **6.65%** | **5.00%** | **5.00%** | **4.30%** | **14.233** |
+
+**The 7-spike fell 1.6 points, a 17% relative decline**, while |3| did not move.
+A shape fitted on a long window (2002–2020, |7| = 9.46%) and checked against the
+gate as originally written (9.02%) would **pass the gate while being
+miscalibrated on the holdout by 1.6pp.**
+
+So the P3 gate is restated against the window it is scored on. And distribution
+shape is NOT uniformly era-stable: dispersion is (14.77 → 14.23), the |7| spike
+is not. Any claim that shape tolerates more history than team strength has to be
+made per-quantity, and measured.
+
+### 2026-08-24 — σ ≈ 14.2 is the UNCONDITIONAL sd; the PMF's σ is ≈ 13.2
+
+The 2026-08-15 entry below and spec §10.2 both record σ(margin) ≈ 14.21. That is
+the sd of the **raw** margin. A PMF's σ is the sd around a **conditional mean**,
+and it is smaller: market residuals (`result − spread_line`) over 1999–2020 have
+sd **13.3207** (n=5,608, mean −0.0264, excess kurtosis **+0.2466**), and P2d's
+own model RMSE is 13.2453.
+
+Importing 14.21 as the PMF's σ makes every distribution **≈7% too wide**, which
+understates every edge and misprices every alternate line and teaser. Recorded
+because it is exactly the number a later phase lifts out of a notes file without
+its conditions.
+
+Two shape facts from the same pass, both on 1999–2020 market residuals:
+
+- **Near-Normal tails.** Excess kurtosis +0.2466, so a Normal base needs no
+  apology; a fat-tailed base is a refinement to report, not an assumption.
+- **Dispersion barely moves with context; the key numbers move a lot.**
+  sd(resid) by |spread| band: 13.507 (0–2.5), 13.400 (3–3.5), 12.890 (4–6.5),
+  13.771 (7–9.5), 12.986 (10+) — non-monotone, range 0.88. Raw |3| frequency
+  over the same bands: 14.56%, **17.90%**, 15.23%, 14.24%, **11.25%**. Spec
+  §4.3's "σ is a function of the total" may not exist — sd by total band is
+  13.237 / 13.102 / 13.740 / 13.103, also non-monotone. Its "key numbers matter
+  less in blowout spots" plainly does.
+
+
 ### 2026-08-22 — every fixture was a balanced round robin, and three terms hid behind that
 
 A systematic mutation sweep of `hfa_components` — twelve mutations, full suite
@@ -1944,7 +2038,7 @@ plan for the per-task walk (785 → 814 → 756).
 | # | Question | Resolved by | Status |
 |---|---|---|---|
 | 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | resolved 2026-08-16 — Pinnacle PRESENT |
-| 2 | Is `load_schedules().spread_line` the closing or opening line? | **Re-pointed at P3** 2026-08-24 — P1 closed without answering it, and it stopped being cosmetic: spec §4.3 conditions the margin PMF **on the spread**, so the answer decides what the conditioning variable actually is. It is also the benchmark P2d reports against (market MAE 9.766). A closing line is knowable before kickoff and legitimate to condition on; an opening line is a different object and would make the benchmark softer than claimed. | open — **blocks P3 task 1** |
+| 2 | Is `load_schedules().spread_line` the closing or opening line? | **P3** 2026-08-24 — settled by joining nfldata's own `closing_lines.csv` and `initial_lines.csv`, which it publishes beside the `games.csv` that `load_schedules()` serves. | resolved 2026-08-24 — **CLOSING**, and published before kickoff. Agrees with the closing series 91.1% within a half point at identical accuracy (MAE 10.4374 vs 10.4388); disagrees with Westgate's openers 93.8% of the time and beats them by 0.41 MAE. See Measured facts. |
 | 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
 | 4 | Should the pre-2026 Tier B baseline be backfilled? Buys nothing for modelling (still barred from folds) but gives a diff baseline. | **P1a** | resolved 2026-08-18 — **yes, ran it.** 2,708,405 rows across 2002–2025, 23 MB, in `data/nfl/backfill/` |
 
@@ -1968,7 +2062,8 @@ plan for the per-task walk (785 → 814 → 756).
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1182 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
-| P3 | Margin PMF, total distribution, derive all markets — inherits P2d's fitted conditional mean (`margin.MarginParams`) and points metric (`backtest.mae/rmse`) | not written | not started — **gate:** PMF reproduces the \|3\| (14.94%) and \|7\| (9.02%) spikes, and ML/spread prices are provably consistent by construction |
+| P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | in progress — **gate restated 2026-08-24:** the averaged PMF reproduces the key-number frequencies **of the games it is scored on** (holdout: \|3\| 15.01%, \|7\| 7.82%, n=1,279), not the 2002–2025 all-game-types figures, which the holdout era no longer matches; and ML/spread prices are provably consistent by construction |
+| P3b | Total distribution and the joint over (home_score, away_score) — team totals, alt totals, and the correlation SGP needs | not written | not started — split out of P3 2026-08-24. P2 built no total MEAN, so a total distribution today would be centred on `total_line` and price zero edge by construction, and it needs its own key numbers (41, 43, 44, 47). That is a modelling phase, not a corollary |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
 | P6 | News triage, inactives handler, runbook | not written | not started |
