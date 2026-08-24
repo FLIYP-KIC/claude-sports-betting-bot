@@ -1944,7 +1944,7 @@ plan for the per-task walk (785 → 814 → 756).
 | # | Question | Resolved by | Status |
 |---|---|---|---|
 | 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | resolved 2026-08-16 — Pinnacle PRESENT |
-| 2 | Is `load_schedules().spread_line` the closing or opening line? Affects how the backtest reads its own baseline. | Sample cross-check in **P1** | open |
+| 2 | Is `load_schedules().spread_line` the closing or opening line? | **Re-pointed at P3** 2026-08-24 — P1 closed without answering it, and it stopped being cosmetic: spec §4.3 conditions the margin PMF **on the spread**, so the answer decides what the conditioning variable actually is. It is also the benchmark P2d reports against (market MAE 9.766). A closing line is knowable before kickoff and legitimate to condition on; an opening line is a different object and would make the benchmark softer than claimed. | open — **blocks P3 task 1** |
 | 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
 | 4 | Should the pre-2026 Tier B baseline be backfilled? Buys nothing for modelling (still barred from folds) but gives a diff baseline. | **P1a** | resolved 2026-08-18 — **yes, ran it.** 2,708,405 rows across 2002–2025, 23 MB, in `data/nfl/backfill/` |
 
@@ -1968,7 +1968,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1182 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
-| P3 | Margin PMF, total distribution, derive all markets — inherits P2d's fitted conditional mean and points metric | not written | not started |
+| P3 | Margin PMF, total distribution, derive all markets — inherits P2d's fitted conditional mean (`margin.MarginParams`) and points metric (`backtest.mae/rmse`) | not written | not started — **gate:** PMF reproduces the \|3\| (14.94%) and \|7\| (9.02%) spikes, and ML/spread prices are provably consistent by construction |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
 | P6 | News triage, inactives handler, runbook | not written | not started |
