@@ -1854,17 +1854,26 @@ plan for the per-task walk (785 → 814 → 756).
   cadence (P2b-0, would have silently halved the preseason rate). **When a date crosses
   the store boundary, normalise to UTC on both sides.**
 
-- **`com.amilli.nfl-capture` is LOADED in production but is not in
-  `install_launchd.sh`'s `LABELS` array.** Measured 2026-08-20: `launchctl list`
-  shows all six jobs; the job ran at 08:00 that day, exit 0. MASTER_NOTES and
-  CLAUDE.md both said "committed, not installed" — both were wrong, because
-  `install_all()` globs `"$PLIST_SRC_DIR"/*.plist` with no filtering while
-  `print_status` and `--uninstall` iterate `LABELS`. So the glob installed it
-  and the array cannot see it: it is **invisible to status and orphaned on
-  uninstall** — the script's own comment names this as what happened to
-  close-capture before 2026-07-17. Fix by adding the label to `LABELS`, or by
-  moving the plist out of `scripts/launchd/` if it is not wanted yet. Not done
-  here: whether NFL capture should run is the NFL workstream's call.
+- **✅ FIXED — `install_launchd.sh`'s `LABELS` array no longer hand-lists jobs.**
+  It once did, while `install_all()` globbed `"$PLIST_SRC_DIR"/*.plist` with no
+  filtering — so the glob installed a plist the array could not see, leaving it
+  **invisible to status and orphaned on uninstall**. That bit `nfl-capture`
+  (measured 2026-08-20) and `close-capture` before it (2026-07-17). `LABELS` is
+  now BUILT by globbing the same directory, so install, status and uninstall
+  cannot disagree by construction. Verified 2026-08-24: all eight plists are
+  loaded and every installed copy is byte-identical to the repo's.
+  **The lesson survives the fix** — two code paths enumerating the same set by
+  different means will drift, and the drift is silent in the direction that
+  matters. Derive the second from the first.
+
+- **A plist being *committed* tells you nothing about whether it is *loaded*.**
+  This repo has now been wrong in both directions: notes claiming "not
+  installed" for jobs that were running daily (nfl-futures and the retimed
+  digest-noon, both corrected 2026-08-24), and notes claiming installed for
+  jobs that were not. `launchctl list | grep amilli` is the only answer, and
+  `launchctl print gui/$(id -u)/<label>` gives `runs` and `last exit code` when
+  a zero-byte log leaves it ambiguous — a job that runs and prints nothing
+  looks identical to a job that never fired.
 
 - **`scripts/plan_task_diff.py` will not see a plan written by the `writing-plans`
   skill without two edits.** Its `TASK_HEADING` regex is `^##\s+Task`, so the
@@ -1952,10 +1961,10 @@ plan for the per-task walk (785 → 814 → 756).
 | P1a-2 | Capture surface expansion — 8 → 18 tables, 7 captured daily | [plan](docs/superpowers/plans/2026-08-18-p1a2-capture-surface-expansion.md) | **complete** 2026-08-19 (852 → 862 tests) |
 | P1a-3 | Snapshot store hardening — atomic writes, honest staleness, typed empty read, partition pruning, isolated write failures | [plan](docs/superpowers/plans/2026-08-19-p1a3-snapshot-store-hardening.md) | **complete** 2026-08-19 (862 → 877 tests) |
 | P1b | Feature store `as_of(game_id, ts)`, column-leak allowlist, leakage/point-in-time/import-boundary gates | [plan](docs/superpowers/plans/2026-08-20-p1b-feature-store.md) | **complete** 2026-08-20 (877 → 916 tests) |
-| P1 (rest) | MLB cadence **retiming** (not a trim — see Decisions) — second pass 09:00 → 11:00 local, launchd invariant tests | [spec](docs/superpowers/specs/2026-08-20-mlb-cadence-retiming-design.md) · [plan](docs/superpowers/plans/2026-08-20-mlb-cadence-retiming.md) | **complete** 2026-08-20 (921 → 941 tests); plist committed, **not installed** |
+| P1 (rest) | MLB cadence **retiming** (not a trim — see Decisions) — second pass 09:00 → 11:00 local, launchd invariant tests | [spec](docs/superpowers/specs/2026-08-20-mlb-cadence-retiming-design.md) · [plan](docs/superpowers/plans/2026-08-20-mlb-cadence-retiming.md) | **complete** 2026-08-20 (921 → 941 tests); plist **installed and live** — `digest-noon` fires at the retimed 11:00 local, verified 2026-08-24 |
 | P2 | State-space team ratings, QB layer, dynamic HFA | not written | P2a–P2d complete; **dynamic HFA measured and rejected**, see Decisions 2026-08-22 |
 | P2a | Opponent-adjusted EPA/SR rating core, point-in-time | [plan](docs/superpowers/plans/2026-08-20-p2a-epa-ratings-core.md) | **complete** 2026-08-20 (941 → 963 tests, rebased onto #21) |
-| P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist committed, **not installed** |
+| P2b-0 | Preseason market capture — SB futures as a Tier B market prior, + enforced UTC rule | — | **complete** 2026-08-21 (974 → 998 tests); plist **installed and live** — `nfl-futures` fires 08:15 local, verified 2026-08-24 |
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1182 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |

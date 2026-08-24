@@ -115,18 +115,26 @@ Streamlit app. Three tabs: Performance (bankroll chart + sport P&L), All Bets (s
 
 Production runs entirely from this checkout on the Mac via launchd
 (`scripts/launchd/*.plist`, installed by `scripts/install_launchd.sh`). All
-six committed plists are loaded — verified 2026-08-20 with `launchctl list`.
-Times are the Mac's LOCAL clock — launchd has no timezone field, so the ET
-targets are hand-converted in each plist's header:
+**eight** committed plists are loaded, and each installed copy is byte-identical
+to the one in this repo — verified 2026-08-24 with `launchctl list` and a
+`diff` of every plist against `~/Library/LaunchAgents/`. Times are the Mac's
+LOCAL clock — launchd has no timezone field, so the ET targets are
+hand-converted in each plist's header:
 
 | Job | Local time | Action |
 |---|---|---|
 | `com.amilli.picks-morning` | 07:00 daily | `run_daily.py` — picks, digest, Sheets sync |
+| `com.amilli.nfl-capture` | 08:00 daily | `nfl_capture.py` — Tier B snapshots |
+| `com.amilli.nfl-futures` | 08:15 daily | `nfl_futures_capture.py` — Super Bowl futures, the Tier B market prior |
+| `com.amilli.nfl-backup` | 08:30 daily | `backup_nfl_store.py` — verified mirror of `data/nfl/raw/` to iCloud |
 | `com.amilli.digest-noon` | 11:00 daily | `run_daily.py` — second pass, timed for confirmed MLB starters |
-| `com.amilli.nfl-capture` | 08:00 daily | `nfl_capture.py` — Tier B snapshots (loaded, but **absent from `install_launchd.sh` LABELS** — see Gotchas) |
 | `com.amilli.close-capture` | 15:45 daily | `capture_closing.py` — CLV close leg (silent) |
 | `com.amilli.autograde-nightly` | 22:30 daily | `auto_grade.py` — grade, snapshot, Sheets results |
 | `com.amilli.weekly-summary` | Mon 07:30 | `weekly_summary.py` |
+
+The three NFL jobs run back-to-back on purpose: capture writes the day's
+snapshots, futures adds the market prior, and only then does the backup mirror
+what is on disk. Backing up before the write would verify yesterday.
 
 Logs live in `~/Library/Logs/amilli/` — never move them under `~/Documents`,
 which TCC blocks, silently killing the jobs.
