@@ -498,3 +498,83 @@ def test_bands_shrink_toward_the_POOLED_profile_not_toward_FLAT():
             f"band at {conditioner} lost the pooled spike, so it is shrinking "
             "toward flat rather than toward the pooled profile"
         )
+
+
+# --- FITTED: the promoted numbers, and the conditions that produced them ------
+
+def test_fitted_records_the_form_and_the_window_not_only_the_scores():
+    """A number without the conditions that produced it is not a measurement.
+
+    P2a's 0.2596 could not be reproduced, P2c's 0.3655 depended on a history
+    window nobody wrote down, and P2d measured its own estimator's bias and
+    filed it as noise. This asserts the conditions are present, so a later
+    edit that trims FITTED to the "interesting" numbers fails.
+    """
+    for key in ("lookback", "conditioning", "shrinkage", "band_edges",
+                "fit_seasons", "fit_n", "holdout_n"):
+        assert key in distribution.FITTED, key
+    assert distribution.FITTED["fit_seasons"][1] < 2021, (
+        "the shape was fitted into the holdout"
+    )
+
+
+def test_the_fitted_form_is_one_the_driver_can_actually_produce():
+    """Guards a hand edit that drifts away from the grid that was searched."""
+    from scripts.nfl_distribution_fit import (
+        BAND_EDGES, CONDITIONING, LOOKBACKS, SHRINKAGES,
+    )
+    assert distribution.FITTED["lookback"] in LOOKBACKS
+    assert distribution.FITTED["conditioning"] in CONDITIONING
+    assert distribution.FITTED["shrinkage"] in SHRINKAGES
+    assert distribution.FITTED["band_edges"] == BAND_EDGES
+
+
+def test_the_key_tilt_is_worth_far_more_than_the_conditioning_is():
+    """What P3 actually contributes, stated as an ordering so it cannot rot.
+
+    The tilt moves P(|3|) from 4.91% to 14.42% against a realised 15.01% — a
+    Normal is wrong by a factor of three at the single most important line in
+    the sport. Conditioning the shape on the market spread is worth far less,
+    which matters because that is the part borrowed from the market.
+    """
+    fitted = distribution.FITTED
+    tilt = fitted["holdout_crps_no_tilt"] - fitted["holdout_crps"]
+    assert tilt > 0.15
+    assert fitted["spike_3"] > 2.5 * fitted["spike_3_no_tilt"]
+
+
+def test_the_model_still_loses_to_the_market_and_says_so():
+    """P2d found the same gap on points. A phase that quietly stopped
+    recording it would be a phase that started flattering itself."""
+    fitted = distribution.FITTED
+    assert fitted["holdout_crps"] > fitted["holdout_crps_market"]
+    assert fitted["holdout_crps_model_point_mass"] > (
+        fitted["holdout_crps_market_point_mass"])
+
+
+def test_the_crps_gain_over_the_point_mass_is_the_HEDGING_BONUS_not_skill():
+    """1/sqrt(2) = 0.7071 for any calibrated forecast. Measured: 0.7096.
+
+    Pinned because an earlier draft of scoring.py's docstring presented this
+    ratio as evidence the distribution beat the point estimate. It is
+    arithmetic. If this ever drifts far from 0.7071 the model has become badly
+    miscalibrated, which is the only thing the comparison can actually detect.
+    """
+    fitted = distribution.FITTED
+    ratio = fitted["holdout_crps"] / fitted["holdout_crps_model_point_mass"]
+    assert ratio == pytest.approx(1 / math.sqrt(2), abs=0.02)
+
+
+def test_the_SEVEN_spike_misses_and_the_reason_is_recorded_not_hidden():
+    """Every pre-holdout window sits near 9.4% and the holdout is 7.82%, so no
+    training data available to this phase can predict it. Asserted as a FACT
+    about the shipped numbers, so a later run that quietly starts passing has
+    to explain what changed."""
+    fitted = distribution.FITTED
+    assert fitted["spike_7"] > 0.088, (
+        "the fitted |7| mass now sits below the pre-holdout era's ~9.4%; "
+        "either the window moved or the tilt stopped being faithful"
+    )
+    assert abs(fitted["spike_3"] - 0.1501) < 0.01, (
+        "|3| no longer reproduces the benchmark window it is scored on"
+    )

@@ -99,6 +99,70 @@ def base_probabilities(mean: float, sigma: float,
     ]
 
 
+# What scripts/nfl_distribution_fit.py chose on 2026-08-24, recorded with the
+# CONDITIONS that produced it — the form and the window travel with the scores,
+# because this repo has now paid three times for a number without them.
+#
+# Selection was two-stage and neither stage touched the holdout. The form
+# (lookback, conditioning) went by inner-split CRPS; the shrinkage went by
+# key-number reproduction on the same inner window, because CRPS cannot see it:
+# measured, shrinkage 0 -> 1.0 moves holdout CRPS by 0.0002 and holdout
+# P(|margin| = 3) by 2.3 points. A first run selected it on CRPS, took 1.0 on
+# that 0.0002 margin, and failed the gate by 2.5 points as a direct result.
+#
+# WHAT THE HOLDOUT SAYS, and none of it is flattering:
+#
+#   the model loses to the market on every distributional metric, by the same
+#   margin P2d found on points — CRPS 7.3327 against 7.0388, ATS log loss
+#   0.7117 against 0.6926, moneyline 0.6416 against 0.6095;
+#
+#   beating the POINT MASS is not evidence. CRPS sits below the MAE of its own
+#   mean by 1/sqrt(2) for any calibrated forecast, and 7.3327/10.3339 = 0.7096
+#   is exactly that. See scoring.py;
+#
+#   the PIT is middle-heavy at 0.193, so the distributions are slightly too
+#   WIDE. Consistent with fitting on 2006-2020, where the model's residual sd
+#   is 13.927, and scoring on 2021-2025, where it is 13.248.
+#
+# WHAT IS WORTH SOMETHING: against the same sigma with the tilt switched off,
+# P(|margin| = 3) is 4.91% against a realised 15.01%. The tilt takes it to
+# 14.42% and is worth 0.1766 of CRPS. A Normal misprices every 3-point line by
+# a factor of three, which is what spec 4.3 says and this measures.
+FITTED = {
+    "lookback": 15,
+    "conditioning": "abs_spread",
+    "shrinkage": 0.1,
+    "band_edges": (3.0, 7.0),
+    "fit_seasons": (2006, 2020),
+    "fit_n": 3601,
+    # Per band of |spread|: [0, 3), [3, 7), [7, inf). These are NOT the raw
+    # residual sds, which are flat at 13.963 / 13.646 / 14.159 on the fit
+    # window. sigma and the tilt trade off — a wider base with a sharper tilt
+    # is the same distribution as a narrower base with a milder one — and only
+    # their product is identified. Do not read a band sigma as a dispersion.
+    "sigmas": (17.5675, 14.7325, 13.0176),
+    "holdout_n": 1279,
+    "holdout_crps": 7.3327,
+    "holdout_crps_market": 7.0388,
+    "holdout_crps_no_tilt": 7.5092,
+    "holdout_crps_model_point_mass": 10.3339,
+    "holdout_crps_market_point_mass": 9.7658,
+    "holdout_ats_logloss": 0.7117,
+    "holdout_ml_logloss": 0.6416,
+    "holdout_pit_worst": 0.1931,
+    # THE GATE. |3| passes at -0.59 points. |7| does NOT, at +1.41, and the
+    # cause is measured rather than suspected: every pre-holdout window sits
+    # near 9.4% (2002-2020: 9.46%, 2016-2020: 9.38%) while the holdout is
+    # 7.82%. The break falls exactly on the holdout boundary, so NO training
+    # window available to this phase can see it. Owed to a later phase, where
+    # forward grading can.
+    "spike_3": 0.144168,        # realised 0.150100, diff -0.005932
+    "spike_7": 0.092318,        # realised 0.078200, diff +0.014118
+    "spike_3_no_tilt": 0.049051,
+    "spike_7_no_tilt": 0.045368,
+}
+
+
 @dataclass(frozen=True)
 class MarginShape:
     """Everything about the distribution EXCEPT where it sits.

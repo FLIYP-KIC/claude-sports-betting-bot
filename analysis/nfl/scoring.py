@@ -14,9 +14,27 @@ For a point mass at mu,
     CRPS(delta_mu, y) = |mu - y|
 
 exactly — so P2d's held-out MAE of 10.3339 IS the CRPS of the degenerate
-forecast, and any distribution scoring below 10.3339 is strictly better than
-the point estimate it replaces. A log score has no such bridge: it is infinite
-on a point mass and cannot be compared to anything P2d reported.
+forecast, and the two phases' numbers sit on one axis. A log score has no such
+bridge: it is infinite on a point mass and cannot be compared to anything P2d
+reported.
+
+BUT BEATING THE POINT MASS IS NOT A RESULT, and an earlier draft of this
+docstring said it was. For a CORRECTLY CALIBRATED forecast,
+
+    E|Y - mu|           = sigma * sqrt(2/pi) = 0.7979 sigma
+    E[CRPS(N(mu,s), Y)] = sigma / sqrt(pi)   = 0.5642 sigma
+
+so CRPS is BELOW the MAE of its own mean by a factor of 1/sqrt(2) = 0.7071,
+for every distribution, as arithmetic rather than as skill. Measured on the
+2026-08-24 holdout run: the model's point mass scores 10.3339 and its PMF
+scores 7.3330, a ratio of 0.7096 — essentially all of that "improvement" is
+the hedging bonus a proper score gives any distribution at all.
+
+THE COMPARISONS THAT MEAN SOMETHING are therefore between two DISTRIBUTIONS:
+model against market, each wearing a shape fitted to its own residuals, and
+model against the same model with the key tilt switched off. Those isolate the
+mean and the tilt respectively. A distribution scored against a point mass
+isolates nothing.
 
 IT IS IMPLEMENTED TWICE, and the two must agree. `crps` integrates the step
 CDF; `crps_energy` uses the identity `E|X - y| - 0.5 * E|X - X'|`. They share

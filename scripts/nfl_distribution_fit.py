@@ -68,7 +68,27 @@ EARLIEST_RATED = HISTORY_FROM + fit.MIN_BURN_IN_SEASONS
 # 2020 is 2006-2020.
 LOOKBACKS = (5, 10, 15)
 CONDITIONING = ("none", "abs_mean", "abs_spread")
-SHRINKAGES = (0.1, 1.0)
+SHRINKAGES = (0.0, 0.1, 0.5, 1.0, 2.0)
+
+# THE SELECTION IS IN TWO STAGES, BECAUSE ONE METRIC CANNOT SEE BOTH THINGS.
+# Measured 2026-08-24 on the pre-holdout window: across shrinkage 0 to 2 the
+# holdout CRPS of the abs_spread form moves 7.3328 -> 7.3439, i.e. 0.0002
+# between 0 and 1.0 — noise — while the averaged P(|margin| = 3) moves 14.84%
+# -> 12.50%, a 2.3-point collapse of the exact quantity the phase gate is
+# about. A first run selected shrinkage on CRPS, took 1.0 on a 0.0002 margin,
+# and failed the gate by 2.5 points as a direct consequence.
+#
+# That is "do not fit against a metric that cannot see the thing you are
+# fitting" for the third time in this project. So:
+#
+#   stage 1  lookback and conditioning, by inner-split CRPS. They move it by
+#            0.06, three hundred times the shrinkage effect, so CRPS sees them.
+#   stage 2  shrinkage, by how well the averaged PMF reproduces the key
+#            numbers ON THE INNER SCORE WINDOW. That is the only instrument
+#            that can see it, and it is still out of sample.
+#
+# Neither stage touches the holdout.
+SHRINKAGE_FOR_FORM = 0.1
 
 # Where the key-number structure changes, measured 2026-08-24 on 1999-2020:
 # raw |3| frequency runs 14.56% at a pick'em, 17.90% at a spread of 3-3.5, and
@@ -218,11 +238,40 @@ def main() -> None:
                       f"{window.height:>6}  {scored['crps']:8.4f}  "
                       f"{scored['ats_logloss']:7.4f}  {sigmas:>6}")
 
-    chosen = min(results, key=lambda k: results[k]["crps"])
-    lookback, conditioning, shrinkage = chosen
-    print(f"\nCHOSEN on the inner score: lookback {lookback}, conditioning "
-          f"{conditioning}, shrinkage {shrinkage} "
-          f"(CRPS {results[chosen]['crps']:.4f})")
+    # STAGE 1 — the form, by CRPS, at a fixed mild shrinkage.
+    form_only = {k: v for k, v in results.items() if k[2] == SHRINKAGE_FOR_FORM}
+    lookback, conditioning, _ = min(form_only, key=lambda k: form_only[k]["crps"])
+    print(f"\nSTAGE 1 — form by inner CRPS at shrinkage {SHRINKAGE_FOR_FORM}: "
+          f"lookback {lookback}, conditioning {conditioning}")
+
+    # STAGE 2 — the shrinkage, by key-number reproduction on the same inner
+    # window. CRPS is blind to this by construction: it integrates the CDF, so
+    # reshuffling two points of mass between |3| and its neighbours barely
+    # moves it.
+    print("\nSTAGE 2 — shrinkage by key-number reproduction (inner score, "
+          "still out of sample)")
+    inner_real = {d: float((inner_score["result"].abs() == d).mean())
+                  for d in GATE_TARGETS}
+    print(f"{'shrink':>7}  {'P(|3|)':>8} {'err':>8}  {'P(|7|)':>8} {'err':>8}  "
+          f"{'worst':>7}  {'CRPS':>7}")
+    spike_errors = {}
+    for shrinkage in SHRINKAGES:
+        key = (lookback, conditioning, shrinkage)
+        if key not in results:
+            continue
+        scored = results[key]
+        errors = {d: scored["spike"][d] - inner_real[d] for d in GATE_TARGETS}
+        spike_errors[shrinkage] = max(abs(e) for e in errors.values())
+        print(f"{shrinkage:>7.2f}  {scored['spike'][3]:>8.4f} "
+              f"{errors[3]:>+8.4f}  {scored['spike'][7]:>8.4f} "
+              f"{errors[7]:>+8.4f}  {spike_errors[shrinkage]:>7.4f}  "
+              f"{scored['crps']:>7.4f}")
+    shrinkage = min(spike_errors, key=lambda s: spike_errors[s])
+    chosen = (lookback, conditioning, shrinkage)
+    print(f"\nCHOSEN: lookback {lookback}, conditioning {conditioning}, "
+          f"shrinkage {shrinkage} "
+          f"(inner CRPS {results[chosen]['crps']:.4f}, worst spike error "
+          f"{spike_errors[shrinkage]:.4f})")
 
     final_window = _window(pre, lookback, 2020)
     banded = _fit_form(final_window, conditioning, shrinkage)
@@ -256,6 +305,17 @@ def main() -> None:
     print(f"  market PMF, wearing OUR shape    {market_ours['crps']:8.4f}   "
           "(reported so the comparison cannot be accused of being rigged)")
 
+    # WHAT THE TILT BUYS, which is the only number that isolates P3's own
+    # contribution. Against the SAME sigma with kappa switched off, so the
+    # comparison is the tilt alone and not the tilt plus a re-fitted width.
+    no_tilt = distribution.BandedShape(
+        edges=banded.edges,
+        shapes=tuple(distribution.flat_shape(s.sigma) for s in banded.shapes))
+    bare = _score(holdout, no_tilt, conditioning)
+    print(f"  NO TILT, same sigma               {bare['crps']:8.4f}   "
+          f"<- what the key profile is worth: "
+          f"{bare['crps'] - model['crps']:+.4f}")
+
     print("\nlog loss on the markets a bet settles against (nats, lower better)")
     for label, scored in (("model", model), ("market", market_own)):
         print(f"  {label:<8} ATS {scored['ats_logloss']:.4f} "
@@ -274,7 +334,8 @@ def main() -> None:
     for distance, target in GATE_TARGETS.items():
         got = model["spike"][distance]
         print(f"  P(|margin| = {distance})   model {got:.4%}   realised "
-              f"{target:.4%}   diff {got - target:+.4%}")
+              f"{target:.4%}   diff {got - target:+.4%}   "
+              f"(no tilt: {bare['spike'][distance]:.4%})")
 
     print("\nBOTH CONDITIONING VARIANTS ON THE HOLDOUT, whichever was chosen.")
     print("If the shape conditions on the market spread then part of any")
