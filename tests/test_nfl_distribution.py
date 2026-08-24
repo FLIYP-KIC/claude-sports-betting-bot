@@ -140,12 +140,47 @@ def test_a_key_tilt_lands_on_the_ABSOLUTE_MARGIN_not_the_residual():
             )
 
 
-def test_the_multiplier_is_one_beyond_key_max():
+def test_the_multiplier_SATURATES_at_key_max_rather_than_falling_back_to_one():
+    """kappa's last entry governs "KEY_MAX or more", because that is what the
+    fitter estimates: it folds every |margin| >= KEY_MAX into that bin.
+
+    This test asserted the opposite until 2026-08-24. A fallback of 1.0 here
+    priced a model nobody fitted — kappa[28] was FITTED as "28 or more" and
+    PRICED as "exactly 28", which at sigma 13.2 is 3.4% of the mass.
+    """
     shape = distribution.MarginShape(13.2, _kappa({distribution.KEY_MAX: 3.0}))
-    assert shape.multiplier(distribution.KEY_MAX) == 3.0
-    assert shape.multiplier(-distribution.KEY_MAX) == 3.0
-    assert shape.multiplier(distribution.KEY_MAX + 1) == 1.0
-    assert shape.multiplier(-(distribution.KEY_MAX + 1)) == 1.0
+    for margin in (distribution.KEY_MAX, -distribution.KEY_MAX,
+                   distribution.KEY_MAX + 1, -(distribution.KEY_MAX + 1),
+                   distribution.SUPPORT, -distribution.SUPPORT):
+        assert shape.multiplier(margin) == 3.0, margin
+
+
+def test_the_last_kappa_entry_tilts_the_WHOLE_tail_by_the_same_factor():
+    """The pricing consequence of saturation, checked on the PMF itself."""
+    shape = distribution.MarginShape(13.2, _kappa({distribution.KEY_MAX: 5.0}))
+    support, tilted = distribution.margin_pmf(1.9, shape)
+    _, plain = distribution.margin_pmf(1.9, distribution.flat_shape(13.2))
+    ratio = {m: t / p for m, t, p in zip(support, tilted, plain) if p > 1e-300}
+    scale = ratio[0]
+    for margin in (28, 35, 50, -28, -44):
+        assert ratio[margin] / scale == pytest.approx(5.0, abs=1e-9), margin
+
+
+def test_the_pmf_is_INVARIANT_to_the_overall_scale_of_kappa():
+    """Only ratios carry meaning — and that is true only BECAUSE the multiplier
+    saturates. While it fell back to 1.0 beyond KEY_MAX, scaling kappa by 7.3
+    moved probabilities by up to 3.0e-03, because it changed the balance
+    between a tilted body and an untilted tail. Now: 6.9e-18.
+    """
+    profile = _kappa({0: 0.05, 3: 1.9, 7: 1.5})
+    for factor in (0.02, 7.3, 1000.0):
+        for mean in (0.0, 1.8736, -9.5):
+            _, one = distribution.margin_pmf(
+                mean, distribution.MarginShape(13.2, profile))
+            _, scaled = distribution.margin_pmf(
+                mean, distribution.MarginShape(
+                    13.2, tuple(k * factor for k in profile)))
+            assert max(abs(a - b) for a, b in zip(one, scaled)) < 1e-15
 
 
 # --- the leak: the shape carries no direction ---------------------------------
