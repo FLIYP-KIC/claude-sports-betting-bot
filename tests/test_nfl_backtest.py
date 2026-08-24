@@ -232,3 +232,138 @@ def test_a_constant_margin_raises_rather_than_returning_nan():
     priced = backtest.rating_edges(games, _ladder())
     with pytest.raises(ValueError, match="undefined"):
         backtest.correlation(priced)
+
+
+def _points(rows: list[dict]) -> pl.DataFrame:
+    """A priced frame with predictions already in points."""
+    base = {"season": 2021, "week": 5, "result": 0.0,
+            "predicted": 0.0, "spread_line": 0.0}
+    return pl.DataFrame([{**base, **r} for r in rows])
+
+
+def test_mae_is_the_mean_absolute_error():
+    """Dictated errors of 1, 3 and 8 average to 4.0."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 10.0, "predicted": 7.0},
+        {"result": -4.0, "predicted": 4.0},
+    ])
+    assert backtest.mae(frame) == pytest.approx(4.0)
+
+
+def test_rmse_is_the_root_mean_squared_error():
+    """The same errors 1, 3 and 8 -> sqrt((1 + 9 + 64) / 3)."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 10.0, "predicted": 7.0},
+        {"result": -4.0, "predicted": 4.0},
+    ])
+    assert backtest.rmse(frame) == pytest.approx((74.0 / 3.0) ** 0.5)
+
+
+def test_rmse_sees_the_constant_bias_that_correlation_cannot():
+    """The whole reason this phase exists, asserted rather than asserted about.
+
+    Adding a constant to every prediction leaves correlation bit-identical and
+    moves RMSE by exactly the square of the constant. A metric that cannot
+    move is a metric that cannot fit.
+    """
+    frame = _points([
+        {"result": float(i), "predicted": float(i)} for i in range(-5, 6)
+    ])
+    shifted = frame.with_columns((pl.col("predicted") + 3.0).alias("predicted"))
+    assert backtest.correlation(frame, "predicted") == pytest.approx(
+        backtest.correlation(shifted, "predicted"), abs=1e-12)
+    assert backtest.rmse(frame) == pytest.approx(0.0)
+    assert backtest.rmse(shifted) == pytest.approx(3.0)
+
+
+def test_a_null_prediction_raises_rather_than_shrinking_the_sample():
+    """polars averages over 2 rows and calls it 3 unless something objects."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 0.0, "predicted": None},
+    ])
+    with pytest.raises(ValueError, match="smaller sample"):
+        backtest.mae(frame)
+
+
+def test_a_non_finite_prediction_raises():
+    """A NaN propagates through a mean and still reads as a number."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": 0.0, "predicted": float("nan")},
+    ])
+    with pytest.raises(ValueError, match="smaller sample"):
+        backtest.rmse(frame)
+
+
+def test_a_null_realised_margin_raises_too():
+    """The guard has to cover both sides; an ungraded game is not an error of 0."""
+    frame = _points([
+        {"result": 0.0, "predicted": 1.0},
+        {"result": None, "predicted": 1.0},
+    ])
+    with pytest.raises(ValueError, match="smaller sample"):
+        backtest.mae(frame)
+
+
+def test_a_missing_prediction_column_raises_and_says_what_to_do():
+    """Scoring `edge` in points is a units error, not a small one."""
+    frame = _points([{"result": 0.0, "predicted": 1.0}]).drop("predicted")
+    with pytest.raises(ValueError, match="margin.predict"):
+        backtest.mae(frame)
+
+
+def test_summarise_points_reports_model_market_and_phases():
+    frame = _points(
+        [{"week": 3, "result": 7.0, "predicted": 4.0, "spread_line": 6.0}] * 2
+        + [{"week": 12, "result": -3.0, "predicted": 0.0, "spread_line": -1.0}] * 2
+    )
+    summary = backtest.summarise_points(frame)
+    assert summary["n"] == 4
+    assert summary["model"]["mae"] == pytest.approx(3.0)
+    assert summary["market"]["mae"] == pytest.approx(1.5)
+    assert set(summary["phases"]) == {"wk 2-4", "wk 10-18"}
+    assert summary["phases"]["wk 2-4"]["model"]["rmse"] == pytest.approx(3.0)
+
+
+def test_a_non_numeric_prediction_column_raises():
+    """Measured: a Boolean column scored mae=1.333 from its 0/1 cast.
+
+    A Datetime scores against its epoch, and a String of digits passes the
+    finiteness check and then dies inside the subtraction with a raw polars
+    error. Each turns a units mistake into something that reads like a result.
+    """
+    for values in ([True, False, True], ["1.0", "2.0", "3.0"]):
+        frame = pl.DataFrame({"predicted": values, "result": [1.0, 2.0, 3.0]})
+        with pytest.raises(ValueError, match="not a\\s+number"):
+            backtest.mae(frame)
+
+
+def test_an_unsigned_prediction_column_does_not_wrap():
+    """Measured before the cast: UInt8 [1,2,3] vs [3,2,1] reported mae=85.33.
+
+    Unsigned subtraction wraps, and an error is a signed quantity. Margins are
+    whole numbers, so an unsigned column reaching a points metric is not exotic
+    — and the wrapped answer is still a number, in points, off by 64x.
+    """
+    frame = pl.DataFrame({
+        "predicted": pl.Series([1, 2, 3], dtype=pl.UInt8),
+        "result": pl.Series([3, 2, 1], dtype=pl.UInt8),
+    })
+    assert backtest.mae(frame) == pytest.approx(4.0 / 3.0)
+    assert backtest.rmse(frame) == pytest.approx((8.0 / 3.0) ** 0.5)
+
+
+def test_format_points_summary_puts_the_market_under_the_market_label():
+    """The whole formatter had no test: swapping the two labels stayed green."""
+    frame = _points([
+        {"week": 5, "result": 0.0, "predicted": 8.0, "spread_line": 1.0},
+        {"week": 5, "result": 0.0, "predicted": 8.0, "spread_line": 1.0},
+    ])
+    line = backtest.format_points_summary(
+        backtest.summarise_points(frame), "label").splitlines()[1]
+    assert "model MAE  8.000" in line
+    assert "market MAE  1.000" in line

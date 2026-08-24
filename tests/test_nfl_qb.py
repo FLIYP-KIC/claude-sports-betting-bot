@@ -539,3 +539,13 @@ def test_the_fitted_cpoe_weight_is_zero_and_the_axis_was_searched():
     assert qb.QbParams().cpoe_weight == qb.FITTED["cpoe_weight"] == 0.0
     assert 0.5 in qb.CPOE_WEIGHT_GRID, "the axis must actually have been searched"
     assert len(qb.CPOE_WEIGHT_GRID) >= 3
+
+
+def test_the_pbp_history_the_fit_used_is_recorded():
+    """This layer's score depends on it, and P2c did not write it down.
+
+    2014 gives 0.3651 where 1999 gives 0.3655, a span comparable to the
+    layer's whole reported gain. scripts/nfl_margin_fit.py must load from the
+    season named here or its numbers describe a different model.
+    """
+    assert qb.FITTED["pbp_history_from"] == 1999

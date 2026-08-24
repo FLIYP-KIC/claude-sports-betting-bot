@@ -173,6 +173,136 @@ def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
     return priced.select(pl.corr(column, "result")).item()
 
 
+def require_finite(priced: pl.DataFrame, column: str) -> pl.Series:
+    """``column`` as a Series, raising unless every row carries a real number.
+
+    polars' ``.mean()`` SKIPS nulls, so a single null prediction shrinks the
+    denominator without shrinking the claim: nine games priced out of ten
+    reports a mean over nine and calls it the sample. That is the same
+    silently-smaller-sample failure `rating_edges` raises on, arriving one step
+    later, and a null prediction is exactly what a left join against an
+    incomplete rating table produces.
+
+    NaN and infinity are refused for the same reason wearing a different face.
+    A NaN propagates through the mean and reads as a number in a report; an
+    infinity swamps every other game in an RMSE.
+    """
+    if column not in priced.columns:
+        raise ValueError(
+            f"{column!r} is not a column of the priced frame, which carries "
+            f"{sorted(priced.columns)}. A points metric scores a prediction in "
+            "POINTS — a rating edge is not one until margin.predict() has "
+            "converted it."
+        )
+    if priced.height < 1:
+        raise ValueError(
+            "a points metric over 0 games averages to NaN, which reads as 'no "
+            "error' rather than 'nothing ran'."
+        )
+    if not priced[column].dtype.is_numeric():
+        raise ValueError(
+            f"{column!r} has dtype {priced[column].dtype}, which is not a "
+            "number. A points metric needs points, and every non-numeric dtype "
+            "fails in a way that looks like an answer: a Boolean casts to 0/1 "
+            "and scores, a Datetime scores against its epoch, and a String of "
+            "digits passes the finiteness check below and then dies inside the "
+            "subtraction with a polars error instead of this one."
+        )
+    usable = (
+        priced[column].cast(pl.Float64, strict=False).is_finite().fill_null(False)
+    )
+    unusable = priced.height - int(usable.sum())
+    if unusable:
+        raise ValueError(
+            f"{column!r} is null, NaN or infinite in {unusable} of "
+            f"{priced.height} games. polars skips nulls when averaging, so the "
+            "error would be reported over a smaller sample than the one it "
+            "names."
+        )
+    return priced[column]
+
+
+def _errors(priced: pl.DataFrame, column: str) -> pl.Series:
+    """``column`` minus the realised margin, once both are known to be real.
+
+    BOTH SIDES ARE CAST TO Float64 FIRST, because an error is a signed
+    quantity and some numeric dtypes cannot hold one. Measured: with UInt8
+    predictions [1, 2, 3] against results [3, 2, 1], the subtraction wraps and
+    `mae` reports 85.33 where the truth is 1.333 — a number, in points, off by
+    a factor of 64. Margins are whole numbers, so an unsigned column reaching
+    here is not exotic.
+    """
+    values = require_finite(priced, column).cast(pl.Float64)
+    return values - require_finite(priced, "result").cast(pl.Float64)
+
+
+def mae(priced: pl.DataFrame, column: str = "predicted") -> float:
+    """Mean absolute error in POINTS against the realised margin.
+
+    The legible number: "the model's margin is off by this much on an average
+    game." Robust to the fat tails NFL margins actually have.
+    """
+    return _errors(priced, column).abs().mean()
+
+
+def rmse(priced: pl.DataFrame, column: str = "predicted") -> float:
+    """Root mean squared error in POINTS against the realised margin.
+
+    THE DECISION METRIC, because it is the sharper detector of the thing this
+    phase is about. An additive bias `b` on an unbiased predictor raises the
+    mean squared error by exactly `b**2`, so RMSE prices a wrong home-field
+    constant directly. MAE's response to the same bias is `f(0) * b**2`, which
+    for a margin distribution this wide is several times smaller.
+    """
+    return float((_errors(priced, column) ** 2).mean() ** 0.5)
+
+
+def summarise_points(
+    priced: pl.DataFrame,
+    prediction: str = "predicted",
+    market: str = "spread_line",
+) -> dict:
+    """n, the model's error and the market's, and the same split by phase.
+
+    The points twin of `summarise()`. Both are reported, never one instead of
+    the other: correlation is what P2a-P2c were measured on and comparability
+    across phases is worth keeping, while points are what a price is made of.
+    """
+    summary = {
+        "n": priced.height,
+        "model": {"mae": mae(priced, prediction), "rmse": rmse(priced, prediction)},
+        "market": {"mae": mae(priced, market), "rmse": rmse(priced, market)},
+        "phases": {},
+    }
+    for name, lo, hi in PHASES:
+        window = priced.filter(pl.col("week").is_between(lo, hi))
+        if window.height >= 1:
+            summary["phases"][name] = {
+                "n": window.height,
+                "model": {"mae": mae(window, prediction),
+                          "rmse": rmse(window, prediction)},
+                "market": {"mae": mae(window, market),
+                           "rmse": rmse(window, market)},
+            }
+    return summary
+
+
+def format_points_summary(summary: dict, label: str) -> str:
+    """One human-readable block, in points, for a script and for a PR body."""
+    def row(name: str, n: int, block: dict) -> str:
+        return (
+            f"  {name:<10}  model MAE {block['model']['mae']:6.3f} "
+            f"RMSE {block['model']['rmse']:6.3f}   "
+            f"market MAE {block['market']['mae']:6.3f} "
+            f"RMSE {block['market']['rmse']:6.3f}   (n={n})"
+        )
+    lines = [f"{label}  n={summary['n']}  [POINTS]",
+             row("overall", summary["n"], summary)]
+    for name, phase in summary["phases"].items():
+        lines.append(row(name, phase["n"], phase))
+    return "\n".join(lines)
+
+
 def summarise(priced: pl.DataFrame) -> dict:
     """n, the model's r, the market's r, and the same split by phase."""
     summary = {
