@@ -54,8 +54,16 @@ LOG_LOSS_EPS = 1e-15
 NORMALISATION_TOL = 1e-9
 
 
-def _validated(support: Sequence[float], probs: Sequence[float]) -> tuple[list[float], list[float]]:
+def validated_distribution(support: Sequence[float],
+                           probs: Sequence[float]) -> tuple[list[float], list[float]]:
     """``(support, probs)`` as lists, or a raise naming what is wrong.
+
+    PUBLIC because `markets` needs the identical contract before integrating a
+    distribution into a price, and a second copy of these checks would drift
+    from this one in whichever direction was not being read at the time. The
+    import points at `scoring` rather than at `distribution` because these
+    checks know nothing about margins: an arbitrary strictly-increasing support
+    of arbitrary atoms is exactly what CRPS is defined over.
 
     Every check here exists because its absence produces a NUMBER rather than
     an error, and a number is what gets written into a report.
@@ -123,7 +131,7 @@ def crps(support: Sequence[float], probs: Sequence[float], observed: float) -> f
             "the integral and reports a NaN score, which compares False against "
             "every threshold and so passes or fails a gate by accident."
         )
-    x, p = _validated(support, probs)
+    x, p = validated_distribution(support, probs)
 
     # Below the first atom the CDF is 0, so the integrand is 1 exactly where
     # the indicator has already switched on: the interval [observed, x[0]).
@@ -161,7 +169,7 @@ def crps_energy(support: Sequence[float], probs: Sequence[float],
     """
     if not math.isfinite(observed):
         raise ValueError(f"observed is {observed!r}.")
-    x, p = _validated(support, probs)
+    x, p = validated_distribution(support, probs)
     first = math.fsum(pj * abs(xj - observed) for xj, pj in zip(x, p))
     second = math.fsum(
         pj * pk * abs(xj - xk)
