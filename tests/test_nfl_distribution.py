@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from analysis.nfl import distribution
+from analysis.nfl import distribution, shape_fit
 
 
 def _kappa(boosts: dict[int, float]) -> tuple[float, ...]:
@@ -17,6 +17,7 @@ def _kappa(boosts: dict[int, float]) -> tuple[float, ...]:
 # Roughly what a fit is expected to produce: a strong 3, a real 7, a suppressed
 # tie. Used where a test needs a plausible shape rather than an extreme one.
 REALISTIC = _kappa({0: 0.05, 3: 1.9, 4: 1.1, 6: 1.15, 7: 1.5, 10: 1.15, 14: 1.1})
+
 
 # Far stronger than any fit will produce. Used where a bound is being measured,
 # so the bound is an upper one.
@@ -244,36 +245,57 @@ def test_the_expected_margin_is_strictly_increasing_in_the_mean():
             )
 
 
-def test_the_tilt_moves_the_location_by_a_bounded_and_MEASURED_amount():
-    """The drift is real, it is a shrinkage toward the key numbers, and it is small.
+@pytest.mark.parametrize("label,shapes,bound", [
+    ("fixture", [distribution.MarginShape(s, REALISTIC)
+                 for s in (11.0, 13.2, 16.0)], 0.56),
+    ("SHIPPED", None, 5.56),
+])
+def test_the_tilt_RESCALES_the_location_by_a_bounded_and_MEASURED_amount(
+        label, shapes, bound):
+    """The drift is real, it is a MAGNITUDE rescale, and it is not small.
 
-    Stated rather than papered over. On a realistic profile across the range a
-    price is ever made in — sigma 11 to 16, |mean| up to 20 — the worst
-    |E[M] - mean| measured 2026-08-24 is 0.5498, at sigma 16.0 and mean +18.5.
-    At the sigma this model actually ships near, 13.2, it is 0.4995.
+    A symmetric tilt on a base that is not centred at zero moves E[M]. Stated
+    rather than papered over — and the bounds below are measurements, not round
+    numbers a sweep was trimmed to reach.
 
-    The bound below is the MEASUREMENT, not a round number the sweep was
-    trimmed to reach. A first draft of this test asserted "under half a point"
-    from a sweep over different sigmas, and the honest fix was to move the
-    bound rather than the sweep.
+    THE SHIPPED ROW EXISTS BECAUSE THE FIXTURE ROW WAS BLIND TO IT. Until
+    2026-08-24 this test swept only sigma 11 to 16 and its docstring called
+    that "the range a price is ever made in". The shipped band-0 sigma is
+    17.5675 — above the whole sweep — and its worst drift is 5.5575, nearly
+    ten times the bound the test asserted. A test that cannot see the model
+    shipping in the same branch is not a test of it.
 
-    The LOWER bound matters as much as the upper one: if the drift ever
-    collapses to zero the tilt has silently stopped being applied, and the PMF
-    is a Normal wearing a key profile's name.
+    The LOWER bound matters as much as the upper one: a drift of zero would
+    mean the tilt had silently stopped being applied.
     """
+    if shapes is None:
+        shapes = shape_fit.shipped_shape().shapes
     worst = 0.0
-    for sigma in (11.0, 13.2, 16.0):
-        shape = distribution.MarginShape(sigma, REALISTIC)
+    for shape in shapes:
         for half_step in range(-40, 41):
             mean = half_step * 0.5
-            drift = distribution.expected_margin(
-                *distribution.margin_pmf(mean, shape)) - mean
-            worst = max(worst, abs(drift))
-    assert worst < 0.56, f"drift grew to {worst:.4f}, above the 0.5498 measured"
-    assert worst > 0.01, (
-        f"the largest drift over the whole sweep is {worst:.6f} — the tilt is "
-        "not being applied at all"
-    )
+            worst = max(worst, abs(distribution.expected_margin(
+                *distribution.margin_pmf(mean, shape)) - mean))
+    assert worst < bound, f"{label}: drift grew to {worst:.4f}"
+    assert worst > 0.01, f"{label}: the tilt is not being applied at all"
+
+
+def test_the_shipped_shape_rescales_the_edge_by_a_BAND_DEPENDENT_factor():
+    """The finding a code review had to probe for, turned into an assertion.
+
+    E[M] is not mu. Measured at mu = +7 on the shipped shapes: 4.5854, 6.2069
+    and 8.0445 across the |spread| bands — 0.655x, 0.887x and 1.149x. The band
+    is chosen by the market spread, so the market is scaling the MAGNITUDE of
+    the model's edge even though it can never touch its SIGN.
+
+    Recorded here so that P4, which consumes these prices, cannot inherit the
+    separation as though it were total.
+    """
+    factors = [distribution.expected_margin(*distribution.margin_pmf(7.0, shape)) / 7.0
+               for shape in shape_fit.shipped_shape().shapes]
+    assert factors == sorted(factors), "the rescale is no longer monotone in the band"
+    assert factors[0] < 0.75, f"band 0 rescale is now {factors[0]:.3f}"
+    assert factors[-1] > 1.05, f"band 2 rescale is now {factors[-1]:.3f}"
 
 
 def test_the_pmf_is_LOPSIDED_when_the_mean_is():
@@ -381,6 +403,53 @@ def test_a_support_narrower_than_the_key_profile_raises():
         distribution.margin_pmf(0.0, distribution.flat_shape(13.2), support=10)
 
 
-def test_a_mean_far_outside_the_support_raises_rather_than_dividing_by_zero():
+def test_a_mean_outside_the_support_raises_at_the_PRICING_entry_point():
+    """fit_shape has guarded its own inputs since 2026-08-24; this is the
+    function P4 will call on an unbounded linear function of a rating.
+
+    Measured before the guard: margin_pmf(110.0, shape) returned a valid,
+    normalised PMF whose E[M] was 75.995 — off by 34 points — with 18.4% of its
+    mass on the single atom at +80. It looked exactly like any other price.
+    """
+    shape = distribution.flat_shape(13.2)
+    with pytest.raises(ValueError, match="outside the"):
+        distribution.margin_pmf(distribution.SUPPORT + 0.5, shape)
+    with pytest.raises(ValueError, match="outside the"):
+        distribution.margin_pmf(-5000.0, shape)
+    # And the boundary itself is allowed, so the guard is not off by one.
+    distribution.margin_pmf(float(distribution.SUPPORT), shape)
+
+
+def test_the_zero_mass_branch_can_still_fire(monkeypatch):
+    """Unreachable now that the mean is range-checked, so it is exercised
+    directly rather than left as decoration. Kept because a future change to
+    the base or the support would otherwise divide by zero in silence."""
+    monkeypatch.setattr(distribution, "base_probabilities",
+                        lambda mean, sigma, support: [0.0] * len(support))
     with pytest.raises(ValueError, match="no mass"):
-        distribution.margin_pmf(5000.0, distribution.flat_shape(1.0))
+        distribution.margin_pmf(0.0, distribution.flat_shape(13.2))
+
+
+
+def test_the_shipped_shape_is_rebuildable_from_FITTED_alone():
+    """P4 must be able to price without re-running an hour of fitting, and
+    FITTED must not drift into recording numbers no code reads."""
+    shipped = shape_fit.shipped_shape()
+    assert len(shipped.shapes) == len(distribution.FITTED["sigmas"])
+    assert shipped.edges == distribution.FITTED["band_edges"]
+    for shape, sigma, kappa in zip(shipped.shapes, distribution.FITTED["sigmas"],
+                                   distribution.FITTED["kappas"]):
+        assert shape.sigma == sigma
+        assert shape.kappa == kappa
+        assert len(shape.kappa) == distribution.KEY_MAX + 1
+
+
+def test_the_shipped_tilt_actually_spikes_at_three_and_seven():
+    """The model P3 promoted, checked against the football it claims to model.
+
+    Every band must put more weight on |3| and |7| than on their neighbours,
+    or the profile has stopped being a key-number tilt and become noise.
+    """
+    for shape in shape_fit.shipped_shape().shapes:
+        assert shape.kappa[3] > 1.5 * max(shape.kappa[2], shape.kappa[4])
+        assert shape.kappa[7] > 1.3 * max(shape.kappa[6], shape.kappa[8])

@@ -3,10 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from analysis.nfl import fit
+import polars as pl
+
+from analysis.nfl import distribution, fit, shape_fit
 from scripts.nfl_distribution_fit import (
     BAND_EDGES, CONDITIONING, EARLIEST_RATED, GATE_TARGETS, HISTORY_FROM,
-    INNER_FIT_END, INNER_SCORE, LOOKBACKS, promotion_note,
+    INNER_FIT_END, INNER_SCORE, LOOKBACKS, _point_mass_crps, _score,
+    benchmark_rows, choose_shrinkage, promotion_note,
+    spike_error_by_shrinkage,
 )
 
 
@@ -118,18 +122,134 @@ def test_the_shrinkage_grid_reaches_zero():
     assert max(SHRINKAGES) >= 1.0, "the grid must span enough to show the cost"
 
 
-def test_the_two_stages_use_DIFFERENT_metrics_on_purpose():
-    """Documents the reason, so a later simplification back to one metric has
-    to argue with a measurement rather than with a preference.
-
-    Measured 2026-08-24 on the pre-holdout window: shrinkage 0 -> 1.0 moves
-    holdout CRPS by 0.0002 and holdout P(|3|) by 2.3 percentage points. CRPS
-    integrates the CDF, so reshuffling mass between |3| and its neighbours is
-    almost invisible to it. Selecting shrinkage on CRPS took 1.0 on a 0.0002
-    margin and failed the phase gate by 2.5 points.
+def test_stage_two_picks_the_shrinkage_with_the_SMALLEST_key_number_error():
+    """Replaces a test that grepped the source for the strings "STAGE 1" and
+    "STAGE 2". That version asserted nothing about behaviour: mutating stage 2
+    to pick the WORST shrinkage, or to select on CRPS like stage 1, left the
+    whole suite green. Measured 2026-08-24.
     """
-    from scripts.nfl_distribution_fit import SHRINKAGE_FOR_FORM
-    import scripts.nfl_distribution_fit as driver
-    source = Path(driver.__file__).read_text()
-    assert "STAGE 1" in source and "STAGE 2" in source
-    assert SHRINKAGE_FOR_FORM == 0.1
+    assert choose_shrinkage({0.0: 0.008, 0.1: 0.003, 1.0: 0.019}) == 0.1
+    assert choose_shrinkage({0.0: 0.019, 1.0: 0.004}) == 1.0
+
+
+def test_a_tie_breaks_toward_the_more_faithful_tilt():
+    """Not hypothetical: measured at full precision on the inner split, the top
+    two candidates were separated by 4.6e-05 (0.0076426199 at shrinkage 0.0
+    against 0.0075964268 at 0.1). A minimax over two key numbers is
+    discontinuous at the crossing, so the rule has to be stated."""
+    assert choose_shrinkage({0.0: 0.005, 0.1: 0.005, 1.0: 0.009}) == 0.0
+
+
+def test_an_empty_shrinkage_set_raises_rather_than_defaulting():
+    with pytest.raises(ValueError, match="nothing to select from"):
+        choose_shrinkage({})
+
+
+def test_the_worst_key_number_error_is_taken_over_BOTH_key_numbers():
+    """A max over one of them would let a form that wrecks |7| win on |3|."""
+    results = {
+        (15, "abs_spread", 0.0): {"spike": {3: 0.150, 7: 0.030}},
+        (15, "abs_spread", 1.0): {"spike": {3: 0.140, 7: 0.079}},
+        (5, "none", 0.0): {"spike": {3: 0.999, 7: 0.999}},   # wrong form
+    }
+    realised = {3: 0.1501, 7: 0.0782}
+    errors = spike_error_by_shrinkage(results, realised, 15, "abs_spread")
+    assert set(errors) == {0.0, 1.0}, "the other form leaked into the selection"
+    assert errors[0.0] == pytest.approx(0.0482, abs=1e-4)   # driven by |7|
+    assert errors[1.0] == pytest.approx(0.0101, abs=1e-4)   # driven by |3|
+    assert choose_shrinkage(errors) == 1.0
+
+
+def test_the_point_mass_crps_scores_the_COLUMN_IT_IS_ASKED_FOR():
+    """Mutating it to always score the market column left the suite green.
+
+    Dictated: two games, predictions off by 3 and 5, market off by 1 and 1.
+    CRPS of a point mass is exactly the absolute error, so the model's mean is
+    4.0 and the market's is 1.0.
+    """
+    frame = pl.DataFrame({
+        "predicted": [3.0, -5.0], "spread_line": [1.0, -1.0], "result": [0, 0],
+    })
+    assert _point_mass_crps(frame, "predicted") == pytest.approx(4.0)
+    assert _point_mass_crps(frame, "spread_line") == pytest.approx(1.0)
+
+
+def test_score_computes_the_spike_over_BOTH_signs_and_the_right_market():
+    """An end-to-end check of the function that produces every gate number.
+
+    DICTATED: a shape with kappa 1.0 everywhere at a known sigma, four games
+    with hand-chosen means and results. Mutating _score to count only the
+    POSITIVE margin halved every gate figure and left the suite green;
+    mutating it to score the market with our shape did too.
+    """
+    shape = distribution.flat_shape(13.2)
+    banded = shape_fit.BandedShape(edges=(), shapes=(shape,))
+    frame = pl.DataFrame({
+        "predicted": [0.0, 0.0, 7.0, -7.0],
+        "spread_line": [0.0, -3.0, 7.0, -7.0],
+        "result": [3, -3, 10, 1],
+        "abs_spread": [0.0, 3.0, 7.0, 7.0],
+        "abs_mean": [0.0, 0.0, 7.0, 7.0],
+    })
+    scored = _score(frame, banded, "none")
+
+    # The spike must be P(+d) + P(-d), summed over games and divided by n.
+    expected3 = 0.0
+    for mean in frame["predicted"]:
+        support, probs = distribution.margin_pmf(float(mean), shape)
+        expected3 += probs[support.index(3)] + probs[support.index(-3)]
+    assert scored["spike"][3] == pytest.approx(expected3 / 4, abs=1e-12)
+
+    # Game 3 pushes on the spread (result 7, line 7) and must be excluded.
+    assert scored["ats_pushes"] == 1
+    assert scored["n"] == 4
+    # No game is a tie, so none is excluded from the moneyline.
+    assert scored["ml_ties"] == 0
+    assert scored["crps"] > 0.0
+
+
+def test_score_reads_the_MEAN_COLUMN_it_is_given():
+    """The 'fair comparison' row wraps the market's mean in the market's shape.
+    Mutating that to use our mean, or our shape, is invisible without this."""
+    shape = distribution.flat_shape(13.2)
+    banded = shape_fit.BandedShape(edges=(), shapes=(shape,))
+    # Half-point lines and non-zero results, so nothing pushes or ties and
+    # the log-loss calls inside _score have something to average.
+    frame = pl.DataFrame({
+        "predicted": [20.0, 20.0], "spread_line": [0.5, -0.5],
+        "result": [1, -1], "abs_spread": [0.5, 0.5], "abs_mean": [20.0, 20.0],
+    })
+    ours = _score(frame, banded, "none")
+    theirs = _score(frame, banded, "none", mean_column="spread_line")
+    assert theirs["crps"] < ours["crps"] - 5.0, (
+        "scoring with spread_line produced the same answer as scoring with "
+        "predicted, so the mean column is not being read"
+    )
+
+
+def test_the_fair_comparison_wraps_the_MARKET_mean_in_the_MARKET_shape():
+    """The wiring IS the claim, and mutating it left the suite green.
+
+    The two shapes are given wildly different sigmas so that using the wrong
+    one is unmistakable rather than a rounding difference.
+    """
+    ours = shape_fit.BandedShape(
+        edges=(), shapes=(distribution.flat_shape(13.2),))
+    theirs = shape_fit.BandedShape(
+        edges=(), shapes=(distribution.flat_shape(19.5),))
+    frame = pl.DataFrame({
+        "predicted": [8.0, -8.0], "spread_line": [0.5, -0.5],
+        "result": [1, -1], "abs_spread": [0.5, 0.5], "abs_mean": [8.0, 8.0],
+    })
+    model, market_own, market_ours = benchmark_rows(frame, ours, theirs, "none")
+
+    # Every row must differ: same mean + different shape, and same shape +
+    # different mean, are both detectable here by construction.
+    assert model["crps"] != market_own["crps"] != market_ours["crps"]
+    # The market's own row must match scoring its mean with ITS shape.
+    assert market_own["crps"] == pytest.approx(
+        _score(frame, theirs, "none", mean_column="spread_line")["crps"])
+    # ...and must NOT match the row that deliberately wears ours.
+    assert market_own["crps"] != pytest.approx(market_ours["crps"])
+    assert market_ours["crps"] == pytest.approx(
+        _score(frame, ours, "none", mean_column="spread_line")["crps"])
