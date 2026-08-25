@@ -20,6 +20,123 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-08-24 — P3: the margin distribution, and the third time one metric could not see the parameter it was choosing
+
+P3 wraps a distribution around P2d's conditional mean and derives every
+margin market from it. **Scope was cut to margin only** on 2026-08-24; totals
+became P3b. The gate names only margin-derived markets, and a total
+distribution today would be centred on `total_line` and price zero edge by
+construction — a second modelling exercise wearing a corollary's clothes.
+
+**THE MODEL.** `P(M = m) ∝ base(m; μ, σ) · κ(|m|)` over integer margins
+±80, renormalised. `μ` comes only from `margin.predict()`. The tilt multiplies
+the **absolute margin**, not the residual, because 3 is a field goal and 7 is a
+touchdown regardless of who was favoured — a tilt on the residual would slide
+the spikes around with the mean and misprice every buy-point.
+
+**THE LEAK GUARD IS AN ABSENT FIELD.** `MarginShape` carries `sigma` and a key
+profile indexed by `|margin|`, and nothing else. A tilt symmetric about zero
+cannot express direction, and direction is the entire content of a spread's
+location, so a spread reaching the shape has nowhere to put one. Its assertion
+form is reflection equivariance — `margin_pmf(−μ)` is the exact mirror of
+`margin_pmf(+μ)`, holding to **4.7e-16**.
+
+**THE HOLDOUT, scored once, n=1,279 (REG, weeks 2–18, 2021–2025).**
+
+| | CRPS | ATS log-loss | ML log-loss |
+|---|---|---|---|
+| model point mass (P2d) | 10.3339 | — | — |
+| market point mass | 9.7658 | — | — |
+| **model PMF** | **7.3327** | 0.7117 | 0.6416 |
+| **market PMF, own shape** | **7.0388** | 0.6926 | 0.6095 |
+| no tilt, same σ | 7.5092 | — | — |
+
+The model **loses to the market on every distributional metric**, by the same
+margin P2d found on points. Nothing here overturns that.
+
+**BEATING THE POINT MASS IS NOT EVIDENCE, and a docstring here said it was.**
+For any calibrated forecast CRPS sits below the MAE of its own mean by exactly
+`1/√2 = 0.7071`, as arithmetic. Measured: 7.3327/10.3339 = **0.7096**. So
+essentially all of "10.33 → 7.33" is the hedging bonus a proper score hands
+every distribution. The comparisons that mean something are
+distribution-against-distribution.
+
+**WHAT THE PHASE ACTUALLY BUYS, against an honest counterfactual.** Switching
+the tilt off while keeping the σ it was co-fitted with is a strawman — only
+their product is identified — and it reports the tilt as worth 0.1766. Refit σ
+by maximum likelihood with the tilt off and you get 13.9631 / 13.6585 /
+14.2849, landing on the raw residual sds; against **that** baseline the tilt is
+worth **0.0987 CRPS**. The claim that was always the point survives unchanged:
+`P(|margin| = 3)` goes from **5.23%** to **14.42%** against a realised
+**15.01%**, a factor of **2.8**. A Normal misprices the most important line in
+the sport by nearly three times — spec §4.3 asserts it, this measures it.
+
+**THE LESSON, EARNED A THIRD TIME.** The first real run selected every
+parameter by inner-split CRPS. It took `shrinkage = 1.0` on a CRPS margin of
+**0.0002** — noise — and failed the gate by 2.5 points, because that same move
+costs **2.3 points of `P(|3|)`**. CRPS integrates the CDF, so reshuffling mass
+between |3| and its neighbours is very nearly invisible to it. Selection is now
+two-stage: **form by CRPS** (it moves 0.06 across candidates, 300× the
+shrinkage effect), **shrinkage by key-number reproduction**. The fit was never
+at fault — at shrinkage 0 it reproduces its own training window to **+0.01pp**.
+
+**THE HOLDOUT HAS BEEN READ TWICE, and that qualifies the gate.** Seeing the
+first run's gate failure is what prompted the split. The per-run mechanics
+never read the holdout; the *choice of criterion* did. Quantified rather than
+confessed: across the whole shrinkage grid the holdout CRPS moves **0.011**, so
+**7.3327 is a first-read number and stands**; `P(|3|)` moved **1.92 points**,
+so **the gate is a second-read number** and should be treated as such until a
+fresh season grades it. (An earlier version of this entry claimed neither stage
+touched the holdout, and quoted a rejected candidate's holdout transfer as
+evidence — which was holdout mining in plain view.)
+
+**THE GATE: |3| passes at −0.59pp. |7| misses by +1.41pp — and at n=1,279 that
+miss is not distinguishable from noise.** The realised 7.82% carries a 95%
+interval of roughly [6.41%, 9.43%] and the model's 9.23% falls **inside** it
+(binomial p = 0.082). An earlier version of this entry called the miss
+"measured rather than suspected" and said the break falls exactly on the
+holdout boundary; neither survives the arithmetic — 2014 (5.83%) and 2017
+(6.64%) sit inside the training window below the holdout mean. The direction is
+real and worth chasing forward; the significance is not there yet.
+
+**And the gate target was moved AGAINST this phase's interest.** Under the
+spec's original 14.94% / 9.02% the model passes both key numbers (−0.52 /
++0.21). Re-measuring the target on the benchmark set is what created the |7|
+miss in the first place — recorded because the opposite move is the one a
+reader should be watching for.
+
+**E[PMF] IS NOT THE MEAN IT WAS GIVEN, and the leak guard stops at the sign.**
+A symmetric tilt on an off-centre base rescales the magnitude: at μ = +7 the
+shipped bands give **0.655× / 0.887× / 1.149×**, and the band is chosen by the
+market spread. On the holdout the drift has sd 0.940 and reaches 2.94 points,
+exceeding half a point in 53.7% of games. So the market never touches the
+model's **sign** and demonstrably scales its **magnitude**. Whether that is
+acceptable at all is a P4 question — it is recorded, not resolved. `FITTED`
+ships the full shape (three σ and three 29-entry κ profiles) plus
+`shape_fit.shipped_shape()`, so P4 can price without re-running the fit.
+
+**The model's ATS log-loss is worse than a coin flip.** 0.7117 against
+`ln 2 = 0.6931`. The market's 0.6926 is the coin flip, which is what an
+efficient close should be. On the moneyline the model does carry information
+(0.6416 against a 0.6894 base-rate constant). Worth stating plainly, because a
+CRPS of 7.3327 reads respectable while the spread price is anti-informative.
+
+**Band σ is not a dispersion.** The fitted per-band σ is 17.57 / 14.73 / 13.02
+while the raw residual sd across those same bands is flat at 13.963 / 13.646 /
+14.159. σ and the tilt trade off — a wider base with a sharper tilt is the same
+distribution as a narrower base with a milder one — and only their product is
+identified. A first reading of 17.57 as "our model is worse on close games" was
+wrong, and the data says so.
+
+**The PIT is middle-heavy at 0.193**, so the distributions are slightly too
+wide. Consistent with fitting on 2006–2020, where the model's residual sd is
+13.927, and scoring on 2021–2025, where it is 13.248.
+
+Plan: [P3](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md).
+1,182 → 1,341 tests. Installs nothing and schedules nothing: a PMF that loses
+to the market still has no threshold, no Kelly and no ledger. Those are P4.
+
+
 ### 2026-08-22 — P2d was the wrong phase, and the measurement is the deliverable
 
 P2d was scoped as "dynamic home-field advantage". Two things measured **before**
@@ -639,6 +756,24 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 ## Deferred / Owed
 
+### The |7| spike, which drifted down and cannot yet be called a break
+**Owed by:** P5 (live CLV grading) · **Measured:** 2026-08-24
+
+P3's gate asks the averaged PMF to reproduce the key numbers of the games it is
+scored on. |3| does, at −0.59 points. |7| misses by **+1.41** — but the model's
+9.23% falls **inside** the 95% interval of the realised 7.82% ([6.41%, 9.43%],
+binomial p = 0.082), so at n=1,279 this is a direction, not a demonstrated
+break. Every pre-holdout window does sit near 9.4% (2002–2020: 9.46%,
+2016–2020: 9.38%) against 2021–2025's 7.82%, but 2014 (5.83%) and 2017 (6.64%)
+sit inside the training window below the holdout mean, so it is not a clean
+boundary effect either.
+
+The fix is a shape that updates forward — recency weighting on the tilt, or
+re-fitting κ as graded results accumulate. Both need the live ledger, which is
+P5. **Do not close this by shortening the lookback**: 2016–2020 alone is still
+9.38%, so the shortest available window does not help.
+
+
 ### The Tier B starter projection — five sixths of the QB layer's value
 **Owed by:** P6 (news triage, inactives handler) · **Spec:** §4.2, §6.4.1
 
@@ -785,6 +920,100 @@ run is verified green.**
 ---
 
 ## Measured facts
+
+### 2026-08-24 — `spread_line` is a CLOSING line, and it is published before kickoff
+
+**Open question 2, closed.** Not by inference: `nflverse/nfldata` — the repository
+that publishes the very `games.csv` that `load_schedules()` serves — publishes
+`data/closing_lines.csv` and `data/initial_lines.csv` beside it. So the question
+is a join.
+
+| Comparison | n | exact | mean \|diff\| | MAE vs realised margin |
+|---|---|---|---|---|
+| `spread_line` vs `closing_lines.csv` (2006–2018, home SPREAD side) | 3,368 | 67.31% | 0.2295 | **10.4374** vs 10.4388 |
+| `spread_line` vs `initial_lines.csv` (Westgate openers, 2021) | 272 | 6.25% | 3.3989 | **10.7812** vs 11.1949 |
+
+Against the closing series the disagreement is a **rounding** signature — 0
+(n=2,267), +0.5 (443), −0.5 (359), 91.12% within a half point, 97.15% within a
+point — and predictive accuracy is identical to **0.0015 points of MAE**.
+Against the opening series it disagrees 93.75% of the time by a mean of 3.40
+points and is **0.41 MAE / 0.51 RMSE better**. An opening line is measurably
+worse than a closing line. This one is not.
+
+**And it is populated BEFORE kickoff.** Of 272 unplayed 2026 games, 112 carry a
+`spread_line` — weeks 1–13 in full plus four week-16 games, exactly the horizon
+books have posted. 27 of 28 seasons carry zero nulls; only the in-progress 2026
+does. So for a completed game the stored value is the last pre-kickoff quote,
+and for an upcoming game it is a live one.
+
+Three consequences:
+
+1. **Conditioning the margin PMF's SHAPE on the spread is legitimate** (spec
+   §4.3) — it is knowable before kickoff in the backtest and in production
+   alike. Conditioning the MEAN on it is not, and P3 closes that structurally.
+2. **P2d's market benchmark is a hard one.** "The market is 0.57 points better
+   per game" is measured against a closing line, not a soft opener. It stands.
+3. **There is a train/serve skew, and it is bounded.** The backtest conditions
+   on a settled close; picks-morning conditions on a line hours-to-days from
+   closing. Sub-point — which is why the shape must be smooth in the
+   conditioning variable rather than read off hard-edged bands.
+
+Reproduce: `curl -sL https://raw.githubusercontent.com/nflverse/nfldata/master/data/closing_lines.csv`,
+join `alt_game_id` → `game_id`, keep the row whose `side` is `home_team`, and
+compare against `-line` (a favourite's own line is negative; nflverse's
+`spread_line` is positive when home is favoured).
+
+### 2026-08-24 — the key-number table includes POSTSEASON, and \|7\| has since decayed
+
+The 2026-08-15 entry below records "2002–2025, n=6,499" without the condition
+that produced it. Measured: **all six percentages reproduce exactly only with
+postseason games INCLUDED.** Regular season alone is n=6,223 — |3| 14.82%,
+|7| 9.08%. The gate quotes those figures, and the evaluation set
+(`backtest.evaluation_games`: REG, weeks 2–18) is a different population again:
+
+| Window | n | \|3\| | \|7\| | \|6\| | \|10\| | \|4\| | \|14\| | sd |
+|---|---|---|---|---|---|---|---|---|
+| 2002–2025, all game types (the notes' figure) | 6,499 | 14.94% | 9.02% | 6.22% | 5.45% | 4.95% | 4.91% | — |
+| 2002–2025 REG only | 6,223 | 14.82% | 9.08% | 6.19% | 5.54% | 4.95% | 4.85% | 14.642 |
+| 2002–2020 REG (shape pool) | 4,864 | 14.86% | 9.46% | 6.00% | 5.76% | 4.91% | 5.02% | 14.768 |
+| 2016–2020 REG (tune era) | 1,280 | 14.22% | 9.38% | 6.56% | 4.84% | 4.30% | 5.86% | 14.231 |
+| **2021–2025 REG wk≥2 — THE BENCHMARK SET** | **1,279** | **15.01%** | **7.82%** | **6.65%** | **5.00%** | **5.00%** | **4.30%** | **14.233** |
+
+**The 7-spike fell 1.6 points, a 17% relative decline**, while |3| did not move.
+A shape fitted on a long window (2002–2020, |7| = 9.46%) and checked against the
+gate as originally written (9.02%) would **pass the gate while being
+miscalibrated on the holdout by 1.6pp.**
+
+So the P3 gate is restated against the window it is scored on. And distribution
+shape is NOT uniformly era-stable: dispersion is (14.77 → 14.23), the |7| spike
+is not. Any claim that shape tolerates more history than team strength has to be
+made per-quantity, and measured.
+
+### 2026-08-24 — σ ≈ 14.2 is the UNCONDITIONAL sd; the PMF's σ is ≈ 13.2
+
+The 2026-08-15 entry below and spec §10.2 both record σ(margin) ≈ 14.21. That is
+the sd of the **raw** margin. A PMF's σ is the sd around a **conditional mean**,
+and it is smaller: market residuals (`result − spread_line`) over 1999–2020 have
+sd **13.3207** (n=5,608, mean −0.0264, excess kurtosis **+0.2466**), and P2d's
+own model RMSE is 13.2453.
+
+Importing 14.21 as the PMF's σ makes every distribution **≈7% too wide**, which
+understates every edge and misprices every alternate line and teaser. Recorded
+because it is exactly the number a later phase lifts out of a notes file without
+its conditions.
+
+Two shape facts from the same pass, both on 1999–2020 market residuals:
+
+- **Near-Normal tails.** Excess kurtosis +0.2466, so a Normal base needs no
+  apology; a fat-tailed base is a refinement to report, not an assumption.
+- **Dispersion barely moves with context; the key numbers move a lot.**
+  sd(resid) by |spread| band: 13.507 (0–2.5), 13.400 (3–3.5), 12.890 (4–6.5),
+  13.771 (7–9.5), 12.986 (10+) — non-monotone, range 0.88. Raw |3| frequency
+  over the same bands: 14.56%, **17.90%**, 15.23%, 14.24%, **11.25%**. Spec
+  §4.3's "σ is a function of the total" may not exist — sd by total band is
+  13.237 / 13.102 / 13.740 / 13.103, also non-monotone. Its "key numbers matter
+  less in blowout spots" plainly does.
+
 
 ### 2026-08-22 — every fixture was a balanced round robin, and three terms hid behind that
 
@@ -1944,7 +2173,7 @@ plan for the per-task walk (785 → 814 → 756).
 | # | Question | Resolved by | Status |
 |---|---|---|---|
 | 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | resolved 2026-08-16 — Pinnacle PRESENT |
-| 2 | Is `load_schedules().spread_line` the closing or opening line? | **Re-pointed at P3** 2026-08-24 — P1 closed without answering it, and it stopped being cosmetic: spec §4.3 conditions the margin PMF **on the spread**, so the answer decides what the conditioning variable actually is. It is also the benchmark P2d reports against (market MAE 9.766). A closing line is knowable before kickoff and legitimate to condition on; an opening line is a different object and would make the benchmark softer than claimed. | open — **blocks P3 task 1** |
+| 2 | Is `load_schedules().spread_line` the closing or opening line? | **P3** 2026-08-24 — settled by joining nfldata's own `closing_lines.csv` and `initial_lines.csv`, which it publishes beside the `games.csv` that `load_schedules()` serves. | resolved 2026-08-24 — **CLOSING**, and published before kickoff. Agrees with the closing series 91.1% within a half point at identical accuracy (MAE 10.4374 vs 10.4388); disagrees with Westgate's openers 93.8% of the time and beats them by 0.41 MAE. See Measured facts. |
 | 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
 | 4 | Should the pre-2026 Tier B baseline be backfilled? Buys nothing for modelling (still barred from folds) but gives a diff baseline. | **P1a** | resolved 2026-08-18 — **yes, ran it.** 2,708,405 rows across 2002–2025, 23 MB, in `data/nfl/backfill/` |
 
@@ -1968,7 +2197,8 @@ plan for the per-task walk (785 → 814 → 756).
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **merged** 2026-08-24 (PR #31, `5b7ffcd`) — complete 2026-08-22, 1147 → 1182 tests; holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected**. Verified on `staging` before merge and on the production checkout after |
-| P3 | Margin PMF, total distribution, derive all markets — inherits P2d's fitted conditional mean (`margin.MarginParams`) and points metric (`backtest.mae/rmse`) | not written | not started — **gate:** PMF reproduces the \|3\| (14.94%) and \|7\| (9.02%) spikes, and ML/spread prices are provably consistent by construction |
+| P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **complete** 2026-08-24 (1,182 → 1,354 tests); holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
+| P3b | Total distribution and the joint over (home_score, away_score) — team totals, alt totals, and the correlation SGP needs | not written | not started — split out of P3 2026-08-24. P2 built no total MEAN, so a total distribution today would be centred on `total_line` and price zero edge by construction, and it needs its own key numbers (41, 43, 44, 47). That is a modelling phase, not a corollary |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
 | P6 | News triage, inactives handler, runbook | not written | not started |
