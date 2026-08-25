@@ -61,29 +61,65 @@ essentially all of "10.33 → 7.33" is the hedging bonus a proper score hands
 every distribution. The comparisons that mean something are
 distribution-against-distribution.
 
-**WHAT THE PHASE ACTUALLY BUYS.** With the tilt switched off at the same σ,
-`P(|margin| = 3)` is **4.91%** against a realised **15.01%**. The tilt takes it
-to **14.42%** and is worth **0.1766 CRPS**. A Normal misprices the most
-important line in the sport by a factor of three — spec §4.3 asserts it, this
-measures it.
+**WHAT THE PHASE ACTUALLY BUYS, against an honest counterfactual.** Switching
+the tilt off while keeping the σ it was co-fitted with is a strawman — only
+their product is identified — and it reports the tilt as worth 0.1766. Refit σ
+by maximum likelihood with the tilt off and you get 13.9631 / 13.6585 /
+14.2849, landing on the raw residual sds; against **that** baseline the tilt is
+worth **0.0987 CRPS**. The claim that was always the point survives unchanged:
+`P(|margin| = 3)` goes from **5.23%** to **14.42%** against a realised
+**15.01%**, a factor of **2.8**. A Normal misprices the most important line in
+the sport by nearly three times — spec §4.3 asserts it, this measures it.
 
 **THE LESSON, EARNED A THIRD TIME.** The first real run selected every
 parameter by inner-split CRPS. It took `shrinkage = 1.0` on a CRPS margin of
 **0.0002** — noise — and failed the gate by 2.5 points, because that same move
 costs **2.3 points of `P(|3|)`**. CRPS integrates the CDF, so reshuffling mass
 between |3| and its neighbours is very nearly invisible to it. Selection is now
-two-stage, both stages on the inner split and neither touching the holdout:
-**form by CRPS** (it moves 0.06 across candidates, 300× the shrinkage effect),
-**shrinkage by key-number reproduction**. The fit was never at fault — at
-shrinkage 0 it reproduces its own training window to **+0.01pp** and transfers
-to the holdout at **−0.17pp**.
+two-stage: **form by CRPS** (it moves 0.06 across candidates, 300× the
+shrinkage effect), **shrinkage by key-number reproduction**. The fit was never
+at fault — at shrinkage 0 it reproduces its own training window to **+0.01pp**.
 
-**THE GATE: |3| PASSES, |7| DOES NOT, and the |7| miss is irreducible here.**
-|3| lands at 14.42% against 15.01% (−0.59pp). |7| lands at 9.23% against 7.82%
-(**+1.41pp**). Every pre-holdout window sits near 9.4% — 2002–2020 at 9.46%,
-2016–2020 at 9.38% — while the holdout is 7.82%. **The break falls exactly on
-the holdout boundary**, so no training window available to this phase can see
-it. Not a fit defect, and not fixable here. See Deferred / Owed.
+**THE HOLDOUT HAS BEEN READ TWICE, and that qualifies the gate.** Seeing the
+first run's gate failure is what prompted the split. The per-run mechanics
+never read the holdout; the *choice of criterion* did. Quantified rather than
+confessed: across the whole shrinkage grid the holdout CRPS moves **0.011**, so
+**7.3327 is a first-read number and stands**; `P(|3|)` moved **1.92 points**,
+so **the gate is a second-read number** and should be treated as such until a
+fresh season grades it. (An earlier version of this entry claimed neither stage
+touched the holdout, and quoted a rejected candidate's holdout transfer as
+evidence — which was holdout mining in plain view.)
+
+**THE GATE: |3| passes at −0.59pp. |7| misses by +1.41pp — and at n=1,279 that
+miss is not distinguishable from noise.** The realised 7.82% carries a 95%
+interval of roughly [6.41%, 9.43%] and the model's 9.23% falls **inside** it
+(binomial p = 0.082). An earlier version of this entry called the miss
+"measured rather than suspected" and said the break falls exactly on the
+holdout boundary; neither survives the arithmetic — 2014 (5.83%) and 2017
+(6.64%) sit inside the training window below the holdout mean. The direction is
+real and worth chasing forward; the significance is not there yet.
+
+**And the gate target was moved AGAINST this phase's interest.** Under the
+spec's original 14.94% / 9.02% the model passes both key numbers (−0.52 /
++0.21). Re-measuring the target on the benchmark set is what created the |7|
+miss in the first place — recorded because the opposite move is the one a
+reader should be watching for.
+
+**E[PMF] IS NOT THE MEAN IT WAS GIVEN, and the leak guard stops at the sign.**
+A symmetric tilt on an off-centre base rescales the magnitude: at μ = +7 the
+shipped bands give **0.655× / 0.887× / 1.149×**, and the band is chosen by the
+market spread. On the holdout the drift has sd 0.940 and reaches 2.94 points,
+exceeding half a point in 53.7% of games. So the market never touches the
+model's **sign** and demonstrably scales its **magnitude**. Whether that is
+acceptable at all is a P4 question — it is recorded, not resolved. `FITTED`
+ships the full shape (three σ and three 29-entry κ profiles) plus
+`shape_fit.shipped_shape()`, so P4 can price without re-running the fit.
+
+**The model's ATS log-loss is worse than a coin flip.** 0.7117 against
+`ln 2 = 0.6931`. The market's 0.6926 is the coin flip, which is what an
+efficient close should be. On the moneyline the model does carry information
+(0.6416 against a 0.6894 base-rate constant). Worth stating plainly, because a
+CRPS of 7.3327 reads respectable while the spread price is anti-informative.
 
 **Band σ is not a dispersion.** The fitted per-band σ is 17.57 / 14.73 / 13.02
 while the raw residual sd across those same bands is flat at 13.963 / 13.646 /
@@ -720,15 +756,17 @@ the same Telegram chat. Production is now **local only**, five launchd jobs. See
 
 ## Deferred / Owed
 
-### The |7| spike decayed on the holdout boundary, and no pre-2021 window can see it
+### The |7| spike, which drifted down and cannot yet be called a break
 **Owed by:** P5 (live CLV grading) · **Measured:** 2026-08-24
 
 P3's gate asks the averaged PMF to reproduce the key numbers of the games it is
-scored on. |3| does, at −0.59 points. |7| does not, at **+1.41**, and the cause
-is not the fit: every pre-holdout window sits near 9.4% (2002–2020: 9.46%,
-2016–2020: 9.38%) while 2021–2025 is **7.82%**. The break falls exactly on the
-holdout boundary, so the decay is invisible to any training data this phase
-could legitimately use.
+scored on. |3| does, at −0.59 points. |7| misses by **+1.41** — but the model's
+9.23% falls **inside** the 95% interval of the realised 7.82% ([6.41%, 9.43%],
+binomial p = 0.082), so at n=1,279 this is a direction, not a demonstrated
+break. Every pre-holdout window does sit near 9.4% (2002–2020: 9.46%,
+2016–2020: 9.38%) against 2021–2025's 7.82%, but 2014 (5.83%) and 2017 (6.64%)
+sit inside the training window below the holdout mean, so it is not a clean
+boundary effect either.
 
 The fix is a shape that updates forward — recency weighting on the tilt, or
 re-fitting κ as graded results accumulate. Both need the live ledger, which is
@@ -2159,7 +2197,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **complete** 2026-08-22 (1147 → 1182 tests); holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected** |
-| P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **complete** 2026-08-24 (1,182 → 1,341 tests); holdout CRPS **7.3327** vs market 7.0388, no-tilt 7.5092. **Gate: \|3\| PASSES** at 14.42% vs 15.01%; **\|7\| FAILS** at 9.23% vs 7.82% — irreducible from pre-2021 data, see Deferred / Owed. ML/spread consistency holds by construction |
+| P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **complete** 2026-08-24 (1,182 → 1,354 tests); holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
 | P3b | Total distribution and the joint over (home_score, away_score) — team totals, alt totals, and the correlation SGP needs | not written | not started — split out of P3 2026-08-24. P2 built no total MEAN, so a total distribution today would be centred on `total_line` and price zero edge by construction, and it needs its own key numbers (41, 43, 44, 47). That is a modelling phase, not a corollary |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |

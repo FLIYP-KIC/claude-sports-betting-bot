@@ -509,6 +509,14 @@ def _fitted_literal(chosen, final_window, banded, model, market, holdout,
         f'{final_window["season"].max()}),',
         f'    "fit_n": {final_window.height},',
         f'    "sigmas": ({sigmas},),',
+        # The 29-entry profiles, without which FITTED describes a dispersion
+        # and no tilt and nothing downstream can rebuild the model. Emitted
+        # rather than hand-copied, so a re-run cannot leave them stale — the
+        # same failure the no-tilt keys had until 2026-08-24.
+        '    "kappas": (',
+        *[line for shape in banded.shapes
+          for line in _kappa_literal(shape.kappa)],
+        "    ),",
         f'    "holdout_n": {holdout.height},',
         f'    "holdout_crps": {model["crps"]:.4f},',
         f'    "holdout_crps_market": {market["crps"]:.4f},',
@@ -529,6 +537,16 @@ def _fitted_literal(chosen, final_window, banded, model, market, holdout,
         f'    "spike_7_no_tilt": {bare["spike"][7]:.6f},',
         f'    "no_tilt_sigmas": ({no_tilt_sigmas},),',
         "}",
+    ]
+
+
+def _kappa_literal(kappa: tuple[float, ...]) -> list[str]:
+    """One key profile, wrapped to three readable lines."""
+    values = [f"{k:.4f}" for k in kappa]
+    return [
+        "        (" + ", ".join(values[:10]) + ",",
+        "         " + ", ".join(values[10:20]) + ",",
+        "         " + ", ".join(values[20:]) + "),",
     ]
 
 

@@ -204,8 +204,8 @@ FITTED = {
     # there yet. Owed to a later phase; see MASTER_NOTES.
     "spike_3": 0.144168,        # realised 0.150100, diff -0.005932
     "spike_7": 0.092318,        # realised 0.078200, diff +0.014118
-    "spike_3_no_tilt": 0.052300,
-    "spike_7_no_tilt": 0.047800,
+    "spike_3_no_tilt": 0.052279,
+    "spike_7_no_tilt": 0.047789,
     "no_tilt_sigmas": (13.9631, 13.6585, 14.2849),
 }
 
