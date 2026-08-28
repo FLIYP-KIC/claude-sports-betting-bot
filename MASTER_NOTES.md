@@ -133,8 +133,13 @@ wide. Consistent with fitting on 2006–2020, where the model's residual sd is
 13.927, and scoring on 2021–2025, where it is 13.248.
 
 Plan: [P3](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md).
-1,182 → 1,341 tests. Installs nothing and schedules nothing: a PMF that loses
-to the market still has no threshold, no Kelly and no ledger. Those are P4.
+1,182 → **1,354** tests — 1,349 passed plus 5 network-deselected, read off CI at
+`4015fd5`. The project's headline number counts COLLECTED, which is how the
+1,182 baseline was read too (P2d's merge ran 1,179 passed, 3 deselected). An
+earlier version of this entry said 1,341, which matched neither the passed count
+nor the collected one; corrected 2026-08-28. Installs nothing and schedules
+nothing: a PMF that loses to the market still has no threshold, no Kelly and no
+ledger. Those are P4.
 
 
 ### 2026-08-22 — P2d was the wrong phase, and the measurement is the deliverable
@@ -799,10 +804,19 @@ was invisible without it. `analysis/nfl/margin.py` ships
 `margin = 1.8736 + 49.4637 * edge`, fitted on the tuning window alone, and
 `backtest.mae/rmse` score it in points. A rating edge of +0.15 is now +7.4 points.
 
-**Still owed by P3:** the DISTRIBUTION around that mean — the margin PMF with its
-spikes at |3| and |7|, σ ≈ 14.2, totals, and deriving every market. The
-conditional mean is a point estimate and prices no bet on its own, so P2d still
-makes no picks and installs nothing.
+**✅ RESOLVED 2026-08-24 — the distribution shipped.** What this entry owed to
+P3 is merged in PR #33 (`4015fd5`): the margin PMF with its spikes at |3| and
+|7| (`analysis/nfl/distribution.py`), the fitted σ and κ profiles
+(`analysis/nfl/shape_fit.py`), and moneyline / spread / alt lines / teasers
+derived from the one distribution (`analysis/nfl/markets.py`). **Totals are not
+part of it** — they were split out to P3b on 2026-08-24, because P2 built no
+total MEAN and a total distribution centred on `total_line` prices zero edge by
+construction.
+
+**What is still not built is PRICING.** A PMF is not a bet. There is no
+threshold, no Kelly, no ledger and no scheduled job — those are P4, and the
+model loses to the market on every distributional metric measured so far, so
+nothing here is a licence to stake it.
 
 ### Roster continuity — unavailable to a backtest, deferred to the live path
 **Owed by:** P6 (news/inactives) · **Spec:** §4.1
@@ -2197,7 +2211,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2b | State-space estimator + preseason prior | [plan](docs/superpowers/plans/2026-08-20-p2b-state-space-ratings.md) | **complete** 2026-08-21 (1009 → 1083 tests); walk-forward **0.3642** held out vs 0.2596 batch, market 0.4647 |
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **merged** 2026-08-24 (PR #31, `5b7ffcd`) — complete 2026-08-22, 1147 → 1182 tests; holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected**. Verified on `staging` before merge and on the production checkout after |
-| P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **complete** 2026-08-24 (1,182 → 1,354 tests); holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
+| P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **merged** 2026-08-24 (PR #33, `4015fd5`) — complete 2026-08-24, 1,182 → 1,354 tests; holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
 | P3b | Total distribution and the joint over (home_score, away_score) — team totals, alt totals, and the correlation SGP needs | not written | not started — split out of P3 2026-08-24. P2 built no total MEAN, so a total distribution today would be centred on `total_line` and price zero edge by construction, and it needs its own key numbers (41, 43, 44, 47). That is a modelling phase, not a corollary |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
