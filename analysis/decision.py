@@ -17,6 +17,7 @@ regression test that locks the fix.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from analysis.bankroll import kelly_fraction
@@ -32,12 +33,39 @@ if TYPE_CHECKING:  # OddsGame is only needed for type hints; keep analysis
 QUARTER_KELLY_MULT = 0.25
 
 
-def evaluate_moneyline(
+@dataclass(frozen=True)
+class Rejection:
+    """One side that was priced but not emitted, and which gate stopped it.
+
+    The gate used to discard silently. That made a run digest render
+    "0 dropped EV-floor, 0 dropped $0-stake" on a day when a +4.4% EV bet had
+    just been killed by the 1% stake floor — a confident zero that reads as
+    "nothing was close" when something was. These carry the numbers back up so
+    the digest can name the real cause.
+
+    ``reason`` is one of:
+      ``"ev_gate"``     — EV < DECISION_MIN_EV. The advertised gate did it.
+      ``"stake_floor"`` — EV cleared, but quarter-Kelly < MIN_UNIT_PCT. Because
+                          quarter-Kelly is ``EV / (4b)``, this band only exists
+                          at long prices: it needs ``EV >= 4b * MIN_UNIT_PCT``,
+                          i.e. 4.0% at +100 and 6.4% at +160.
+    """
+
+    selection: str
+    american_odds: int
+    model_win_prob: float
+    ev: float
+    quarter_kelly: float
+    reason: str
+    reasoning: str
+
+
+def evaluate_moneyline_detailed(
     sport: str,
     game: "OddsGame",
     p_home_final: float,
     facts: str = "",
-) -> list[dict]:
+) -> tuple[list[dict], list[Rejection]]:
     """Gate both moneyline sides of one game at their best executable prices.
 
     Args:
@@ -50,15 +78,18 @@ def evaluate_moneyline(
             (see evaluate_game).
 
     Returns:
-        0 or 1 orchestrator-schema candidate dicts. Never 2: a single
-        probability cannot make both sides +EV unless the books' best prices
-        imply a free arbitrage, and even then only the higher-EV side is
-        emitted (defensive rule, unit-tested).
+        ``(candidates, rejections)``. ``candidates`` holds 0 or 1
+        orchestrator-schema dicts — never 2: a single probability cannot make
+        both sides +EV unless the books' best prices imply a free arbitrage,
+        and even then only the higher-EV side is emitted (defensive rule,
+        unit-tested). ``rejections`` holds one ``Rejection`` per priced side
+        that a gate stopped, so callers can report WHICH gate did it. The
+        arbitrage de-dup above is not a gate and is not counted as one.
     """
     best_home = game.best_home
     best_away = game.best_away
     if not best_home or not best_away:
-        return []
+        return [], []
 
     sides = (
         (game.home_team, p_home_final, best_home),
@@ -66,10 +97,25 @@ def evaluate_moneyline(
     )
 
     candidates: list[dict] = []
+    rejections: list[Rejection] = []
     for team, p, (book, odds) in sides:
         ev = calculate_ev(p, odds)
         quarter_kelly = kelly_fraction(p, odds) * QUARTER_KELLY_MULT
-        if ev >= DECISION_MIN_EV and quarter_kelly >= MIN_UNIT_PCT:
+        if ev < DECISION_MIN_EV or quarter_kelly < MIN_UNIT_PCT:
+            # Order matters: a side failing BOTH is an EV failure, not a
+            # stake-floor one. Blaming the floor for a -3% EV side would
+            # manufacture evidence for lowering it.
+            reason = "ev_gate" if ev < DECISION_MIN_EV else "stake_floor"
+            rejections.append(Rejection(
+                selection=f"{team} ML",
+                american_odds=int(odds),
+                model_win_prob=round(p, 4),
+                ev=ev,
+                quarter_kelly=quarter_kelly,
+                reason=reason,
+                reasoning=facts,
+            ))
+        else:
             candidates.append({
                 "sport": sport,
                 "event": f"{game.home_team} vs {game.away_team}",
@@ -87,17 +133,28 @@ def evaluate_moneyline(
         # arbitrage against our single p — a frankenmarket that Phase 1's
         # coherence gates should make impossible. Emit only the stronger side.
         candidates = [max(candidates, key=lambda c: c["ev"])]
-    return candidates
+    return candidates, rejections
 
 
-def evaluate_game(
+def evaluate_moneyline(
+    sport: str,
+    game: "OddsGame",
+    p_home_final: float,
+    facts: str = "",
+) -> list[dict]:
+    """Candidates only — the pre-existing signature, unchanged for callers
+    that do not report rejections."""
+    return evaluate_moneyline_detailed(sport, game, p_home_final, facts)[0]
+
+
+def evaluate_game_detailed(
     sport: str,
     game: "OddsGame",
     p_final_home: float,
     p_anchor_home: float | None = None,
     alpha_home: float | None = None,
     alpha_raw_home: float | None = None,
-) -> list[dict]:
+) -> tuple[list[dict], list[Rejection]]:
     """Build the anchor/alpha/blend facts string, then gate the moneyline.
 
     The facts land in each candidate's ``reasoning`` so every pick (and the
@@ -123,4 +180,18 @@ def evaluate_game(
     else:
         alpha_txt = f"{alpha_home:.1%}"
     facts = f"anchor {anchor_txt} | alpha {alpha_txt} | blend {p_final_home:.1%}"
-    return evaluate_moneyline(sport, game, p_final_home, facts)
+    return evaluate_moneyline_detailed(sport, game, p_final_home, facts)
+
+
+def evaluate_game(
+    sport: str,
+    game: "OddsGame",
+    p_final_home: float,
+    p_anchor_home: float | None = None,
+    alpha_home: float | None = None,
+    alpha_raw_home: float | None = None,
+) -> list[dict]:
+    """Candidates only — the pre-existing signature, unchanged."""
+    return evaluate_game_detailed(
+        sport, game, p_final_home, p_anchor_home, alpha_home, alpha_raw_home,
+    )[0]

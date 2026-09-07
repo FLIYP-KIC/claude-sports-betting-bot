@@ -935,6 +935,110 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-09-07 — the drought is 25 days, the digest was never silent, and on today's slate the stake floor is not the binding gate
+
+Follow-up to the 2026-08-24 diagnosis on branch `claude/mlb-drought-diagnosis`.
+Three of that entry's claims do not survive re-measurement, and the correction
+matters because two of them would have sent a fix at the wrong target.
+
+**1. The drought is 25 days, not 11.** Last MLB bet 2026-08-13; still none on
+2026-09-07. `picks-morning.out.log` shows `[INFO] No sport data available
+today. Exiting.` on every run in between.
+
+**2. `run_daily.py` did NOT exit before the digest, and never has.** The
+diagnosis said a zero-pick day "sends NOTHING" at `run_daily.py:616`. The line
+immediately after that print is `_emit_digest(report)`, added by `3ffaca3`
+("digest emitted on every exit path") on **2026-07-12** — a month before the
+drought began and an ancestor of the diagnosis's own base commit. No
+`[WARN] Telegram digest failed` and no stdout fallback appears in 25 days of
+logs, so the digest was built and delivered every single day.
+
+**The real defect is worse than silence.** `SportReport` has carried
+`dropped_ev_floor`, `dropped_zero_stake` and `best_rejected_ev` since Phase 0,
+and `_format_sport_line` renders all three — but the deterministic MLB path
+never wrote to them. `analysis/decision.py::evaluate_moneyline` discarded gated
+sides without returning anything. So the digest of 2026-08-24 read:
+
+    MLB: 10 games, 6 odds, 0 candidates, 0 dropped EV-floor,
+         0 dropped $0-stake, 0 dropped band, 0 picks
+
+on the day a +4.36% EV bet was killed by the 1% stake floor. A zero that means
+"never measured" is indistinguishable from one that means "nothing was close",
+and it reads as the second. Silence prompts an investigation; a confident zero
+ends one. Fixed here — see the PR for the before/after.
+
+**3. On the 2026-09-07 slate the stake floor is not the binding gate at all.**
+11 games, 7 priced, 4 with a non-abstaining alpha. Replayed offline against a
+cached fetch (2 credits, one fetch, `slate_2026-09-07.pkl`):
+
+| policy | picks | best EV on slate |
+|---|---|---|
+| shipped (w=0.25, floor 1.0%, EV>=3%) | 0 | **-0.26%** |
+| no calibration map | 0 | -0.21% |
+| floor 0.5% | 0 | -0.26% |
+| floor 0.25% | 0 | -0.26% |
+| **no Kelly floor at all** | **0** | -0.26% |
+| w=0.40 | 0 | +4.04% |
+| w=0.40 + floor 0.5% | 1 | +4.04% |
+| w=0.60 | 1 | +9.88% |
+| w=1.00 (pure alpha) | 2 | +21.84% |
+
+**Not one side on the slate is +EV at the shipped weight.** Removing the Kelly
+floor entirely changes nothing today. The 2026-08-24 slate, where the floor
+*was* the binding gate, and this one are both real and they disagree about the
+mechanism — so "lower the floor" is not a general fix for the drought, and one
+slate remains not evidence. Whatever is chosen, the digest must say which gate
+fired on the day, which is what the fix above delivers.
+
+### 2026-09-07 — every MLB pick the bot has ever made is a favourite or a coin flip, and the arithmetic says it must be
+
+Zero credits: recomputed from the 10 MLB rows in `data/bets.db::picks` using
+the shipped `calculate_ev` and `kelly_fraction`. The identity
+`quarter_kelly == EV / (4b)` was asserted exactly on all 10 rows, so the
+"clearing a 1% floor needs `EV >= 4b`" rule is verified against the real
+functions, not assumed.
+
+| price | b | EV | qKelly | EV required | slack |
+|---|---|---|---|---|---|
+| -112 | 0.893 | +3.79% | 1.06% | 3.57% | +0.21% |
+| -122 | 0.820 | +3.28% | 1.00% | 3.28% | **+0.01%** |
+| -124 | 0.806 | +4.36% | 1.35% | 3.23% | +1.13% |
+| -164 | 0.610 | +3.04% | 1.25% | 3.00% | +0.04% |
+| +104 | 1.040 | +4.59% | 1.10% | 4.16% | +0.43% |
+| -138 | 0.725 | +4.51% | 1.56% | 3.00% | +1.51% |
+| -146 | 0.685 | +3.35% | 1.22% | 3.00% | +0.35% |
+| -122 | 0.820 | +3.94% | 1.20% | 3.28% | +0.66% |
+| -135 | 0.741 | +4.90% | 1.65% | 3.00% | +1.90% |
+| -123 | 0.813 | +4.43% | 1.36% | 3.25% | +1.18% |
+
+**9 of 10 are favourites. The single underdog is +104.** Every pick sits within
+1.9% of its own boundary; two are within 0.05% of it.
+
+**The model's largest EV in its entire live history is 4.90%.** Since the floor
+permits `b <= EV/0.04`, that best-ever edge licenses a price no longer than
+**+122**, and a typical 3.5–4.5% edge licenses **-114 to +112**:
+
+| model EV | longest bettable price |
+|---|---|
+| 3.0% | -133 |
+| 4.0% | +100 |
+| 4.9% (best ever) | +122 |
+| 6.4% | +160 — never produced |
+
+So the shipped policy confines the bot to favourites and near-pick'ems as a
+matter of arithmetic, not of taste. The Giants +160 needed 6.4%; nothing this
+model has ever priced would have cleared it.
+
+### 2026-09-07 — a 7-day scheduler outage, Aug 31 to Sep 6, across every job
+
+`picks-morning` and `nfl-capture` both jump 2026-08-30 -> 2026-09-07 with
+nothing between; `digest-noon` and `close-capture` last wrote 2026-08-30.
+Every job stopped and resumed together, which is the signature of the host
+being off or asleep rather than of any one plist. Not investigated further
+here. It overlaps the drought window and inflates the apparent run of
+consecutive zero-pick days: 6 of those days had no run at all.
+
+
 ### 2026-08-24 — `spread_line` is a CLOSING line, and it is published before kickoff
 
 **Open question 2, closed.** Not by inference: `nflverse/nfldata` — the repository

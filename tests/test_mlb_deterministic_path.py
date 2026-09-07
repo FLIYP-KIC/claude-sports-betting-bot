@@ -320,3 +320,83 @@ def test_calibration_never_resurrects_an_abstaining_alpha(monkeypatch):
     _use_map(monkeypatch, [(0.5, 0.48), (1.0, 0.52)])
 
     assert run_daily.build_mlb_candidates() == []
+
+
+# ── Funnel counters for gated candidates (drought fix) ───────────────────────
+#
+# SportReport has carried dropped_ev_floor / dropped_zero_stake /
+# best_rejected_ev since Phase 0, but the deterministic MLB path never wrote
+# to them. So the digest rendered a confident
+#     "0 dropped EV-floor, 0 dropped $0-stake"
+# on 2026-08-24, the day a +4.36% EV bet was killed by the 1% stake floor.
+# A zero that means "not measured" is worse than silence: it reads as
+# "nothing was close".
+#
+# The blend is dictated here rather than staged through records and FIPs, so
+# the expected EVs are hand-derived rather than whatever the alpha happened to
+# produce that day:
+#
+#   p_home = 0.599 at -200  ->  b=0.50, EV = 0.599*0.50 - 0.401 = -0.1015
+#   p_away = 0.401 at +160  ->  b=1.60, EV = 0.401*1.60 - 0.599 = +0.0426
+#                               qKelly = 0.0426 / 6.40 = 0.00666 < 1%
+
+DICTATED_P_HOME = 0.599
+
+
+def _lopsided_odds_game() -> OddsGame:
+    return OddsGame(
+        game_id="drought-1",
+        sport_key="baseball_mlb",
+        commence_time=FIXED_COMMENCE_UTC,
+        home_team="Detroit Tigers",
+        away_team="Kansas City Royals",
+        h2h=[BookQuote(book="fanduel", home_odds=-200, away_odds=160)],
+    )
+
+
+def _wire_dictated_blend(monkeypatch):
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    monkeypatch.setattr(
+        run_daily.odds_client, "get_odds", lambda sport_key: [_lopsided_odds_game()]
+    )
+    import analysis.blend as blend
+    monkeypatch.setattr(blend, "logit_blend", lambda a, al, w: DICTATED_P_HOME)
+
+
+def test_stake_floor_drop_is_counted_on_the_report(monkeypatch):
+    _wire_dictated_blend(monkeypatch)
+    report = RunReport(run_date=date.today(), mode="dry-run")
+
+    cands = run_daily.build_mlb_candidates(report)
+
+    assert cands == []
+    sr = report.sport("mlb")
+    assert sr.dropped_zero_stake == 1, "the +160 side died at the 1% floor"
+    assert sr.dropped_ev_floor == 1, "the -200 side failed the EV gate"
+    assert sr.best_rejected_ev == pytest.approx(0.0426, abs=1e-9)
+
+
+def test_the_gated_slate_does_not_report_itself_as_missing_data(monkeypatch):
+    _wire_dictated_blend(monkeypatch)
+    report = RunReport(run_date=date.today(), mode="dry-run")
+
+    run_daily.build_mlb_candidates(report)
+    reason = report.no_picks_reason()
+
+    assert "no sport data" not in reason.lower()
+    assert "1 dropped at stake floor" in reason
+    assert "+4.3%" in reason
+
+
+def test_a_clean_pick_leaves_the_drop_counters_at_zero(monkeypatch):
+    # Guard against the counters becoming decorative in the other direction:
+    # a passing slate must not manufacture drops.
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    report = RunReport(run_date=date.today(), mode="dry-run")
+
+    cands = run_daily.build_mlb_candidates(report)
+
+    assert len(cands) == 1
+    sr = report.sport("mlb")
+    assert sr.dropped_zero_stake == 0
+    assert sr.best_rejected_ev is not None  # the losing side is still recorded
