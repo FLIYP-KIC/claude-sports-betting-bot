@@ -181,6 +181,22 @@ BLEND_WEIGHTS: dict[str, float] = {"mlb": 0.25}
 # Deterministic decision gate (analysis/decision.py): minimum EV at the best
 # executable price. Replaces MIN_EV_THRESHOLD in the live path.
 DECISION_MIN_EV = 0.03
+# ...but this is NOT the bar that actually binds. The gate also requires
+# quarter-Kelly >= MIN_UNIT_PCT, and quarter-Kelly is EV/(4b), so the stake
+# floor imposes EV >= 4b*MIN_UNIT_PCT on top:
+#
+#     price   required EV     reachable by this model?
+#      -150      3.00%        yes
+#      +100      4.00%        yes
+#      +120      4.80%        yes (just)
+#      +160      6.40%        NO
+#      +200      8.00%        NO
+#
+# The best EV across all 10 MLB picks ever shipped is 4.90% (measured
+# 2026-09-07), so no price longer than about +122 has ever been reachable.
+# Read the real bar off analysis.decision.required_ev(), never off this
+# constant alone. Open question 5 in MASTER_NOTES asks whether that is the
+# intended bar; it is deliberately unresolved pending a count.
 
 # ── Odds API credit budget (P0a) ──────────────────────────────────────────────
 # The free tier allows 500 credits/month, resetting on the calendar month.

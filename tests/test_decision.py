@@ -19,12 +19,13 @@ import pytest
 from analysis.bankroll import kelly_fraction
 from analysis.decision import (
     QUARTER_KELLY_MULT,
+    required_ev,
     evaluate_game,
     evaluate_game_detailed,
     evaluate_moneyline,
     evaluate_moneyline_detailed,
 )
-from analysis.edge import calculate_ev
+from analysis.edge import american_to_decimal, calculate_ev
 from config import BLEND_WEIGHTS, DECISION_MIN_EV, MIN_UNIT_PCT
 from pipeline.odds import BookQuote, OddsGame
 
@@ -355,3 +356,69 @@ def test_evaluate_game_detailed_carries_the_facts_into_rejections():
     )
     dog = [r for r in rejects if r.reason == "stake_floor"][0]
     assert "anchor 55.0%" in dog.reasoning and "alpha 72.0%" in dog.reasoning
+
+
+# ── required_ev: the real bar, made visible ─────────────────────────────────
+#
+# config.py advertises DECISION_MIN_EV = 3%. The bar that actually binds is a
+# side effect of two rules interacting, and nobody had worked it through:
+# quarter-Kelly is EV/(4b), so clearing MIN_UNIT_PCT needs EV >= 4b*MIN_UNIT_PCT,
+# which is 6.4% at +160 and 8% at +200. Measured 2026-09-07, the model's best
+# EV across all 10 shipped picks is 4.90%, so everything past about +122 was
+# unreachable — silently. This function names that bar so it can be read,
+# logged and tested instead of inferred.
+
+def test_required_ev_is_the_advertised_gate_on_short_prices():
+    # At -150: b=0.667, 4b*1% = 2.67% < 3%, so DECISION_MIN_EV binds.
+    assert required_ev(-150) == pytest.approx(DECISION_MIN_EV)
+    assert required_ev(-200) == pytest.approx(DECISION_MIN_EV)
+
+
+def test_required_ev_is_the_stake_floor_on_long_prices():
+    # Hand-derived: required = 4 * b * MIN_UNIT_PCT.
+    assert required_ev(100) == pytest.approx(0.040)   # b=1.00 -> 4.0%
+    assert required_ev(160) == pytest.approx(0.064)   # b=1.60 -> 6.4%
+    assert required_ev(200) == pytest.approx(0.080)   # b=2.00 -> 8.0%
+
+
+def test_required_ev_crossover_is_where_the_two_rules_meet():
+    """Below the crossover the EV gate binds; above it, the stake floor does.
+    4b*0.01 == 0.03 at b = 0.75, i.e. -133."""
+    assert required_ev(-134) == pytest.approx(DECISION_MIN_EV)
+    assert required_ev(-133) == pytest.approx(DECISION_MIN_EV, abs=1e-4)
+    assert required_ev(-132) > DECISION_MIN_EV
+
+
+@pytest.mark.parametrize("odds", [-400, -250, -200, -150, -120, -110, 100, 110,
+                                  125, 150, 175, 200, 300, 500])
+def test_required_ev_is_exactly_equivalent_to_the_two_original_gates(odds):
+    """The load-bearing property: naming the bar must not move it.
+
+    Swept across the price range, `ev >= required_ev(odds)` must agree with
+    `ev >= DECISION_MIN_EV and quarter_kelly >= MIN_UNIT_PCT` for every EV,
+    including right at each boundary where an off-by-epsilon would hide.
+    """
+    req = required_ev(odds)
+    for ev in (req - 1e-9, req, req + 1e-9, -0.5, 0.0, 0.02, 0.05, 0.5):
+        p = _prob_for_ev(ev, odds)
+        old = (calculate_ev(p, odds) >= DECISION_MIN_EV
+               and kelly_fraction(p, odds) * QUARTER_KELLY_MULT >= MIN_UNIT_PCT)
+        new = calculate_ev(p, odds) >= required_ev(odds)
+        assert old == new, f"divergence at odds={odds} ev={ev}"
+
+
+def _prob_for_ev(ev: float, odds: int) -> float:
+    """Invert EV = p*b - (1-p)  ->  p = (ev + 1) / (b + 1). Derived, not fitted."""
+    b = american_to_decimal(odds) - 1.0
+    return (ev + 1.0) / (b + 1.0)
+
+
+def test_the_gate_emits_exactly_when_ev_clears_required_ev(even_game):
+    """End-to-end: the function and the live gate cannot disagree."""
+    odds = even_game.best_home[1]
+    req = required_ev(odds)
+    just_under = _prob_for_ev(req - 1e-6, odds)
+    just_over = _prob_for_ev(req + 1e-6, odds)
+
+    assert evaluate_moneyline("mlb", even_game, just_under) == []
+    assert len(evaluate_moneyline("mlb", even_game, just_over)) == 1
