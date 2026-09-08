@@ -320,3 +320,186 @@ def test_calibration_never_resurrects_an_abstaining_alpha(monkeypatch):
     _use_map(monkeypatch, [(0.5, 0.48), (1.0, 0.52)])
 
     assert run_daily.build_mlb_candidates() == []
+
+
+# ── Funnel counters for gated candidates (drought fix) ───────────────────────
+#
+# SportReport has carried dropped_ev_floor / dropped_zero_stake /
+# best_rejected_ev since Phase 0, but the deterministic MLB path never wrote
+# to them. So the digest rendered a confident
+#     "0 dropped EV-floor, 0 dropped $0-stake"
+# on 2026-08-24, the day a +4.36% EV bet was killed by the 1% stake floor.
+# A zero that means "not measured" is worse than silence: it reads as
+# "nothing was close".
+#
+# The blend is dictated here rather than staged through records and FIPs, so
+# the expected EVs are hand-derived rather than whatever the alpha happened to
+# produce that day:
+#
+#   p_home = 0.599 at -200  ->  b=0.50, EV = 0.599*0.50 - 0.401 = -0.1015
+#   p_away = 0.401 at +160  ->  b=1.60, EV = 0.401*1.60 - 0.599 = +0.0426
+#                               qKelly = 0.0426 / 6.40 = 0.00666 < 1%
+
+DICTATED_P_HOME = 0.599
+
+
+def _lopsided_odds_game() -> OddsGame:
+    return OddsGame(
+        game_id="drought-1",
+        sport_key="baseball_mlb",
+        commence_time=FIXED_COMMENCE_UTC,
+        home_team="Detroit Tigers",
+        away_team="Kansas City Royals",
+        h2h=[BookQuote(book="fanduel", home_odds=-200, away_odds=160)],
+    )
+
+
+def _wire_dictated_blend(monkeypatch):
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    monkeypatch.setattr(
+        run_daily.odds_client, "get_odds", lambda sport_key: [_lopsided_odds_game()]
+    )
+    import analysis.blend as blend
+    monkeypatch.setattr(blend, "logit_blend", lambda a, al, w: DICTATED_P_HOME)
+
+
+def test_stake_floor_drop_is_counted_on_the_report(monkeypatch):
+    _wire_dictated_blend(monkeypatch)
+    report = RunReport(run_date=date.today(), mode="dry-run")
+
+    cands = run_daily.build_mlb_candidates(report)
+
+    assert cands == []
+    sr = report.sport("mlb")
+    assert sr.dropped_zero_stake == 1, "the +160 side died at the 1% floor"
+    assert sr.dropped_ev_floor == 1, "the -200 side failed the EV gate"
+    assert sr.best_rejected_ev == pytest.approx(0.0426, abs=1e-9)
+
+
+def test_the_gated_slate_does_not_report_itself_as_missing_data(monkeypatch):
+    _wire_dictated_blend(monkeypatch)
+    report = RunReport(run_date=date.today(), mode="dry-run")
+
+    run_daily.build_mlb_candidates(report)
+    reason = report.no_picks_reason()
+
+    assert "no sport data" not in reason.lower()
+    assert "1 dropped at stake floor" in reason
+    assert "+4.3%" in reason
+
+
+def test_a_clean_pick_leaves_the_drop_counters_at_zero(monkeypatch):
+    # Guard against the counters becoming decorative in the other direction:
+    # a passing slate must not manufacture drops.
+    _wire(monkeypatch, RECORDS, PITCHERS)
+    report = RunReport(run_date=date.today(), mode="dry-run")
+
+    cands = run_daily.build_mlb_candidates(report)
+
+    assert len(cands) == 1
+    sr = report.sport("mlb")
+    assert sr.dropped_zero_stake == 0
+    assert sr.best_rejected_ev is not None  # the losing side is still recorded
+
+
+# ── Every evaluated game is captured, not just the ones we bet ──────────────
+#
+# odds_snapshots records only games that BECAME PICKS — a sample selected on
+# |p_final - anchor|, the exact quantity BLEND_WEIGHTS controls, so it can
+# never fit w at any size. These pin that the new capture is NOT selected on
+# the gate.
+
+def _tmp_db(tmp_path, monkeypatch):
+    from tracker import database
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "bets.db")
+    database.init_db()
+    return database
+
+
+def test_every_evaluated_game_is_captured(monkeypatch, tmp_path):
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire(monkeypatch, RECORDS, PITCHERS)
+
+    run_daily.build_mlb_candidates()
+
+    rows = database.get_model_evaluations()
+    assert len(rows) == 1
+    assert rows[0]["event"] == "Detroit Tigers vs Kansas City Royals"
+    assert rows[0]["anchor_home"] is not None
+    assert rows[0]["blend_weight"] == 0.25
+    assert rows[0]["home_win"] is None
+
+
+def test_a_game_that_produces_no_pick_is_still_captured(monkeypatch, tmp_path):
+    """The whole point: no-bet games carry as much fitting signal as bets."""
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire_dictated_blend(monkeypatch)   # both sides gated (see above)
+
+    assert run_daily.build_mlb_candidates() == []
+
+    rows = database.get_model_evaluations()
+    assert len(rows) == 1
+    assert rows[0]["became_pick"] == 0
+
+
+def test_abstaining_alpha_is_captured_with_null(monkeypatch, tmp_path):
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire(monkeypatch, RECORDS, {})     # no pitcher data -> alpha abstains
+
+    run_daily.build_mlb_candidates()
+
+    rows = database.get_model_evaluations()
+    assert len(rows) == 1
+    assert rows[0]["alpha_raw_home"] is None
+    # w=0 against an abstaining alpha: the blend is the pure market anchor.
+    assert rows[0]["p_final_home"] == pytest.approx(rows[0]["anchor_home"])
+
+
+def test_the_raw_alpha_is_captured_not_only_the_calibrated_one(monkeypatch, tmp_path):
+    """Rows must survive a re-fit of the calibration map.
+
+    The fit regresses on alpha_raw. If the raw column silently held the
+    CALIBRATED value, every row would expire the next time
+    scripts/fit_calibration.py runs — and nothing would say so. So this
+    installs a map that genuinely moves the number and pins that the two
+    columns differ, with raw matching the uncalibrated model output.
+    """
+    import json
+
+    import analysis.calibration as calibration
+
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire(monkeypatch, RECORDS, PITCHERS)
+
+    # A map that shrinks hard toward 0.5, so calibrated and raw cannot coincide.
+    calibration.CALIBRATION_MAP_DIR.mkdir(parents=True, exist_ok=True)
+    (calibration.CALIBRATION_MAP_DIR / "mlb.json").write_text(json.dumps({
+        "generated": "2026-09-07", "sport": "mlb", "method": "platt",
+        "params": {"a": 0.30, "b": 0.0},
+        "breakpoints": [[0.0, 0.35], [0.5, 0.5], [1.0, 0.65]],
+    }))
+    calibration._clear_isotonic_cache()
+
+    run_daily.build_mlb_candidates()
+
+    row = database.get_model_evaluations()[0]
+    raw, cal = row["alpha_raw_home"], row["alpha_cal_home"]
+    assert raw is not None and cal is not None
+    assert raw != cal, "raw column is holding the calibrated value"
+    # The map shrinks toward 0.5, so the calibrated value must sit strictly
+    # between the raw alpha and even money.
+    assert 0.5 < cal < raw, f"expected 0.5 < {cal} < {raw}"
+    assert row["calibration_a"] == 0.30  # provenance names the map applied
+
+
+def test_capture_failure_never_breaks_the_pick_run(monkeypatch, tmp_path):
+    """Capture is instrumentation. It must not be able to stop picks."""
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire(monkeypatch, RECORDS, PITCHERS)
+
+    def boom(_evaluation):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(database, "insert_model_evaluation", boom)
+
+    assert len(run_daily.build_mlb_candidates()) == 1

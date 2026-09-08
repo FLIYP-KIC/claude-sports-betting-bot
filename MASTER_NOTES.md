@@ -20,6 +20,84 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-09-07 — the per-game capture is built; `w` is still years away and that is not why we built it
+
+Implements Tasks 1–3 of
+[the blend-weight joint fit plan](docs/superpowers/plans/2026-08-15-blend-weight-joint-fit.md),
+written 2026-08-15 and never started, plus a closing-anchor column that plan
+did not have.
+
+**What now accumulates, per MLB game, bet or not:** morning anchor, raw and
+calibrated alpha, `p_final`, the `w` and calibration map in force, the
+**closing** anchor, and the outcome. `odds_snapshots` could never do this —
+it records only games that became picks, a sample selected on
+`|p_final − anchor|`, the exact quantity `w` controls.
+
+**The expected payoff was overstated when this was proposed, and the plan's
+own §2 already said so.** Recovery of a planted effective weight of 0.15
+needs *thousands* of graded games: at n=400 the recovered values straddle
+zero, and the error bar does not drop below the quantity being measured until
+several thousand. Against ~9 usable rows/day (15 games × 58% with both
+starters) that is **1,600 rows/season and a trustworthy `w` two to four
+seasons out** — not the three weeks suggested when this work was agreed. The
+remaining 2026 season is ~400 rows and is worth capturing only because the
+data compounds.
+
+**So `w` is the LAST of this capture's uses to mature, not the first.** The
+nearer ones, in order of arrival:
+
+1. The first honest measurement of the engine **as production actually runs
+   it**. Every number we have — the calibration map, `k_starter`, the whole
+   walk-forward — comes from *reconstructed* statsapi history. Nothing has
+   ever scored the live engine's own published price against reality.
+2. **Closing-line comparison**, which the original plan lacked. Asking whether
+   the morning divergence predicted where the market closed is measurable per
+   game, where the outcome-based fit needs a season of them. This is the one
+   that can say something before the season ends.
+3. **Re-fitting the calibration map on live alpha.** The current map is fitted
+   on reconstructed alpha; `a` is estimable from far fewer rows than `w`.
+4. **The production abstention rate**, assumed to be the historical 58% and
+   never once checked live.
+
+Not starting is the only choice here that cannot be reversed, and MLB is out
+of season after October.
+
+### 2026-09-07 — the MLB stake floor stays at 1%, and the drought fix is instrumentation only
+
+`MIN_UNIT_PCT` stays **0.010**, `BLEND_WEIGHTS["mlb"]` stays **0.25**,
+`DECISION_MIN_EV` stays **0.03**. No betting constant changed for the pick
+drought. What shipped is the reporting fix in PR #36.
+
+**Why not lower the floor.** The floor's effective threshold really is
+`EV >= 4b` — 6.4% at +160, 8.0% at +200 — and the model's best EV in its
+entire live history is 4.90%, so no underdog past about +122 is reachable
+(see Measured facts, same date). That is a real and large effect. But it is
+not established that it is the *binding* one on a typical day. The two slates
+that exist disagree:
+
+| slate | floor 1.0% | floor 0.5% | no floor | binding gate |
+|---|---|---|---|---|
+| 2026-08-24 | 0 | 1 | 1 | the stake floor |
+| 2026-09-07 | 0 | 0 | 0 | none — no side is +EV at all |
+
+Choosing between them on a sample of two would be picking whichever slate was
+fetched last. The floor is a live money constant; it gets changed on a count,
+not on an anecdote.
+
+**Why not raise `w`.** Already settled 2026-08-15 — no historical market
+anchor exists, so nothing can produce evidence about `w`, and the entry says
+do not hand-tune it. Raising it *because it makes more picks* would be fitting
+`w` against pick count, a metric that cannot see whether the picks are any
+good. That is the same error as P2d's HFA and P3's gate, twice recorded.
+The alpha is also barely better than a coin flip on its own walk-forward
+(Brier 0.2468–0.2495 against 0.2500), so more weight on it is not obviously
+an improvement.
+
+**What resolves it.** PR #36 makes every run record which gate stopped each
+side. After ~2 weeks of live runs the question "how often is the stake floor
+the binding gate, and at what prices" is a count off the digests rather than a
+judgement call. Revisit then, with the number.
+
 ### 2026-08-24 — P3: the margin distribution, and the third time one metric could not see the parameter it was choosing
 
 P3 wraps a distribution around P2d's conditional mean and derives every
@@ -934,6 +1012,110 @@ run is verified green.**
 ---
 
 ## Measured facts
+
+### 2026-09-07 — the drought is 25 days, the digest was never silent, and on today's slate the stake floor is not the binding gate
+
+Follow-up to the 2026-08-24 diagnosis on branch `claude/mlb-drought-diagnosis`.
+Three of that entry's claims do not survive re-measurement, and the correction
+matters because two of them would have sent a fix at the wrong target.
+
+**1. The drought is 25 days, not 11.** Last MLB bet 2026-08-13; still none on
+2026-09-07. `picks-morning.out.log` shows `[INFO] No sport data available
+today. Exiting.` on every run in between.
+
+**2. `run_daily.py` did NOT exit before the digest, and never has.** The
+diagnosis said a zero-pick day "sends NOTHING" at `run_daily.py:616`. The line
+immediately after that print is `_emit_digest(report)`, added by `3ffaca3`
+("digest emitted on every exit path") on **2026-07-12** — a month before the
+drought began and an ancestor of the diagnosis's own base commit. No
+`[WARN] Telegram digest failed` and no stdout fallback appears in 25 days of
+logs, so the digest was built and delivered every single day.
+
+**The real defect is worse than silence.** `SportReport` has carried
+`dropped_ev_floor`, `dropped_zero_stake` and `best_rejected_ev` since Phase 0,
+and `_format_sport_line` renders all three — but the deterministic MLB path
+never wrote to them. `analysis/decision.py::evaluate_moneyline` discarded gated
+sides without returning anything. So the digest of 2026-08-24 read:
+
+    MLB: 10 games, 6 odds, 0 candidates, 0 dropped EV-floor,
+         0 dropped $0-stake, 0 dropped band, 0 picks
+
+on the day a +4.36% EV bet was killed by the 1% stake floor. A zero that means
+"never measured" is indistinguishable from one that means "nothing was close",
+and it reads as the second. Silence prompts an investigation; a confident zero
+ends one. Fixed here — see the PR for the before/after.
+
+**3. On the 2026-09-07 slate the stake floor is not the binding gate at all.**
+11 games, 7 priced, 4 with a non-abstaining alpha. Replayed offline against a
+cached fetch (2 credits, one fetch, `slate_2026-09-07.pkl`):
+
+| policy | picks | best EV on slate |
+|---|---|---|
+| shipped (w=0.25, floor 1.0%, EV>=3%) | 0 | **-0.26%** |
+| no calibration map | 0 | -0.21% |
+| floor 0.5% | 0 | -0.26% |
+| floor 0.25% | 0 | -0.26% |
+| **no Kelly floor at all** | **0** | -0.26% |
+| w=0.40 | 0 | +4.04% |
+| w=0.40 + floor 0.5% | 1 | +4.04% |
+| w=0.60 | 1 | +9.88% |
+| w=1.00 (pure alpha) | 2 | +21.84% |
+
+**Not one side on the slate is +EV at the shipped weight.** Removing the Kelly
+floor entirely changes nothing today. The 2026-08-24 slate, where the floor
+*was* the binding gate, and this one are both real and they disagree about the
+mechanism — so "lower the floor" is not a general fix for the drought, and one
+slate remains not evidence. Whatever is chosen, the digest must say which gate
+fired on the day, which is what the fix above delivers.
+
+### 2026-09-07 — every MLB pick the bot has ever made is a favourite or a coin flip, and the arithmetic says it must be
+
+Zero credits: recomputed from the 10 MLB rows in `data/bets.db::picks` using
+the shipped `calculate_ev` and `kelly_fraction`. The identity
+`quarter_kelly == EV / (4b)` was asserted exactly on all 10 rows, so the
+"clearing a 1% floor needs `EV >= 4b`" rule is verified against the real
+functions, not assumed.
+
+| price | b | EV | qKelly | EV required | slack |
+|---|---|---|---|---|---|
+| -112 | 0.893 | +3.79% | 1.06% | 3.57% | +0.21% |
+| -122 | 0.820 | +3.28% | 1.00% | 3.28% | **+0.01%** |
+| -124 | 0.806 | +4.36% | 1.35% | 3.23% | +1.13% |
+| -164 | 0.610 | +3.04% | 1.25% | 3.00% | +0.04% |
+| +104 | 1.040 | +4.59% | 1.10% | 4.16% | +0.43% |
+| -138 | 0.725 | +4.51% | 1.56% | 3.00% | +1.51% |
+| -146 | 0.685 | +3.35% | 1.22% | 3.00% | +0.35% |
+| -122 | 0.820 | +3.94% | 1.20% | 3.28% | +0.66% |
+| -135 | 0.741 | +4.90% | 1.65% | 3.00% | +1.90% |
+| -123 | 0.813 | +4.43% | 1.36% | 3.25% | +1.18% |
+
+**9 of 10 are favourites. The single underdog is +104.** Every pick sits within
+1.9% of its own boundary; two are within 0.05% of it.
+
+**The model's largest EV in its entire live history is 4.90%.** Since the floor
+permits `b <= EV/0.04`, that best-ever edge licenses a price no longer than
+**+122**, and a typical 3.5–4.5% edge licenses **-114 to +112**:
+
+| model EV | longest bettable price |
+|---|---|
+| 3.0% | -133 |
+| 4.0% | +100 |
+| 4.9% (best ever) | +122 |
+| 6.4% | +160 — never produced |
+
+So the shipped policy confines the bot to favourites and near-pick'ems as a
+matter of arithmetic, not of taste. The Giants +160 needed 6.4%; nothing this
+model has ever priced would have cleared it.
+
+### 2026-09-07 — a 7-day scheduler outage, Aug 31 to Sep 6, across every job
+
+`picks-morning` and `nfl-capture` both jump 2026-08-30 -> 2026-09-07 with
+nothing between; `digest-noon` and `close-capture` last wrote 2026-08-30.
+Every job stopped and resumed together, which is the signature of the host
+being off or asleep rather than of any one plist. Not investigated further
+here. It overlaps the drought window and inflates the apparent run of
+consecutive zero-pick days: 6 of those days had no run at all.
+
 
 ### 2026-08-24 — `spread_line` is a CLOSING line, and it is published before kickoff
 
@@ -2066,6 +2248,19 @@ plan for the per-task walk (785 → 814 → 756).
 
 ## Gotchas
 
+- **A restored file with an OLD mtime keeps its MUTATED `.pyc`.** A mutation
+  sweep that saves `f.bak`, edits `f`, runs pytest, then `shutil.move`s the
+  backup back leaves the source correct but its `__pycache__` entry compiled
+  from the mutated text — and CPython trusts mtime+size, so the next run
+  silently imports the mutation. Bit us 2026-09-07: after a sweep mutated
+  `config.py`'s `ODDS_CLOSE_RESERVE`, the restored file read `2` on disk while
+  `import config` gave `1`, and every subsequent mutation was scored against
+  an already-red suite — the exact "killed everything against a red baseline"
+  noise this file warns about elsewhere. **Any sweep must clear
+  `__pycache__` (and bump mtime) between mutations, and must assert the
+  baseline is green both before AND after.** The three sweeps of 2026-09-07
+  were re-run under that harness; 33/33 killed.
+
 - **Never test a float column for degeneracy with a derived sum.** polars sums
   Float64 **pairwise**, so the mean of three stored `0.1`s is
   `0.10000000000000002` and `sum((x - mean)**2)` is `5.78e-34`, not `0.0`. A
@@ -2189,6 +2384,7 @@ plan for the per-task walk (785 → 814 → 756).
 | 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | resolved 2026-08-16 — Pinnacle PRESENT |
 | 2 | Is `load_schedules().spread_line` the closing or opening line? | **P3** 2026-08-24 — settled by joining nfldata's own `closing_lines.csv` and `initial_lines.csv`, which it publishes beside the `games.csv` that `load_schedules()` serves. | resolved 2026-08-24 — **CLOSING**, and published before kickoff. Agrees with the closing series 91.1% within a half point at identical accuracy (MAE 10.4374 vs 10.4388); disagrees with Westgate's openers 93.8% of the time and beats them by 0.41 MAE. See Measured facts. |
 | 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
+| 5 | Is the 1% stake floor's effective 6.4%-at-+160 threshold the intended quality bar for MLB? | Count of `dropped at stake floor` vs `below EV gate` across ~2 weeks of live digests, now that PR #36 records them | open — deliberately deferred 2026-09-07 for want of a sample; see Decisions |
 | 4 | Should the pre-2026 Tier B baseline be backfilled? Buys nothing for modelling (still barred from folds) but gives a diff baseline. | **P1a** | resolved 2026-08-18 — **yes, ran it.** 2,708,405 rows across 2002–2025, 23 MB, in `data/nfl/backfill/` |
 
 ---

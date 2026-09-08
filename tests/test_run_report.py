@@ -369,3 +369,67 @@ def test_record_payload_counts_empty_payload_notes_no_games():
     assert sr.games_found == 0
     assert sr.odds_matched == 0
     assert any("no games" in n for n in sr.notes)
+
+
+# ── no_picks_reason (drought fix) ────────────────────────────────────────────
+#
+# A run that ends with zero picks used to print
+#     "[INFO] No sport data available today. Exiting."
+# on a day with 10 games, 6 priced anchors and a +4.36% EV candidate that the
+# stake floor had just killed. That single line sent a real investigation into
+# the fetchers for an hour. The message must be derived from the funnel the
+# run actually observed, never asserted.
+
+def _mlb(**kw) -> RunReport:
+    r = RunReport(run_date=date(2026, 8, 24), mode="live")
+    sr = r.sport("mlb")
+    for k, v in kw.items():
+        setattr(sr, k, v)
+    return r
+
+
+def test_no_picks_reason_says_no_data_only_when_there_is_no_data():
+    assert "no sport data" in RunReport(
+        run_date=date(2026, 8, 24), mode="live"
+    ).no_picks_reason().lower()
+
+
+def test_no_picks_reason_distinguishes_an_empty_schedule_from_missing_data():
+    reason = _mlb(games_found=0).no_picks_reason().lower()
+    assert "no games" in reason
+    assert "no sport data" not in reason
+
+
+def test_no_picks_reason_names_the_stake_floor_when_the_stake_floor_did_it():
+    # The measured 2026-08-24 shape: games present, anchors priced, a
+    # candidate that cleared EV and died at the 1% floor.
+    reason = _mlb(
+        games_found=10, odds_matched=6,
+        dropped_zero_stake=1, best_rejected_ev=0.0436,
+    ).no_picks_reason()
+
+    assert "10 games" in reason
+    assert "6 priced" in reason
+    assert "1 dropped at stake floor" in reason
+    assert "+4.4%" in reason
+    # The line that cost an hour must not be reachable in this state.
+    assert "no sport data" not in reason.lower()
+    assert "no games" not in reason.lower()
+
+
+def test_no_picks_reason_reports_the_ev_gate_separately_from_the_floor():
+    reason = _mlb(
+        games_found=11, odds_matched=7,
+        dropped_ev_floor=8, best_rejected_ev=-0.0026,
+    ).no_picks_reason()
+    assert "8 below EV gate" in reason
+    assert "stake floor" not in reason  # nothing died there; do not imply it
+    assert "-0.3%" in reason
+
+
+def test_no_picks_reason_covers_every_sport_that_ran():
+    r = _mlb(games_found=10, odds_matched=6, dropped_zero_stake=1)
+    nba = r.sport("nba")
+    nba.games_found = 3
+    reason = r.no_picks_reason()
+    assert "MLB" in reason and "NBA" in reason

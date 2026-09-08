@@ -195,11 +195,19 @@ def phase_allowance(
     more than adding a bet nobody can ever grade. It also means the budget is
     too tight to serve both legs, which the caller should say out loud.
 
+    ABOVE one call the reserve YIELDS rather than starve picks. With
+    ODDS_CLOSE_RESERVE raised to 2 (the day-game capture, 2026-09-07) a flat
+    take would spend both calls of a 2-call day on closing lines for a bet
+    that was never placed. So the reserve is capped at ``total - 1`` once
+    more than one call is affordable — the second close pass is a
+    nice-to-have, the first is not. At the old reserve of 1 this formula is
+    the identity, so it changes nothing that was previously measured.
+
     An unrecognised phase gets 0 — the safe direction, so a typo starves a
     fetch rather than minting a fresh allowance.
     """
     total = sport_call_allowance(sport, remaining_credits, today, cost_per_call)
-    reserve = min(ODDS_CLOSE_RESERVE, total)
+    reserve = min(ODDS_CLOSE_RESERVE, max(1, total - 1)) if total else 0
     normalized = str(phase or "").strip().lower()
     if normalized == PHASE_CLOSE:
         return reserve

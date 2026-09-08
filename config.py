@@ -209,7 +209,19 @@ ODDS_SPORT_ALLOCATION: dict[str, float] = {
 # it is reserved off the top rather than left to whoever calls first.
 # picks-morning runs at 07:00 and close-capture at 15:45, so without a
 # reservation the morning job takes the whole allowance every single day.
-ODDS_CLOSE_RESERVE = 1
+#
+# RAISED 1 -> 2 on 2026-09-07 for the day-game capture. There are now TWO
+# close passes: 08:45 local (11:45 ET, ahead of the 12:05 ET earliest first
+# pitch) and 15:45 local (18:45 ET, for night games). Each spends one call,
+# so a reserve of 1 would starve the later pass silently — it would store
+# nothing and raise nothing, the same failure recorded on 2026-08-16.
+# tests/test_launchd_plists.py pins reserve >= number of close passes.
+#
+# Why a second pass was needed: measured over every MLB bet ever placed
+# (n=10), the 4 without a closing line are exactly the 4 day games. CLV was
+# missing on 40% of bets, and that 40% was a selected subset, not a random
+# one. See MASTER_NOTES 2026-09-07.
+ODDS_CLOSE_RESERVE = 2
 
 # ── Futures / outrights: a FIXED line item, NOT part of apportionment ────
 # apportion_calls() exists to divide a scarce VARIABLE pool across sports'

@@ -17,7 +17,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from analysis.bankroll import kelly_fraction
-from analysis.decision import QUARTER_KELLY_MULT, evaluate_game, evaluate_moneyline
+from analysis.decision import (
+    QUARTER_KELLY_MULT,
+    evaluate_game,
+    evaluate_game_detailed,
+    evaluate_moneyline,
+    evaluate_moneyline_detailed,
+)
 from analysis.edge import calculate_ev
 from config import BLEND_WEIGHTS, DECISION_MIN_EV, MIN_UNIT_PCT
 from pipeline.odds import BookQuote, OddsGame
@@ -268,3 +274,84 @@ def test_evaluate_game_abstention_ignores_raw_alpha(even_game):
     )
 
     assert result[0]["reasoning"].startswith("anchor 49.1% | alpha abstain | blend 55.1%")
+
+
+# ── Rejection reporting (drought fix) ────────────────────────────────────────
+#
+# The gate used to discard silently, so the run digest rendered
+# "0 dropped EV-floor, 0 dropped $0-stake" on a day when a +4.4% EV bet had
+# just been killed by the 1% stake floor. Every value below is derived by hand
+# from the identity the gate actually uses:
+#
+#     EV        = p*b - (1-p)          b = decimal payout - 1
+#     qKelly    = EV / (4b)
+#     stake floor passes  iff  EV >= 4b * MIN_UNIT_PCT
+#
+# so a side is "stake_floor"-rejected exactly when EV >= DECISION_MIN_EV but
+# EV < 4b*MIN_UNIT_PCT — the band that only exists at long prices.
+
+def _dog_game(dog_price: int, fav_price: int) -> OddsGame:
+    """One book, so best_away is exactly `dog_price` and best_home `fav_price`."""
+    return make_game([BookQuote(book="fanduel", home_odds=fav_price, away_odds=dog_price)])
+
+
+def test_stake_floor_rejection_is_reported_with_ev_and_kelly():
+    # The measured 2026-08-24 case: dog at +160, p=0.401.
+    #   b = 1.60
+    #   EV = 0.401*1.60 - 0.599 = +0.0426   -> clears DECISION_MIN_EV (0.03)
+    #   qK = 0.0426 / 6.40     =  0.006656  -> under MIN_UNIT_PCT (0.01)
+    game = _dog_game(dog_price=160, fav_price=-200)
+    cands, rejects = evaluate_moneyline_detailed("mlb", game, p_home_final=0.599)
+
+    assert cands == []
+    dog = [r for r in rejects if r.selection == f"{AWAY} ML"]
+    assert len(dog) == 1
+    r = dog[0]
+    assert r.reason == "stake_floor"
+    assert r.american_odds == 160
+    assert r.ev == pytest.approx(0.0426, abs=1e-9)
+    assert r.quarter_kelly == pytest.approx(0.0426 / 6.40, abs=1e-9)
+    # The whole point: it cleared the advertised EV gate and died anyway.
+    assert r.ev >= DECISION_MIN_EV
+    assert r.quarter_kelly < MIN_UNIT_PCT
+
+
+def test_ev_gate_rejection_is_labelled_separately_from_the_stake_floor():
+    # Favourite at -200, p=0.599: b=0.50, EV = 0.599*0.50 - 0.401 = -0.1015.
+    # Fails the EV gate outright, so it must NOT be blamed on the stake floor.
+    game = _dog_game(dog_price=160, fav_price=-200)
+    _, rejects = evaluate_moneyline_detailed("mlb", game, p_home_final=0.599)
+
+    fav = [r for r in rejects if r.selection == f"{HOME} ML"]
+    assert len(fav) == 1
+    assert fav[0].reason == "ev_gate"
+    assert fav[0].ev == pytest.approx(-0.1015, abs=1e-9)
+
+
+def test_a_passing_side_produces_a_candidate_and_no_rejection(even_game):
+    # p=0.5512 at +100: b=1.0, EV = 0.5512 - 0.4488 = +0.1024, qK = 0.0256.
+    cands, rejects = evaluate_moneyline_detailed("mlb", even_game, 0.5512)
+    assert len(cands) == 1
+    assert cands[0]["selection"] == f"{HOME} ML"
+    assert [r.selection for r in rejects] == [f"{AWAY} ML"]
+
+
+def test_evaluate_moneyline_returns_exactly_the_detailed_candidates(even_game):
+    # Backward-compatibility: the thin wrapper must not drift from the pair.
+    plain = evaluate_moneyline("mlb", even_game, 0.5512)
+    detailed, _ = evaluate_moneyline_detailed("mlb", even_game, 0.5512)
+    assert plain == detailed
+
+
+def test_no_quotes_yields_neither_candidates_nor_rejections():
+    cands, rejects = evaluate_moneyline_detailed("mlb", make_game([]), 0.60)
+    assert cands == [] and rejects == []
+
+
+def test_evaluate_game_detailed_carries_the_facts_into_rejections():
+    game = _dog_game(dog_price=160, fav_price=-200)
+    _, rejects = evaluate_game_detailed(
+        "mlb", game, 0.599, p_anchor_home=0.55, alpha_home=0.72,
+    )
+    dog = [r for r in rejects if r.reason == "stake_floor"][0]
+    assert "anchor 55.0%" in dog.reasoning and "alpha 72.0%" in dog.reasoning

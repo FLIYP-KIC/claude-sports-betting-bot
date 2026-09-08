@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.amilli.close-capture-early — the DAY-GAME closing capture.
+
+  WHY THIS EXISTS. Measured 2026-09-07 over every MLB bet ever placed (n=10):
+  the 4 bets with no closing line are exactly the 4 day games (first pitch
+  13:36-14:11 ET); all 6 with a closing line are night games (19:16-21:41 ET).
+  com.amilli.close-capture fires 15:45 local = 18:45 ET, by which time a day
+  game has finished and the book has pulled the market, so OddsClient returns
+  nothing for it. CLV — the primary KPI, and the only metric that converges on
+  a single season's sample — was therefore missing on 40% of all bets, and the
+  missing 40% was a SELECTED subset (day games differ systematically: getaway
+  days, different starters, thinner markets), not a random one.
+
+  This pass runs early enough to catch a 12:05 ET first pitch, the earliest
+  slot MLB schedules. Night games are unaffected: they are still captured by
+  the 15:45 pass, and latest_snapshot() takes the most recent row, which for
+  a night game is the later capture. A game already underway is simply absent
+  from the fetch, so no pass can overwrite a good close with a stale one.
+
+  BUDGET COUPLING. Each pass spends one call from ODDS_CLOSE_RESERVE, which
+  is per sport per DAY. The reserve was raised 1 -> 2 in the same change;
+  tests/test_launchd_plists.py pins that it covers every close pass, because
+  a short reserve starves the later pass SILENTLY (it stores nothing and
+  raises nothing — see MASTER_NOTES 2026-08-16).
+
+  ── ET-vs-local caveat (see com.amilli.picks-morning.plist for the full
+  derivation) ───────────────────────────────────────────────────────────
+  TARGET: 11:45 AM US Eastern (before the 12:05 ET earliest first pitch).
+  Mac clock assumed FIXED MST (UTC-7, no DST):
+    EDT months (~mid-Mar .. early-Nov, i.e. NOW): offset 3h -> 11:45 ET = 08:45 local  [ACTIVE BELOW]
+    EST months (~early-Nov .. mid-Mar):           offset 2h -> 11:45 ET = 09:45 local  [set Hour to 9 at the Nov DST switch]
+  MLB is out of season for most EST months, so the EDT mapping is the one
+  that matters; the note is kept for the October postseason.
+  ────────────────────────────────────────────────────────────────────────
+  Logs live in ~/Library/Logs/amilli, never under ~/Documents — TCC denies
+  xpcproxy there and the job dies in ~20ms with no output anywhere. That
+  silently killed every scheduled run 2026-07-17 .. 2026-07-22.
+  ────────────────────────────────────────────────────────────────────────
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amilli.close-capture-early</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/.venv/bin/python</string>
+		<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot/scripts/capture_closing.py</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>/Users/foleyfamily/Documents/Projects/Claude OS/Trading Bots/Claude Sports Betting Bot</string>
+
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>8</integer>
+		<key>Minute</key>
+		<integer>45</integer>
+	</dict>
+
+	<key>StandardOutPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/close-capture-early.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/Users/foleyfamily/Library/Logs/amilli/close-capture-early.err.log</string>
+
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>

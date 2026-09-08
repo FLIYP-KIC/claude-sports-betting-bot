@@ -11,9 +11,11 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from analysis.edge import american_to_decimal
 from config import (
     STARTING_BANKROLL,
     MAX_DAILY_EXPOSURE_PCT,
+    MIN_UNIT_PCT,
     TELEGRAM_BOT_TOKEN,
     # Re-exported: both moved to config so analysis/budget.py can consult them
     # without importing run_daily. Existing run_daily.SPORT_ACTIVE_MONTHS /
@@ -271,6 +273,62 @@ def _collect_bullpen_stats(run_date: date) -> dict[str, dict]:
         return {}
 
 
+def _calibration_params(sport: str) -> dict:
+    """Read the live map's (method, a, b) for provenance. Never raises.
+
+    Stored beside every captured evaluation so a row stays interpretable
+    after the map is re-fitted — without it, `alpha_cal_home` would be a
+    number produced by a map nobody can identify after the fact.
+    """
+    import json
+
+    from analysis.calibration import CALIBRATION_MAP_DIR
+    try:
+        payload = json.loads((CALIBRATION_MAP_DIR / f"{sport}.json").read_text())
+        params = payload.get("params") or {}
+        return {
+            "method": payload.get("method"),
+            "a": params.get("a"),
+            "b": params.get("b"),
+        }
+    except Exception:
+        return {"method": None, "a": None, "b": None}
+
+
+def _capture_evaluation(odds, anchor, alpha_raw, alpha_cal, p_final, w) -> None:
+    """Persist one evaluated game, bet or not.
+
+    Best-effort BY CONTRACT: this is instrumentation for fitting
+    BLEND_WEIGHTS, and instrumentation must never be able to stop the pipeline
+    that produces picks. Every failure is printed and swallowed.
+    """
+    try:
+        from tracker import database
+        from tracker.models import ModelEvaluation
+
+        params = _calibration_params("mlb")
+        database.insert_model_evaluation(ModelEvaluation(
+            sport="mlb",
+            event=f"{odds.home_team} vs {odds.away_team}",
+            game_date=today_et().isoformat(),
+            home_team=odds.home_team,
+            away_team=odds.away_team,
+            commence_time=str(odds.commence_time),
+            anchor_home=float(anchor),
+            alpha_raw_home=None if alpha_raw is None else float(alpha_raw),
+            alpha_cal_home=None if alpha_cal is None else float(alpha_cal),
+            p_final_home=float(p_final),
+            blend_weight=float(w),
+            calibration_method=params.get("method"),
+            calibration_a=params.get("a"),
+            calibration_b=params.get("b"),
+            became_pick=0,
+            captured_at=datetime.now(timezone.utc).isoformat(),
+        ))
+    except Exception as e:
+        print(f"  [WARN] evaluation capture failed for {odds.home_team}: {e}")
+
+
 def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     """MLB candidates via the deterministic engine (Phase 2, T2.4).
 
@@ -287,7 +345,7 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     """
     from analysis.blend import logit_blend
     from analysis.calibration import calibrate_alpha, calibration_status
-    from analysis.decision import evaluate_game
+    from analysis.decision import evaluate_game_detailed
     from analysis.mlb_alpha import (
         fetch_mlb_team_records,
         lookup_team_record,
@@ -329,6 +387,7 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
             sr.note("standings fetch failed — alpha will abstain on all games")
 
     candidates: list[dict] = []
+    rejections: list = []
     matched = 0
     for g in games:
         key = f"{g.home_team} vs {g.away_team}"
@@ -354,15 +413,43 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
             sr.note(f"alpha abstained: {key} (missing records/starter data)")
         # None passes through untouched — calibration never invents an opinion.
         alpha = calibrate_alpha("mlb", alpha_raw)
-        p_final = logit_blend(anchor, alpha, BLEND_WEIGHTS.get("mlb", 0.0))
-        candidates.extend(
-            evaluate_game(
-                "mlb", o, p_final,
-                p_anchor_home=anchor, alpha_home=alpha, alpha_raw_home=alpha_raw,
-            )
+        w = BLEND_WEIGHTS.get("mlb", 0.0)
+        p_final = logit_blend(anchor, alpha, w)
+        # Capture BEFORE the gate. A game that produces no pick carries just as
+        # much information about how much the alpha deserves to move a price as
+        # one that does — capturing only picks is exactly what made
+        # odds_snapshots unusable for fitting w.
+        _capture_evaluation(o, anchor, alpha_raw, alpha, p_final, w)
+        priced, rejected = evaluate_game_detailed(
+            "mlb", o, p_final,
+            p_anchor_home=anchor, alpha_home=alpha, alpha_raw_home=alpha_raw,
         )
+        candidates.extend(priced)
+        rejections.extend(rejected)
     if sr is not None:
         sr.odds_matched = matched
+        # Without these the digest renders "0 dropped EV-floor, 0 dropped
+        # $0-stake" on a slate where a +4.36% EV bet was killed by the 1%
+        # stake floor (2026-08-24). A zero that means "never measured" reads
+        # as "nothing was close", which is the opposite of the truth.
+        sr.dropped_ev_floor = sum(1 for r in rejections if r.reason == "ev_gate")
+        sr.dropped_zero_stake = sum(
+            1 for r in rejections if r.reason == "stake_floor"
+        )
+        if rejections:
+            best = max(rejections, key=lambda r: r.ev)
+            sr.best_rejected_ev = best.ev
+            if best.reason == "stake_floor":
+                # Name the survivor explicitly: this is the bet the operator
+                # would otherwise never learn existed.
+                sr.note(
+                    f"stake floor dropped {best.selection} @ "
+                    f"{best.american_odds:+d}: EV {best.ev:+.2%} but "
+                    f"quarter-Kelly {best.quarter_kelly:.2%} < "
+                    f"{MIN_UNIT_PCT:.2%} (needs EV >= "
+                    f"{4 * (american_to_decimal(best.american_odds) - 1) * MIN_UNIT_PCT:.2%} "
+                    f"at this price)"
+                )
     return candidates
 
 
@@ -614,7 +701,12 @@ def main():
             report.sport("mlb").note(msg)
 
     if not data_by_sport and not mlb_candidates:
-        print("\n[INFO] No sport data available today. Exiting.")
+        # Derived from the funnel this run actually observed, never asserted.
+        # "No sport data available today" used to be printed on a slate with
+        # 10 games, 6 priced anchors and a +4.36% EV bet the stake floor had
+        # just killed (2026-08-24) — it sent the investigation to the
+        # fetchers, which were fine.
+        print(f"\n[INFO] No picks today — {report.no_picks_reason()}. Exiting.")
         _emit_digest(report)
         return
 
@@ -640,6 +732,7 @@ def main():
     print(f"\n{'='*55}")
     if not final_picks:
         print("  NO QUALIFYING PICKS TODAY")
+        print(f"  {report.no_picks_reason()}")
         print(f"{'='*55}\n")
         _emit_digest(report)
         return
