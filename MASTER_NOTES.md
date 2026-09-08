@@ -1107,14 +1107,29 @@ So the shipped policy confines the bot to favourites and near-pick'ems as a
 matter of arithmetic, not of taste. The Giants +160 needed 6.4%; nothing this
 model has ever priced would have cleared it.
 
-### 2026-09-07 — a 7-day scheduler outage, Aug 31 to Sep 6, across every job
+### 2026-09-07 — a 7-day scheduler outage, Aug 31 to Sep 6 — CAUSE CONFIRMED 2026-09-08: the Mac was unplugged
 
 `picks-morning` and `nfl-capture` both jump 2026-08-30 -> 2026-09-07 with
 nothing between; `digest-noon` and `close-capture` last wrote 2026-08-30.
 Every job stopped and resumed together, which is the signature of the host
-being off or asleep rather than of any one plist. Not investigated further
-here. It overlaps the drought window and inflates the apparent run of
-consecutive zero-pick days: 6 of those days had no run at all.
+being off or asleep rather than of any one plist.
+
+**Confirmed by the operator 2026-09-08: the machine was unplugged and they were
+out of town, so it could not be turned back on.** Nothing in the repo is at
+fault and nothing here needs fixing. Recorded so the gap is never re-diagnosed
+as a code or plist failure.
+
+It overlaps the drought window and inflates the apparent run of consecutive
+zero-pick days: **6 of those days had no run at all**, so any count of
+"consecutive days without a bet" spanning that window is 6 days shorter than it
+looks.
+
+**The standing consequence is capture loss, not breakage.** Production is a
+single Mac with no redundancy: while it is off, nothing fetches, nothing is
+captured, and none of it is backfillable — odds and closing lines are
+point-in-time and no free source sells them back to us. A week away costs a
+week of the dataset permanently. Worth knowing before any trip; there is no
+fix short of moving the schedule off this machine, which is not planned.
 
 
 ### 2026-08-24 — `spread_line` is a CLOSING line, and it is published before kickoff
