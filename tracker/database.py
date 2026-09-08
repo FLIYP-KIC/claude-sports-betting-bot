@@ -1,7 +1,7 @@
 from __future__ import annotations
 import sqlite3
 from pathlib import Path
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from tracker.models import Pick, Bet, BankrollSnapshot, OddsSnapshot
 
 DB_PATH = Path(__file__).parent.parent / "data" / "bets.db"
@@ -84,6 +84,45 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_odds_snapshots_lookup
                 ON odds_snapshots (event, selection, phase, fetched_at);
+
+            -- Per-game model evaluation: every game the engine PRICED, bet or
+            -- not. Distinct from odds_snapshots, which records only games that
+            -- became picks -- a sample selected on |p_final - anchor|, the
+            -- exact quantity BLEND_WEIGHTS controls, and therefore useless for
+            -- fitting it at any size. Unique per (event, game_date) so the
+            -- 07:00 and 11:00 runs cannot double-count a game, and so a repeat
+            -- meeting later in a series is still its own row.
+            CREATE TABLE IF NOT EXISTS model_evaluations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sport TEXT NOT NULL,
+                event TEXT NOT NULL,
+                game_date TEXT NOT NULL,
+                home_team TEXT NOT NULL,
+                away_team TEXT NOT NULL,
+                commence_time TEXT NOT NULL,
+                anchor_home REAL NOT NULL,
+                alpha_raw_home REAL,
+                alpha_cal_home REAL,
+                p_final_home REAL NOT NULL,
+                blend_weight REAL NOT NULL,
+                calibration_method TEXT,
+                calibration_a REAL,
+                calibration_b REAL,
+                became_pick INTEGER NOT NULL DEFAULT 0,
+                home_win INTEGER,
+                graded_at TEXT,
+                captured_at TEXT NOT NULL,
+                -- The market's LAST price before first pitch. Compared against
+                -- p_final_home this asks whether the model's morning
+                -- divergence predicted where the market ended up -- measurable
+                -- per game, where the outcome-based w fit needs thousands.
+                closing_anchor_home REAL,
+                closing_captured_at TEXT,
+                UNIQUE (event, game_date)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_model_evaluations_ungraded
+                ON model_evaluations (game_date) WHERE home_win IS NULL;
 
             -- Per-game weather, collected on every MLB run whether or not a
             -- model consumes it yet. The moneyline engine ignores weather;
@@ -612,3 +651,92 @@ def upsert_snapshot(snap: BankrollSnapshot) -> None:
             snap.total_profit_loss, snap.win_count, snap.loss_count, snap.roi_pct,
             snap.avg_clv_20,
         ))
+
+
+# ── Per-game model evaluation capture (feeds the blend-weight fit) ───────────
+
+def insert_model_evaluation(evaluation) -> None:
+    """Store one per-game evaluation. Idempotent per (event, game_date).
+
+    INSERT OR IGNORE keeps the FIRST capture of a game on a given day.
+    picks-morning (07:00 local) and digest-noon (11:00 local) both run the
+    full pipeline; the morning run is the one that actually produced picks,
+    so first-write-wins records the state the decision was made under.
+    """
+    with get_connection() as conn:
+        conn.execute(
+            """INSERT OR IGNORE INTO model_evaluations
+               (sport, event, game_date, home_team, away_team, commence_time,
+                anchor_home, alpha_raw_home, alpha_cal_home, p_final_home,
+                blend_weight, calibration_method, calibration_a, calibration_b,
+                became_pick, home_win, graded_at, captured_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (evaluation.sport, evaluation.event, evaluation.game_date,
+             evaluation.home_team, evaluation.away_team, evaluation.commence_time,
+             evaluation.anchor_home, evaluation.alpha_raw_home,
+             evaluation.alpha_cal_home, evaluation.p_final_home,
+             evaluation.blend_weight, evaluation.calibration_method,
+             evaluation.calibration_a, evaluation.calibration_b,
+             evaluation.became_pick, evaluation.home_win, evaluation.graded_at,
+             evaluation.captured_at),
+        )
+
+
+def get_model_evaluations(graded_only: bool = False) -> list[dict]:
+    """All captured evaluations, oldest first."""
+    where = "WHERE home_win IS NOT NULL" if graded_only else ""
+    with get_connection() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM model_evaluations {where} ORDER BY game_date, id"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_ungraded_model_evaluations() -> list[dict]:
+    """Captured evaluations still awaiting an outcome, oldest first."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM model_evaluations WHERE home_win IS NULL "
+            "ORDER BY game_date, id"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def grade_model_evaluation(event: str, game_date: str, home_win: int) -> None:
+    """Attach a realized outcome. Scoped to (event, game_date) — a repeat
+    meeting later in the series must not inherit this result."""
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE model_evaluations SET home_win = ?, graded_at = ? "
+            "WHERE event = ? AND game_date = ?",
+            (int(home_win), datetime.now(timezone.utc).isoformat(), event, game_date),
+        )
+
+
+def set_evaluation_closing_anchor(event: str, game_date: str, anchor: float) -> None:
+    """Attach the market's closing anchor. FIRST write wins.
+
+    Two close passes run daily (08:45 and 15:45 local). A day game is captured
+    by the early pass and has vanished from the market by the late one; a night
+    game is absent from the early pass. Should both ever see the same game, the
+    earlier row is the one taken before first pitch on the tighter margin, so a
+    later write must not clobber it -- hence the IS NULL guard.
+    """
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE model_evaluations SET closing_anchor_home = ?, "
+            "closing_captured_at = ? "
+            "WHERE event = ? AND game_date = ? AND closing_anchor_home IS NULL",
+            (float(anchor), datetime.now(timezone.utc).isoformat(), event, game_date),
+        )
+
+
+def get_evaluations_without_close(game_date: str) -> list[dict]:
+    """Rows for ``game_date`` that still have no closing anchor."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM model_evaluations "
+            "WHERE game_date = ? AND closing_anchor_home IS NULL ORDER BY id",
+            (game_date,),
+        ).fetchall()
+    return [dict(r) for r in rows]

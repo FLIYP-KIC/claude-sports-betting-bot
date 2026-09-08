@@ -400,3 +400,106 @@ def test_a_clean_pick_leaves_the_drop_counters_at_zero(monkeypatch):
     sr = report.sport("mlb")
     assert sr.dropped_zero_stake == 0
     assert sr.best_rejected_ev is not None  # the losing side is still recorded
+
+
+# ── Every evaluated game is captured, not just the ones we bet ──────────────
+#
+# odds_snapshots records only games that BECAME PICKS — a sample selected on
+# |p_final - anchor|, the exact quantity BLEND_WEIGHTS controls, so it can
+# never fit w at any size. These pin that the new capture is NOT selected on
+# the gate.
+
+def _tmp_db(tmp_path, monkeypatch):
+    from tracker import database
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "bets.db")
+    database.init_db()
+    return database
+
+
+def test_every_evaluated_game_is_captured(monkeypatch, tmp_path):
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire(monkeypatch, RECORDS, PITCHERS)
+
+    run_daily.build_mlb_candidates()
+
+    rows = database.get_model_evaluations()
+    assert len(rows) == 1
+    assert rows[0]["event"] == "Detroit Tigers vs Kansas City Royals"
+    assert rows[0]["anchor_home"] is not None
+    assert rows[0]["blend_weight"] == 0.25
+    assert rows[0]["home_win"] is None
+
+
+def test_a_game_that_produces_no_pick_is_still_captured(monkeypatch, tmp_path):
+    """The whole point: no-bet games carry as much fitting signal as bets."""
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire_dictated_blend(monkeypatch)   # both sides gated (see above)
+
+    assert run_daily.build_mlb_candidates() == []
+
+    rows = database.get_model_evaluations()
+    assert len(rows) == 1
+    assert rows[0]["became_pick"] == 0
+
+
+def test_abstaining_alpha_is_captured_with_null(monkeypatch, tmp_path):
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire(monkeypatch, RECORDS, {})     # no pitcher data -> alpha abstains
+
+    run_daily.build_mlb_candidates()
+
+    rows = database.get_model_evaluations()
+    assert len(rows) == 1
+    assert rows[0]["alpha_raw_home"] is None
+    # w=0 against an abstaining alpha: the blend is the pure market anchor.
+    assert rows[0]["p_final_home"] == pytest.approx(rows[0]["anchor_home"])
+
+
+def test_the_raw_alpha_is_captured_not_only_the_calibrated_one(monkeypatch, tmp_path):
+    """Rows must survive a re-fit of the calibration map.
+
+    The fit regresses on alpha_raw. If the raw column silently held the
+    CALIBRATED value, every row would expire the next time
+    scripts/fit_calibration.py runs — and nothing would say so. So this
+    installs a map that genuinely moves the number and pins that the two
+    columns differ, with raw matching the uncalibrated model output.
+    """
+    import json
+
+    import analysis.calibration as calibration
+
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire(monkeypatch, RECORDS, PITCHERS)
+
+    # A map that shrinks hard toward 0.5, so calibrated and raw cannot coincide.
+    calibration.CALIBRATION_MAP_DIR.mkdir(parents=True, exist_ok=True)
+    (calibration.CALIBRATION_MAP_DIR / "mlb.json").write_text(json.dumps({
+        "generated": "2026-09-07", "sport": "mlb", "method": "platt",
+        "params": {"a": 0.30, "b": 0.0},
+        "breakpoints": [[0.0, 0.35], [0.5, 0.5], [1.0, 0.65]],
+    }))
+    calibration._clear_isotonic_cache()
+
+    run_daily.build_mlb_candidates()
+
+    row = database.get_model_evaluations()[0]
+    raw, cal = row["alpha_raw_home"], row["alpha_cal_home"]
+    assert raw is not None and cal is not None
+    assert raw != cal, "raw column is holding the calibrated value"
+    # The map shrinks toward 0.5, so the calibrated value must sit strictly
+    # between the raw alpha and even money.
+    assert 0.5 < cal < raw, f"expected 0.5 < {cal} < {raw}"
+    assert row["calibration_a"] == 0.30  # provenance names the map applied
+
+
+def test_capture_failure_never_breaks_the_pick_run(monkeypatch, tmp_path):
+    """Capture is instrumentation. It must not be able to stop picks."""
+    database = _tmp_db(tmp_path, monkeypatch)
+    _wire(monkeypatch, RECORDS, PITCHERS)
+
+    def boom(_evaluation):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(database, "insert_model_evaluation", boom)
+
+    assert len(run_daily.build_mlb_candidates()) == 1

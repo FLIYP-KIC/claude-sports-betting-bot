@@ -77,3 +77,39 @@ class OddsSnapshot(BaseModel):
     commence_time: datetime
     fetched_at: datetime = Field(default_factory=datetime.now)
     phase: Literal["pick", "close"]
+
+
+class ModelEvaluation(BaseModel):
+    """One game as the engine priced it, captured whether or not we bet it.
+
+    This is the dataset that makes BLEND_WEIGHTS fittable. ``odds_snapshots``
+    cannot serve the purpose: it records only games that became picks, a
+    sample selected on |p_final - anchor|, which is the exact quantity ``w``
+    controls — so fitting w on it would estimate how much to trust the model
+    using only the cases where we already trusted it.
+
+    ``alpha_raw_home`` is stored PRE-calibration on purpose. The joint fit
+    regresses on it, so rows captured under one calibration map stay valid
+    after the map is re-fitted. Storing only the calibrated value would make
+    the dataset expire every time scripts/fit_calibration.py runs; the map's
+    (method, a, b) ride along as provenance.
+    """
+
+    sport: str
+    event: str
+    game_date: str                      # ET calendar date, YYYY-MM-DD
+    home_team: str
+    away_team: str
+    commence_time: str
+    anchor_home: float                  # market consensus, devigged
+    alpha_raw_home: Optional[float]     # None = model abstained
+    alpha_cal_home: Optional[float]
+    p_final_home: float
+    blend_weight: float                 # w in force at capture time
+    calibration_method: Optional[str] = None
+    calibration_a: Optional[float] = None
+    calibration_b: Optional[float] = None
+    became_pick: int = 0
+    home_win: Optional[int] = None      # None until graded
+    graded_at: Optional[str] = None
+    captured_at: str

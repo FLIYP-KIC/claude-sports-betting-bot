@@ -244,6 +244,86 @@ def _fetch_final_scores(sport: str, session=None) -> list[dict]:
     return finals
 
 
+# ── Per-game evaluation grading (feeds the blend-weight fit) ────────────────
+
+def _fetch_finals(game_date: str) -> list[dict]:
+    """Completed MLB games for an ET calendar date, via statsapi. NETWORK CALL.
+
+    Date-parameterised, unlike _fetch_final_scores, because the evaluation
+    capture is graded from a backlog: a night the job did not run leaves rows
+    that must still be gradable days later.
+    """
+    import statsapi
+
+    iso = str(game_date)[:10]
+    mm, dd, yyyy = iso[5:7], iso[8:10], iso[:4]
+    games = statsapi.schedule(
+        start_date=f"{mm}/{dd}/{yyyy}", end_date=f"{mm}/{dd}/{yyyy}"
+    ) or []
+    finals = []
+    for g in games:
+        if not str(g.get("status", "")).startswith(
+            ("Final", "Game Over", "Completed Early")
+        ):
+            continue
+        finals.append({
+            "home_team": g.get("home_name", ""),
+            "away_team": g.get("away_name", ""),
+            "home_score": g.get("home_score"),
+            "away_score": g.get("away_score"),
+        })
+    return finals
+
+
+def grade_model_evaluations() -> int:
+    """Attach realized outcomes to captured per-game evaluations.
+
+    Separate from bet grading because the capture covers every game the engine
+    priced, most of which were never bet. Returns rows graded. Best-effort:
+    a statsapi failure leaves rows ungraded for the next run rather than
+    raising — the dataset is cumulative, so a missed night costs nothing, but
+    an exception here would take down the whole autograde job.
+    """
+    from tracker.database import (
+        get_ungraded_model_evaluations,
+        grade_model_evaluation,
+    )
+
+    pending = get_ungraded_model_evaluations()
+    if not pending:
+        return 0
+
+    # One fetch per DATE, not per game — a 15-game night is one call.
+    by_date: dict[str, list[dict]] = {}
+    for row in pending:
+        by_date.setdefault(row["game_date"], []).append(row)
+
+    graded = 0
+    for game_date, rows in sorted(by_date.items()):
+        try:
+            finals = _fetch_finals(game_date)
+        except Exception as e:
+            print(f"  [eval-grade] {game_date}: fetch failed ({e})")
+            continue
+        for row in rows:
+            match = _match_game(row["event"], finals)
+            if not match:
+                continue
+            home_score = match.get("home_score")
+            away_score = match.get("away_score")
+            # A tie has no home_win. Storing 0 would record it as a home loss.
+            if home_score is None or away_score is None or home_score == away_score:
+                continue
+            grade_model_evaluation(
+                row["event"], row["game_date"],
+                home_win=1 if home_score > away_score else 0,
+            )
+            graded += 1
+    if graded:
+        print(f"  [eval-grade] graded {graded} evaluation(s)")
+    return graded
+
+
 # ── Bankroll snapshot + summary formatting ───────────────────────────────────
 
 def _recent_clv_values(n: int) -> list[float]:
@@ -333,6 +413,18 @@ def run_auto_grade(send_telegram: bool = True) -> dict:
     printed reason (never guessed).
     """
     init_db()
+
+    # BEFORE the no-bets early return, deliberately. The evaluation capture
+    # exists to accumulate on days we do NOT bet — putting its grading after
+    # the return would leave it dark for exactly the stretches it is for.
+    # (capture_closing.py's identical early return is why the 2026-08-13 ->
+    # 09-07 drought stored no closing lines at all.) Wrapped because
+    # instrumentation must never take down the job that grades real money.
+    try:
+        grade_model_evaluations()
+    except Exception as e:
+        print(f"[auto_grade] evaluation grading failed: {e}")
+
     gradable = get_gradable_bets()
     if not gradable:
         print("[auto_grade] No gradable bets — nothing pending with game_date <= today.")

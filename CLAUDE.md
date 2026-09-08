@@ -93,6 +93,17 @@ LLM candidate generator (`sport_agents.py`) was deleted 2026-08-17.
 - `database.py` — SQLite at `data/bets.db`. `DB_PATH` monkeypatched in tests to `tmp_path`.
 - `excel_export.py` — Local Excel: `data/betting_tracker_YYYY-MM-DD.xlsx`
 - `clv_export.py` — CLV-format Excel matching `docs/reference/OnePage_EV_Kelly_CLV.xlsx` template
+- `model_evaluations` (table, in `database.py`) — **every game the engine
+  priced, bet or not**: morning anchor, raw + calibrated alpha, `p_final`, the
+  `w` and calibration map in force, the closing anchor, and the outcome.
+  `odds_snapshots` cannot serve this purpose — it records only games that
+  became picks, a sample selected on `|p_final − anchor|`, the exact quantity
+  `BLEND_WEIGHTS` controls, so it can never fit `w` at any size. Written by
+  `run_daily.build_mlb_candidates` (before the gate), closed by
+  `scripts/capture_closing.py`, graded by `scripts/auto_grade.py`. Capture is
+  best-effort by contract: instrumentation must never stop the pick run.
+  Sizing is measured and sobering — see
+  `docs/superpowers/plans/2026-08-15-blend-weight-joint-fit.md` §2.
 - `sheets_export.py` — Google Sheets sync, called from the LOCAL path: `run_daily` writes picks, `scripts/auto_grade.py` writes results. Auth resolves `GOOGLE_SERVICE_ACCOUNT_B64` first, then `credentials/google_token.json`; this Mac uses the env var (verified 2026-08-15), so the 'local means OAuth token' split in older notes is wrong. Creates 5 tabs: All Sports, NBA, MLB, NFL, Summary. The MMA/Tennis/Soccer tabs stopped being created 2026-08-17 with those sports; `setup_sheet_tabs()` only ever creates, so any existing tabs and their history are untouched.
 - `supabase_db.py` — Cloud persistence for `--cloud` mode only. Nothing schedules `--cloud` since the Trigger.dev project was retired (2026-08-15); the launchd jobs all run local mode.
 
@@ -115,7 +126,7 @@ Streamlit app. Three tabs: Performance (bankroll chart + sport P&L), All Bets (s
 
 Production runs entirely from this checkout on the Mac via launchd
 (`scripts/launchd/*.plist`, installed by `scripts/install_launchd.sh`). All
-**eight** committed plists are loaded, and each installed copy is byte-identical
+**nine** committed plists are loaded, and each installed copy is byte-identical
 to the one in this repo — verified 2026-08-24 with `launchctl list` and a
 `diff` of every plist against `~/Library/LaunchAgents/`. Times are the Mac's
 LOCAL clock — launchd has no timezone field, so the ET targets are
@@ -127,14 +138,25 @@ hand-converted in each plist's header:
 | `com.amilli.nfl-capture` | 08:00 daily | `nfl_capture.py` — Tier B snapshots |
 | `com.amilli.nfl-futures` | 08:15 daily | `nfl_futures_capture.py` — Super Bowl futures, the Tier B market prior |
 | `com.amilli.nfl-backup` | 08:30 daily | `backup_nfl_store.py` — verified mirror of `data/nfl/raw/` to iCloud |
+| `com.amilli.close-capture-early` | 08:45 daily | `capture_closing.py` — the DAY-GAME close leg (11:45 ET, ahead of the 12:05 ET earliest first pitch) |
 | `com.amilli.digest-noon` | 11:00 daily | `run_daily.py` — second pass, timed for confirmed MLB starters |
-| `com.amilli.close-capture` | 15:45 daily | `capture_closing.py` — CLV close leg (silent) |
+| `com.amilli.close-capture` | 15:45 daily | `capture_closing.py` — the NIGHT-GAME close leg (18:45 ET) |
 | `com.amilli.autograde-nightly` | 22:30 daily | `auto_grade.py` — grade, snapshot, Sheets results |
 | `com.amilli.weekly-summary` | Mon 07:30 | `weekly_summary.py` |
 
 The three NFL jobs run back-to-back on purpose: capture writes the day's
 snapshots, futures adds the market prior, and only then does the backup mirror
 what is on disk. Backing up before the write would verify yesterday.
+
+**There are TWO close-capture passes, and both are load-bearing.** A single
+15:45 pass (18:45 ET) reaches only night games: measured 2026-09-07 over every
+MLB bet ever placed, the 4 with no closing line were exactly the 4 day games
+(first pitch 13:36–14:11 ET) and all 6 with one were night games. CLV — the
+primary KPI — was missing on 40% of bets, and that 40% was a *selected*
+subset. The 08:45 pass (11:45 ET) covers the day slate. Each pass spends one
+call, so `ODDS_CLOSE_RESERVE` is 2; `tests/test_launchd_plists.py` pins that
+the reserve covers every pass, because a short reserve starves the later one
+silently.
 
 Logs live in `~/Library/Logs/amilli/` — never move them under `~/Documents`,
 which TCC blocks, silently killing the jobs.
@@ -209,6 +231,12 @@ How the daily allowance is derived:
    `ODDS_CLOSE_RESERVE` calls off the top, `picks` gets the rest. Without the
    reserve, picks-morning (07:00) took the whole allowance and close-capture
    (15:45) silently got nothing — killing CLV, the primary KPI.
+
+`ODDS_CLOSE_RESERVE` is **2** since 2026-09-07 — one call per close pass (the
+08:45 day-game leg and the 15:45 night leg). Above one affordable call the
+reserve YIELDS rather than starve picks: it is capped at `total - 1`, so a
+2-call day is picks 1 / close 1 rather than picks 0 / close 2. The documented
+`total == 1 → picks gets 0` rule is unchanged.
 
 Counts persist per `(sport, phase)` in `data/odds_budget.json` (gitignored)
 because picks-morning, digest-noon, and close-capture are three separate

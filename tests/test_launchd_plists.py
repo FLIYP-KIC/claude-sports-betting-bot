@@ -176,3 +176,58 @@ def test_the_installer_refuses_to_run_from_a_worktree():
     """
     src = (Path(__file__).resolve().parents[1] / "scripts" / "install_launchd.sh").read_text()
     assert '[ "$SCRIPT_DIR" != "$PROJECT_ROOT/scripts" ]' in src
+
+
+# ── Close capture must be able to reach day games ───────────────────────────
+#
+# Measured 2026-09-07: of the 10 MLB bets ever placed, the 4 with NO closing
+# line are exactly the 4 day games (first pitch 13:36-14:11 ET); all 6 with a
+# closing line are night games (19:16-21:41 ET). The single close-capture pass
+# fires 15:45 local = 18:45 ET, by which time a day game is over and the book
+# has pulled the market. CLV was therefore missing on 40% of bets, and the
+# missing 40% was a SELECTED subset, not a random one.
+
+def _close_capture_plists() -> list[Path]:
+    return [
+        p for p in _plist_paths()
+        if "capture_closing.py" in " ".join(_load(p)["ProgramArguments"])
+    ]
+
+
+def test_a_close_capture_pass_runs_early_enough_for_day_games():
+    """At least one pass must fire before the earliest MLB first pitch.
+
+    Local clock is MST; in EDT months ET = local + 3h. The earliest MLB start
+    is ~12:05 ET = 09:05 local, so a qualifying pass must run before 09:00.
+    """
+    hours = [
+        _load(p)["StartCalendarInterval"]["Hour"] for p in _close_capture_plists()
+    ]
+    assert hours, "no close-capture job is installed at all"
+    assert min(hours) < 9, (
+        f"earliest close capture is {min(hours)}:xx local "
+        f"(= {min(hours) + 3}:xx ET) — a 12:05 ET day game is already underway"
+    )
+
+
+def test_a_close_capture_pass_still_runs_late_enough_for_night_games():
+    hours = [
+        _load(p)["StartCalendarInterval"]["Hour"] for p in _close_capture_plists()
+    ]
+    assert max(hours) >= 15, "no pass covers night games (first pitch ~19:00 ET+)"
+
+
+def test_the_close_reserve_covers_every_close_capture_pass():
+    """The coupling that would silently starve the new pass.
+
+    ODDS_CLOSE_RESERVE is per sport per DAY, and each capture pass spends one
+    call. A reserve smaller than the number of passes means the last pass
+    finds nothing left, stores nothing, and raises nothing — which is exactly
+    how close-capture was starved once before (MASTER_NOTES 2026-08-16).
+    """
+    from config import ODDS_CLOSE_RESERVE
+
+    assert ODDS_CLOSE_RESERVE >= len(_close_capture_plists()), (
+        f"{len(_close_capture_plists())} close passes but reserve is "
+        f"{ODDS_CLOSE_RESERVE} — the later pass gets no allowance"
+    )

@@ -273,6 +273,62 @@ def _collect_bullpen_stats(run_date: date) -> dict[str, dict]:
         return {}
 
 
+def _calibration_params(sport: str) -> dict:
+    """Read the live map's (method, a, b) for provenance. Never raises.
+
+    Stored beside every captured evaluation so a row stays interpretable
+    after the map is re-fitted — without it, `alpha_cal_home` would be a
+    number produced by a map nobody can identify after the fact.
+    """
+    import json
+
+    from analysis.calibration import CALIBRATION_MAP_DIR
+    try:
+        payload = json.loads((CALIBRATION_MAP_DIR / f"{sport}.json").read_text())
+        params = payload.get("params") or {}
+        return {
+            "method": payload.get("method"),
+            "a": params.get("a"),
+            "b": params.get("b"),
+        }
+    except Exception:
+        return {"method": None, "a": None, "b": None}
+
+
+def _capture_evaluation(odds, anchor, alpha_raw, alpha_cal, p_final, w) -> None:
+    """Persist one evaluated game, bet or not.
+
+    Best-effort BY CONTRACT: this is instrumentation for fitting
+    BLEND_WEIGHTS, and instrumentation must never be able to stop the pipeline
+    that produces picks. Every failure is printed and swallowed.
+    """
+    try:
+        from tracker import database
+        from tracker.models import ModelEvaluation
+
+        params = _calibration_params("mlb")
+        database.insert_model_evaluation(ModelEvaluation(
+            sport="mlb",
+            event=f"{odds.home_team} vs {odds.away_team}",
+            game_date=today_et().isoformat(),
+            home_team=odds.home_team,
+            away_team=odds.away_team,
+            commence_time=str(odds.commence_time),
+            anchor_home=float(anchor),
+            alpha_raw_home=None if alpha_raw is None else float(alpha_raw),
+            alpha_cal_home=None if alpha_cal is None else float(alpha_cal),
+            p_final_home=float(p_final),
+            blend_weight=float(w),
+            calibration_method=params.get("method"),
+            calibration_a=params.get("a"),
+            calibration_b=params.get("b"),
+            became_pick=0,
+            captured_at=datetime.now(timezone.utc).isoformat(),
+        ))
+    except Exception as e:
+        print(f"  [WARN] evaluation capture failed for {odds.home_team}: {e}")
+
+
 def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
     """MLB candidates via the deterministic engine (Phase 2, T2.4).
 
@@ -357,7 +413,13 @@ def build_mlb_candidates(report: RunReport | None = None) -> list[dict]:
             sr.note(f"alpha abstained: {key} (missing records/starter data)")
         # None passes through untouched — calibration never invents an opinion.
         alpha = calibrate_alpha("mlb", alpha_raw)
-        p_final = logit_blend(anchor, alpha, BLEND_WEIGHTS.get("mlb", 0.0))
+        w = BLEND_WEIGHTS.get("mlb", 0.0)
+        p_final = logit_blend(anchor, alpha, w)
+        # Capture BEFORE the gate. A game that produces no pick carries just as
+        # much information about how much the alpha deserves to move a price as
+        # one that does — capturing only picks is exactly what made
+        # odds_snapshots unusable for fitting w.
+        _capture_evaluation(o, anchor, alpha_raw, alpha, p_final, w)
         priced, rejected = evaluate_game_detailed(
             "mlb", o, p_final,
             p_anchor_home=anchor, alpha_home=alpha, alpha_raw_home=alpha_raw,

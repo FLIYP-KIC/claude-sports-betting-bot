@@ -20,6 +20,48 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-09-07 — the per-game capture is built; `w` is still years away and that is not why we built it
+
+Implements Tasks 1–3 of
+[the blend-weight joint fit plan](docs/superpowers/plans/2026-08-15-blend-weight-joint-fit.md),
+written 2026-08-15 and never started, plus a closing-anchor column that plan
+did not have.
+
+**What now accumulates, per MLB game, bet or not:** morning anchor, raw and
+calibrated alpha, `p_final`, the `w` and calibration map in force, the
+**closing** anchor, and the outcome. `odds_snapshots` could never do this —
+it records only games that became picks, a sample selected on
+`|p_final − anchor|`, the exact quantity `w` controls.
+
+**The expected payoff was overstated when this was proposed, and the plan's
+own §2 already said so.** Recovery of a planted effective weight of 0.15
+needs *thousands* of graded games: at n=400 the recovered values straddle
+zero, and the error bar does not drop below the quantity being measured until
+several thousand. Against ~9 usable rows/day (15 games × 58% with both
+starters) that is **1,600 rows/season and a trustworthy `w` two to four
+seasons out** — not the three weeks suggested when this work was agreed. The
+remaining 2026 season is ~400 rows and is worth capturing only because the
+data compounds.
+
+**So `w` is the LAST of this capture's uses to mature, not the first.** The
+nearer ones, in order of arrival:
+
+1. The first honest measurement of the engine **as production actually runs
+   it**. Every number we have — the calibration map, `k_starter`, the whole
+   walk-forward — comes from *reconstructed* statsapi history. Nothing has
+   ever scored the live engine's own published price against reality.
+2. **Closing-line comparison**, which the original plan lacked. Asking whether
+   the morning divergence predicted where the market closed is measurable per
+   game, where the outcome-based fit needs a season of them. This is the one
+   that can say something before the season ends.
+3. **Re-fitting the calibration map on live alpha.** The current map is fitted
+   on reconstructed alpha; `a` is estimable from far fewer rows than `w`.
+4. **The production abstention rate**, assumed to be the historical 58% and
+   never once checked live.
+
+Not starting is the only choice here that cannot be reversed, and MLB is out
+of season after October.
+
 ### 2026-09-07 — the MLB stake floor stays at 1%, and the drought fix is instrumentation only
 
 `MIN_UNIT_PCT` stays **0.010**, `BLEND_WEIGHTS["mlb"]` stays **0.25**,
@@ -2205,6 +2247,19 @@ plan for the per-task walk (785 → 814 → 756).
 ---
 
 ## Gotchas
+
+- **A restored file with an OLD mtime keeps its MUTATED `.pyc`.** A mutation
+  sweep that saves `f.bak`, edits `f`, runs pytest, then `shutil.move`s the
+  backup back leaves the source correct but its `__pycache__` entry compiled
+  from the mutated text — and CPython trusts mtime+size, so the next run
+  silently imports the mutation. Bit us 2026-09-07: after a sweep mutated
+  `config.py`'s `ODDS_CLOSE_RESERVE`, the restored file read `2` on disk while
+  `import config` gave `1`, and every subsequent mutation was scored against
+  an already-red suite — the exact "killed everything against a red baseline"
+  noise this file warns about elsewhere. **Any sweep must clear
+  `__pycache__` (and bump mtime) between mutations, and must assert the
+  baseline is green both before AND after.** The three sweeps of 2026-09-07
+  were re-run under that harness; 33/33 killed.
 
 - **Never test a float column for degeneracy with a derived sum.** polars sums
   Float64 **pairwise**, so the mean of three stored `0.1`s is

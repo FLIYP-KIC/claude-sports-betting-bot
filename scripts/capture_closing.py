@@ -1,4 +1,19 @@
-"""Capture phase='close' odds snapshots for pending picks (Phase 3, CLV leg 2).
+"""Capture the market's closing prices (Phase 3, CLV leg 2).
+
+TWO jobs, deliberately:
+
+  1. phase='close' odds_snapshots for every PENDING BET, which auto_grade.py
+     turns into that bet's CLV. The money path.
+  2. the closing anchor for every GAME THE ENGINE PRICED that day, written
+     onto its model_evaluations row beside the morning anchor and p_final.
+     The measurement path.
+
+(2) exists because this script used to return early whenever there were no
+pending bets — so across the 2026-08-13 -> 09-07 MLB drought it stored
+nothing at all, 25 days in which the market went unobserved even though
+observing it was free. And when it did run it paid for the whole slate
+(~15 games, 2 credits) and kept only the one or two games we bet, a sample
+selected on the very quantity we want to measure.
 
 Runs pre-start (launchd: com.amilli.close-capture, 18:45 ET daily; safe to run
 repeatedly — the latest row before first pitch wins, and OddsClient.get_odds
@@ -19,8 +34,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import SPORT_KEYS  # noqa: E402
 from pipeline.odds import OddsClient  # noqa: E402
-from tracker.database import get_gradable_bets, init_db, insert_odds_snapshot  # noqa: E402
+from tracker import database  # noqa: E402
+from tracker.database import (  # noqa: E402
+    get_gradable_bets,
+    init_db,
+    insert_odds_snapshot,
+)
 from tracker.models import OddsSnapshot  # noqa: E402
+
+
+def _today_et():
+    """ET calendar date — the clock the whole pipeline dates its slate by.
+
+    Picks are dated by run_daily.today_et(); this Mac's clock is MST. Late
+    evening MST the ET date is already tomorrow, so cutting off at the system
+    date would hide tonight's picks from close-capture. Seam so tests can pin it.
+    """
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+
+    return _dt.now(ZoneInfo("America/New_York")).date()
 
 
 def capture_closing_snapshots(odds_client: OddsClient | None = None) -> int:
@@ -30,12 +63,13 @@ def capture_closing_snapshots(odds_client: OddsClient | None = None) -> int:
     # Late-evening MST the ET calendar is already tomorrow, so cutting off at
     # the system date would hide tonight's picks from close-capture. ET date
     # is always >= system date here, so it is the safe as_of for both.
-    from datetime import datetime as _dt
-    from zoneinfo import ZoneInfo
-    et_today = _dt.now(ZoneInfo("America/New_York")).date()
+    et_today = _today_et()
     bets = get_gradable_bets(as_of=et_today)
-    if not bets:
-        print("[close-capture] no pending bets — nothing to capture")
+    evaluations = database.get_evaluations_without_close(et_today.isoformat())
+    if not bets and not evaluations:
+        # Nothing to attach a close to. Only here is skipping right: it costs
+        # a credit to look, and there is nothing to look on behalf of.
+        print("[close-capture] no pending bets and no priced games — nothing to capture")
         return 0
 
     odds_cache: dict[str, dict[str, object]] = {}
@@ -84,7 +118,38 @@ def capture_closing_snapshots(odds_client: OddsClient | None = None) -> int:
             written += 1
         except Exception as e:
             print(f"[close-capture] WARN {bet.get('event')}: {e}")
-    print(f"[close-capture] {written} close snapshots stored for {len(bets)} pending bets")
+    # ── The slate leg. Runs even with zero pending bets, which is the whole
+    # point: a day we place no bet still teaches us where the market closed
+    # against the price our model published that morning.
+    closed = 0
+    if evaluations:
+        try:
+            sport_key = SPORT_KEYS.get("mlb")
+            if "mlb" not in odds_cache and sport_key:
+                games = client.get_odds(sport_key, phase="close")
+                odds_cache["mlb"] = {
+                    f"{g.home_team} vs {g.away_team}": g for g in games
+                }
+            slate = odds_cache.get("mlb") or {}
+            for row in evaluations:
+                game = slate.get(row["event"])
+                if game is None:
+                    continue  # started, postponed, or market pulled — stays NULL
+                anchor = game.consensus_home_prob
+                if anchor is None:
+                    continue
+                database.set_evaluation_closing_anchor(
+                    row["event"], row["game_date"], float(anchor)
+                )
+                closed += 1
+        except Exception as e:
+            # Instrumentation must never take down the bet-CLV leg above it.
+            print(f"[close-capture] WARN slate capture failed: {e}")
+
+    print(
+        f"[close-capture] {written} close snapshots stored for {len(bets)} "
+        f"pending bets; {closed}/{len(evaluations)} priced games closed"
+    )
     return written
 
 
