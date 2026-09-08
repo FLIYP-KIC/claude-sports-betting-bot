@@ -308,8 +308,8 @@ def _phases(remaining: int) -> tuple[int, int]:
         (0, 0, 0),     # nothing affordable: no reserve to hold
         (17, 0, 1),    # 1 call/day: close takes it, picks starves — deliberate
         (34, 1, 1),    # 2 calls/day
-        (170, 9, 1),   # 10 calls/day
-        (510, 29, 1),  # 30 calls/day — the reserve stays flat, not proportional
+        (170, 8, 2),   # 10 calls/day — reserve 2 since 2026-09-07 (day games)
+        (510, 28, 2),  # 30 calls/day — the reserve stays flat, not proportional
     ],
 )
 def test_close_gets_its_reserve_and_picks_gets_the_remainder(
@@ -350,7 +350,12 @@ def test_phase_matching_is_case_and_whitespace_insensitive(only_mlb_allocated, p
     casing would be granted an allowance under one key and counted under
     another — an unbounded allowance that no test would notice.
     """
-    assert phase_allowance("mlb", 170, _TODAY, 1, phase) == 9
+    # Compared against the canonical spelling, not a literal: this test is
+    # about normalisation, and a hardcoded count silently breaks whenever
+    # ODDS_CLOSE_RESERVE moves (it did, 1 -> 2 on 2026-09-07).
+    canonical = phase_allowance("mlb", 170, _TODAY, 1, "picks")
+    assert canonical > 0, "fixture must leave picks a non-trivial allowance"
+    assert phase_allowance("mlb", 170, _TODAY, 1, phase) == canonical
 
 
 def test_the_reserve_never_exceeds_the_total_allowance(only_mlb_allocated, monkeypatch):
@@ -364,3 +369,35 @@ def test_the_reserve_never_exceeds_the_total_allowance(only_mlb_allocated, monke
 def test_an_unallocated_sport_gets_nothing_in_either_phase(only_mlb_allocated):
     assert phase_allowance("nba", 170, _TODAY, 1, "picks") == 0
     assert phase_allowance("nba", 170, _TODAY, 1, "close") == 0
+
+
+# ── The close reserve degrades gracefully above one call ────────────────────
+#
+# The reserve went 1 -> 2 on 2026-09-07 for the day-game capture. Taking it
+# flat off the top would mean a 2-call day spends BOTH on closing lines and
+# leaves picks zero — two closes for a bet that was never placed. The reserve
+# yields instead, keeping the documented total==1 rule intact.
+
+@pytest.mark.parametrize(
+    "total, expected_close, expected_picks",
+    [
+        (0, 0, 0),   # nothing affordable
+        (1, 1, 0),   # DOCUMENTED: close takes the only call, picks starves
+        (2, 1, 1),   # the reserve yields rather than zero out picks
+        (3, 2, 1),   # from here it can take its full share
+        (10, 2, 8),
+    ],
+)
+def test_the_close_reserve_never_takes_the_last_call_from_picks(
+    monkeypatch, total, expected_close, expected_picks
+):
+    import analysis.budget as budget
+
+    monkeypatch.setattr(budget, "sport_call_allowance", lambda *a, **k: total)
+    monkeypatch.setattr(budget, "ODDS_CLOSE_RESERVE", 2)
+
+    close = budget.phase_allowance("mlb", 999, _TODAY, 1, "close")
+    picks = budget.phase_allowance("mlb", 999, _TODAY, 1, "picks")
+
+    assert (close, picks) == (expected_close, expected_picks)
+    assert close + picks == total, "the two phases must still sum to the allowance"

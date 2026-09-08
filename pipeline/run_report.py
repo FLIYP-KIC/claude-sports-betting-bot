@@ -79,6 +79,41 @@ class RunReport:
         lines.append(f"Total picks: {self.final_picks_total}")
         return "\n".join(lines)
 
+    def no_picks_reason(self) -> str:
+        """One line naming WHY a run ended with nothing, from what it observed.
+
+        The run used to print "No sport data available today" whenever it had
+        no picks, which on 2026-08-24 was said of a slate with 10 games, 6
+        priced anchors and a +4.36% EV candidate the stake floor had just
+        killed. "No data" and "data, but every candidate was gated" are
+        different failures with different remedies, and only the funnel
+        counters can tell them apart. Pure — no I/O.
+        """
+        if not self.sports:
+            return "no sport data available"
+        if all(sr.games_found == 0 for sr in self.sports.values()):
+            return "no games on today's schedule"
+        return "; ".join(_format_no_picks(sr) for sr in self.sports.values())
+
+
+def _format_no_picks(sr: SportReport) -> str:
+    """Per-sport funnel fragment, naming only the gates that actually fired."""
+    parts = [f"{sr.games_found} games", f"{sr.odds_matched} priced"]
+    if sr.candidates:
+        parts.append(f"{sr.candidates} candidates")
+    if sr.dropped_ev_floor:
+        parts.append(f"{sr.dropped_ev_floor} below EV gate")
+    if sr.dropped_zero_stake:
+        parts.append(f"{sr.dropped_zero_stake} dropped at stake floor")
+    if sr.dropped_odds_band:
+        parts.append(f"{sr.dropped_odds_band} outside odds band")
+    if sr.vetoed:
+        parts.append(f"{sr.vetoed} vetoed")
+    line = f"{sr.sport.upper()}: " + ", ".join(parts)
+    if sr.best_rejected_ev is not None:
+        line += f" (best rejected EV {sr.best_rejected_ev:+.1%})"
+    return line
+
 
 def _format_sport_line(sr: SportReport) -> str:
     pick_word = "pick" if sr.final_picks == 1 else "picks"
