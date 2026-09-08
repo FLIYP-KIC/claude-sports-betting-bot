@@ -2121,6 +2121,63 @@ math needs an anchor date.
 - 2026: all 272 games present, **68 already carry spread/total/ML** including Week 1
 - Limitation: one line per game, no opener, no book identity
 
+### 2026-09-08 — NFL TOTALS: the line is a close, the key numbers are weak, and spec §4.3 checks out
+**Measured by P3b-1 Task 1.** All rows REG, weeks 2+, unless stated. Window
+2002–2025, **n=5,840** — the filter `backtest.evaluation_games` applies. Note
+this is NOT the n=6,499 of the margin key-number entry below, which used a
+wider filter; the margin figures re-measured on THESE rows are |3| 15.05% and
+|7| 9.09%, against 14.94% / 9.02% there, so the two are consistent.
+
+**`total_line` is a CLOSING total.** Joined against nfldata's published
+`closing_lines.csv` TOTAL rows on `alt_game_id` (n=3,368, 2006–2018): 61.70%
+exact, **95.84% within a half point**, 99.44% within a point. MAE against the
+realised total 10.5468 vs the closing series' own 10.5383 — a gap of 0.0085.
+Same method that settled `spread_line` in P3; `total_line` was a separate
+column and is now separately settled. Guarded by `tests/test_nfl_total_line.py`.
+
+**The total key numbers this repo carried were wrong.** The P3b phase row
+asserted "41, 43, 44, 47" from a draft. Measured, the eight most frequent
+totals and their LIFT over a Normal of the same mean (44.6127) and sd (14.0459):
+
+| total | 44 | 51 | 43 | 37 | 41 | 40 | 47 | 33 |
+|---|---|---|---|---|---|---|---|---|
+| freq | 4.01% | 3.78% | 3.66% | 3.66% | 3.65% | 3.32% | 3.24% | 2.96% |
+| lift | 1.41× | 1.48× | 1.30× | 1.49× | 1.33× | 1.23× | 1.16× | 1.47× |
+
+So the assertion named four of the top eight and missed the 2nd, 4th, 6th and
+8th. **The structure is real but weak**: 1.16×–1.49×, against the margin's
+**2.83×** at |3| and 1.88× at |7| on the same rows. A total has no field-goal
+analogue piling mass on one value, so the tilt P3b fits should be sized for a
+~1.4× effect, not a ~2.8× one.
+
+**σ(total)** = 14.0459 (2002–2025, mean 44.6127); 13.7128 over 2021–2025
+(mean 45.1102, n=1,279).
+
+**Spec §4.3 is CORRECT, and P3 conditioned on the wrong variable.** σ(margin)
+by total tercile: **13.1559 / 15.2109 / 15.6449** (n = 2,001 / 1,952 / 1,887) —
+cleanly monotone, a 19% rise. P3 conditioned σ on the SPREAD instead and got
+17.57 / 14.73 / 13.02, which its own Decisions entry flags as not a dispersion
+at all. Raw correlations are small — corr(margin, total) = 0.0184,
+corr(|margin|, total) = 0.0745 — so the tercile view is what shows it.
+**CAVEAT, and it is load-bearing: this conditions on the REALISED total.** The
+usable pre-kickoff version conditions on `total_line` and has NOT been measured.
+Do not price on this number until it has.
+
+**Pace is real and the ratings do not carry it.** Plays per game (pass+run,
+2015–2020 REG, n=1,536): mean 126.1, sd 9.0, p10 116, p90 137.
+**corr(plays, total) = 0.3282, R² = 0.108.** For scale, the whole margin model
+correlates 0.3655 with the margin. `state.py` tracks four per-play EFFICIENCY
+slots and uses `plays` only as the Kalman update weight, so an efficiency-only
+total contraction is blind to this. Margin is roughly pace-invariant; a total
+is not.
+
+**P(total odd) = P(margin odd) = 0.539384, to 0.00e+00.** Arithmetic, not a
+measurement: total + margin = 2·home. Recorded because P3b's joint is built as
+P(M)·P(T|M) precisely so it holds by construction — two independently fitted
+marginals generically disagree on odd-mass, and then NO joint exists on the
+parity-constrained lattice.
+
+
 ### 2026-08-15 — NFL margin key numbers (2002–2025, n=6,499)
 | \|margin\| | 3 | 7 | 6 | 10 | 4 | 14 |
 |---|---|---|---|---|---|---|
@@ -2408,7 +2465,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **merged** 2026-08-24 (PR #31, `5b7ffcd`) — complete 2026-08-22, 1147 → 1182 tests; holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected**. Verified on `staging` before merge and on the production checkout after |
 | P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **merged** 2026-08-24 (PR #33, `4015fd5`) — complete 2026-08-24, 1,182 → 1,354 tests; holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
-| P3b | Total distribution and the joint over (home_score, away_score) — team totals, alt totals, and the correlation SGP needs | not written | not started — split out of P3 2026-08-24. P2 built no total MEAN, so a total distribution today would be centred on `total_line` and price zero edge by construction, and it needs its own key numbers (41, 43, 44, 47). That is a modelling phase, not a corollary |
+| P3b | Total distribution and the joint over (home_score, away_score) — team totals, alt totals, and the correlation SGP needs | not written | not started — split out of P3 2026-08-24. P2 built no total MEAN, so a total distribution today would be centred on `total_line` and price zero edge by construction, and it needs its own key numbers &mdash; **measured 2026-09-08, and the "41, 43, 44, 47" this row asserted was wrong**: the top eight are 44, 51, 43, 37, 41, 40, 47, 33 at a lift of only 1.16&ndash;1.49&times; over a Normal, against the margin's 2.83&times; at |3|. See Measured facts. That is a modelling phase, not a corollary |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
 | P6 | News triage, inactives handler, runbook | not written | not started |

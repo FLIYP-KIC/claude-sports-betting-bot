@@ -212,47 +212,189 @@ Estimates are per task and **re-verified at each**; a disagreement STOPS the
 phase and gets reported. P2d's plan was wrong about its own arithmetic; P3's
 target of 1,267 finished at 1,354.
 
-### P3b-1 — the part with a benchmark
-
-**Task 1 — Settle `total_line`, measure the six numbers above.** Report-only plus
-a network-marked `tests/test_nfl_total_line.py` mirroring
-`test_nfl_closing_line.py`. Record each result in *Measured facts* **with its
-window, game-type filter and n**. **+~12.**
-
-**Task 2 — The total mean, and the pace question.** `analysis/nfl/total.py`: the
-total-direction contraction of the existing 4-vector, `TotalParams` fitted on the
-tuning window alone through `fit.py`. **Mind the sign** — `team_rating` *adds*
-defense (good defense helps you win), but for a total good defense *lowers* it,
-so defense enters **negated**:
-`total_edge ≈ (home_off + away_off) − (home_def + away_def)`. Then the Finding A
-measurement: efficiency-only versus efficiency-plus-pace, both reported. The
-filter is not refitted either way. Report held-out MAE against `total_line` — the
-honest starting line, as P2d reported 10.3339 vs 9.7658. **+~28.**
-
-**Task 3 — The total PMF.** `TotalShape` + `total_pmf`, leak guard as above.
-Support 0…~100: a total is non-negative and right-skewed, **not** a shifted copy
-of the symmetric margin support. **+~25.**
-
-**Task 6 — Driver and both discipline tuples.** `scripts/nfl_total_fit.py`, added
-to **both** `test_nfl_cache_discipline.MUST_USE_SHARED_CACHE` and
-`test_nfl_utc_discipline.NFL_PATHS`. A script missing from either is silently
-ungoverned. **+~6.**
-
-**Task 7 — Run it for real.** Promote the numbers, correct every downstream
-figure. **Then stop and read the result before starting P3b-2.**
-
-### P3b-2 — the part that needs a feed to be worth anything
-
-**Task 4 — The joint, as `P(M) · P(T | M)`.** Per Finding B: fit the conditional,
-place mass only on parity-compatible T, and inherit P3's `margin_pmf` as the
-margin marginal exactly. Testable to 1e-12: the joint's margin marginal *is*
-`margin_pmf`; its total marginal is the model's unconditional total. **+~32.**
-
-**Task 5 — Team totals and alternate totals**, derived from the joint so they
-cannot disagree with each other or with P3's margin markets. **State plainly in
-the run report that these have no market benchmark yet.** **+~20.**
+Code blocks below are `(fragment)` contracts — the body must appear verbatim in
+the named file, and `scripts/plan_task_diff.py --task N` checks it. Docstrings
+are part of the contract: they carry the reasoning a later reader needs.
 
 ---
+
+## Task 1 — Settle `total_line`, and measure the six numbers
+
+Report-only plus one new network-marked test file. Nothing is fitted here.
+
+Mirror `tests/test_nfl_closing_line.py`, which settled `spread_line` the same
+way — by joining nfldata's own published `closing_lines.csv` and
+`initial_lines.csv` beside the `games.csv` that `load_schedules()` serves.
+
+```python
+# tests/test_nfl_total_line.py (fragment)
+@pytest.mark.network
+def test_total_line_tracks_the_published_closing_series() -> None:
+    """`total_line` is a CLOSING total, or this test says which it is.
+
+    P3 settled `spread_line` (open question 2, 2026-08-24). `total_line` is a
+    DIFFERENT column and that work did not settle it. It decides what the P3b
+    benchmark means, so it is measured rather than inherited.
+    """
+```
+
+Record every result in MASTER_NOTES *Measured facts* **with its window,
+game-type filter and n** — the six numbers named in "Measure these BEFORE
+fitting anything" above, including the pace dispersion that decides Finding A.
+
+**Expected: 1,416 → ~1,428.**
+
+---
+
+## Task 2 — The total mean, the contraction, and the pace question
+
+Two files. First the contraction, which needs the four splits that
+`rating_edges` does not read — it reads only the collapsed `rating` scalar and
+hardcodes `home − away`.
+
+The guards in `rating_edges` (unknown team raises, duplicated team raises,
+empty result raises) must not be copied into a second function. Two copies is
+how one of them quietly loses a check. Factor them out and make both callers
+thin wrappers, leaving `rating_edges`' signature and behaviour **exactly** as
+P3 left it — its existing tests must pass unchanged.
+
+```python
+# analysis/nfl/backtest.py (fragment)
+def priced_edges(
+    games: pl.DataFrame,
+    ratings_for,
+    columns: Sequence[str],
+    combine,
+    name: str = "edge",
+) -> pl.DataFrame:
+    """``games`` with one derived column, priced before each week.
+
+    The guards live HERE rather than in each caller: an unknown team raises, a
+    team listed twice raises, and a run that priced nothing raises. Both
+    `rating_edges` and `total_edges` are thin wrappers over this, because two
+    copies of these guards is how one of them quietly loses a check — the same
+    argument `_state_frame` makes for not restating `team_rating`.
+    """
+```
+
+```python
+# analysis/nfl/backtest.py (fragment)
+def total_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
+    """Add ``total_edge`` = both offenses, minus both defenses.
+
+    NOTE THE SIGN, because it is the likeliest real bug in this phase.
+    `ratings.team_rating` ADDS a team's own defense, since a good defense helps
+    that team WIN and margin is what it feeds. For a TOTAL a good defense
+    LOWERS the points, so defense enters NEGATED here. The two contractions are
+    numerically identical on a fixture whose teams have equal offense and
+    defense, so the fixture must be lopsided on both axes at once.
+
+    ``ratings_for(season, week)`` must return the four split columns, which
+    `state._state_frame` already exposes point-in-time alongside `rating`.
+    """
+```
+
+Then the mean, mirroring `margin.py` — including its structural holdout
+refusal, which is the part that must not be softened.
+
+```python
+# analysis/nfl/total.py (fragment)
+@dataclass(frozen=True)
+class TotalParams:
+    """``total = base + points_per_rating * total_edge``.
+
+    A conditional MEAN, not a distribution — Task 3 owes the PMF. Fitted on the
+    tuning window alone; `fit_scale` raises rather than accept a holdout row,
+    exactly as `margin.fit_scale` does, because a scale fitted on the games it
+    is later reported on is the P2a mistake in different clothes.
+    """
+
+    base: float
+    points_per_rating: float
+```
+
+**The pace measurement is part of this task, not an afterthought.** Fit the
+efficiency-only contraction, then test whether a pace term earns its place, and
+**report both**. The state carries no pace — `plays` enters only as the Kalman
+update weight — so if pace is needed it is computed OUTSIDE the filter as a
+per-team rolling plays/drives estimate. **`FilterParams` is not refitted under
+either branch.**
+
+Report held-out MAE against `total_line`, the way P2d reported 10.3339 vs
+9.7658. That number is the phase's honest starting line.
+
+**Expected: ~1,428 → ~1,456.**
+
+---
+
+## Task 3 — The total PMF
+
+```python
+# analysis/nfl/total_distribution.py (fragment)
+@dataclass(frozen=True)
+class TotalShape:
+    """Dispersion and key-number tilt for a total. Carries NO location.
+
+    THE LEAK GUARD IS AN ABSENT FIELD, as it was in P3 — but the assertion form
+    differs, and copying P3's would be worse than having no test. P3 asserted
+    reflection equivariance, which for a total is VACUOUS: there is no direction
+    to mirror, so it passes trivially and checks nothing.
+
+    What must hold instead is that the LOCATION comes from `total.predict()`
+    and never from `total_line`. Conditioning the SHAPE on the line is
+    legitimate — dispersion is knowable before kickoff. Conditioning the MEAN
+    on it makes the model a market echo, and "beats the market" then means
+    nothing.
+
+    Assertion form: translation equivariance of the base (shifting the mean by
+    delta shifts the base by exactly delta), plus invariance of the PMF to the
+    market line at a fixed mean and band.
+    """
+
+    sigma: float
+    key_profile: tuple[float, ...]
+```
+
+Support is `0 … TOTAL_SUPPORT`, non-negative and right-skewed — **not** a
+shifted copy of the margin's symmetric ±80. Reuse
+`distribution.base_probabilities`; do not reimplement it.
+
+**Expected: ~1,456 → ~1,481.**
+
+---
+
+## Task 6 — The driver, and both discipline tuples
+
+`scripts/nfl_total_fit.py`, report-only, modelled on
+`scripts/nfl_distribution_fit.py`. It must call `nflverse.use_shared_cache()`
+and be added to **BOTH** tuples:
+
+```python
+# tests/test_nfl_cache_discipline.py (fragment)
+    "scripts/nfl_total_fit.py",
+```
+
+```python
+# tests/test_nfl_utc_discipline.py (fragment)
+    "scripts/nfl_total_fit.py",
+```
+
+Both lists are explicit precisely so a script missing from either is a test
+failure rather than a silent gap.
+
+**Expected: ~1,481 → ~1,487.**
+
+---
+
+## Task 7 — Run it for real, and promote the numbers
+
+Run the driver, promote the fitted constants into a `FITTED` dict the way
+`margin.FITTED` and `distribution.FITTED` are pinned, correct every downstream
+figure, and write the Decisions entry.
+
+**Then STOP and read the result before starting P3b-2.** If the total model
+loses to the market the way the margin model does, that is the most important
+fact in the project and it should change what happens next.
 
 ## Fixture design — the trap specific to this phase
 
