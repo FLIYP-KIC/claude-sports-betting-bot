@@ -20,6 +20,42 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-09-07 — the MLB stake floor stays at 1%, and the drought fix is instrumentation only
+
+`MIN_UNIT_PCT` stays **0.010**, `BLEND_WEIGHTS["mlb"]` stays **0.25**,
+`DECISION_MIN_EV` stays **0.03**. No betting constant changed for the pick
+drought. What shipped is the reporting fix in PR #36.
+
+**Why not lower the floor.** The floor's effective threshold really is
+`EV >= 4b` — 6.4% at +160, 8.0% at +200 — and the model's best EV in its
+entire live history is 4.90%, so no underdog past about +122 is reachable
+(see Measured facts, same date). That is a real and large effect. But it is
+not established that it is the *binding* one on a typical day. The two slates
+that exist disagree:
+
+| slate | floor 1.0% | floor 0.5% | no floor | binding gate |
+|---|---|---|---|---|
+| 2026-08-24 | 0 | 1 | 1 | the stake floor |
+| 2026-09-07 | 0 | 0 | 0 | none — no side is +EV at all |
+
+Choosing between them on a sample of two would be picking whichever slate was
+fetched last. The floor is a live money constant; it gets changed on a count,
+not on an anecdote.
+
+**Why not raise `w`.** Already settled 2026-08-15 — no historical market
+anchor exists, so nothing can produce evidence about `w`, and the entry says
+do not hand-tune it. Raising it *because it makes more picks* would be fitting
+`w` against pick count, a metric that cannot see whether the picks are any
+good. That is the same error as P2d's HFA and P3's gate, twice recorded.
+The alpha is also barely better than a coin flip on its own walk-forward
+(Brier 0.2468–0.2495 against 0.2500), so more weight on it is not obviously
+an improvement.
+
+**What resolves it.** PR #36 makes every run record which gate stopped each
+side. After ~2 weeks of live runs the question "how often is the stake floor
+the binding gate, and at what prices" is a count off the digests rather than a
+judgement call. Revisit then, with the number.
+
 ### 2026-08-24 — P3: the margin distribution, and the third time one metric could not see the parameter it was choosing
 
 P3 wraps a distribution around P2d's conditional mean and derives every
@@ -2293,6 +2329,7 @@ plan for the per-task walk (785 → 814 → 756).
 | 1 | Does The Odds API free tier actually return Pinnacle? `SHARP_BOOKS` lists it but only fanduel/draftkings appear in production logs. If absent, **both bots' anchors are soft and CLV is graded against a soft close.** | 2-credit probe in **P0** | resolved 2026-08-16 — Pinnacle PRESENT |
 | 2 | Is `load_schedules().spread_line` the closing or opening line? | **P3** 2026-08-24 — settled by joining nfldata's own `closing_lines.csv` and `initial_lines.csv`, which it publishes beside the `games.csv` that `load_schedules()` serves. | resolved 2026-08-24 — **CLOSING**, and published before kickoff. Agrees with the closing series 91.1% within a half point at identical accuracy (MAE 10.4374 vs 10.4388); disagrees with Westgate's openers 93.8% of the time and beats them by 0.41 MAE. See Measured facts. |
 | 3 | Is `w` fittable for NFL? | Joint fit in **P4** | open — agreed worth testing 2026-08-15 |
+| 5 | Is the 1% stake floor's effective 6.4%-at-+160 threshold the intended quality bar for MLB? | Count of `dropped at stake floor` vs `below EV gate` across ~2 weeks of live digests, now that PR #36 records them | open — deliberately deferred 2026-09-07 for want of a sample; see Decisions |
 | 4 | Should the pre-2026 Tier B baseline be backfilled? Buys nothing for modelling (still barred from folds) but gives a diff baseline. | **P1a** | resolved 2026-08-18 — **yes, ran it.** 2,708,405 rows across 2002–2025, 23 MB, in `data/nfl/backfill/` |
 
 ---
