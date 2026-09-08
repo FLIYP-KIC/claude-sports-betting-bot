@@ -302,6 +302,21 @@ def total_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
 
     ``ratings_for(season, week)`` must return the four split columns, which
     `state._state_frame` already exposes point-in-time alongside `rating`.
+
+    IT REFUSES A QB-ADJUSTED TABLE, and the refusal is the point. `qb.apply_to`
+    adds `qb_adjustment` to the collapsed `rating` column ONLY — it never
+    touches the four splits. So this contraction cannot see the QB layer at
+    all: measured 2026-09-08 over 961 real games, `total_edge` is bit-identical
+    with and without it (max |delta| = 0.0) while the margin edge moves by up
+    to 0.1099. One sd of `qb_adjustment` across both teams is about 0.37 points
+    at the fitted total scale, and about 2.5 at the extremes.
+
+    That silence is the danger, not the size. The margin side of this repo is
+    state+QB; a total built from the splits is state-only, and comparing the
+    two as though they were the same model would misreport the phase's headline.
+    So a table carrying a non-zero adjustment raises rather than quietly
+    discarding it. Distributing QB value into the splits is a modelling
+    decision that belongs to a task, not to this guard.
     """
 ```
 

@@ -50,6 +50,21 @@ _LOPSIDED = _splits([
 ])
 
 
+# The rush term of _LOPSIDED sums to exactly zero across the two teams:
+#   0.25 * ((0.20 + 0.00) - (-0.10 + 0.30)) = 0.25 * (0.20 - 0.20) = 0.0
+# So _LOPSIDED alone leaves the ENTIRE rush half of the contraction untested —
+# measured 2026-09-08, deleting that term, setting RUSH_WEIGHT to 9.0, or
+# negating it all left the full suite green at 1,433. Lopsided per team is not
+# the same as lopsided per TERM, and the first draft of this file conflated
+# them while its docstring claimed otherwise.
+_RUSH_LOPSIDED = _splits([
+    {"team": "KC", "pass_off": 0.40, "rush_off": 0.60,
+     "pass_def": -0.30, "rush_def": -0.10},
+    {"team": "BUF", "pass_off": -0.20, "rush_off": 0.00,
+     "pass_def": 0.10, "rush_def": 0.30},
+])
+
+
 def _rater(table: pl.DataFrame):
     return lambda season, week: table
 
@@ -85,6 +100,108 @@ def test_total_edge_subtracts_defense_where_the_rating_adds_it():
     margin_priced = backtest.rating_edges(games, _rater(_LOPSIDED))
     assert margin_priced["edge"][0] == pytest.approx(0.10)
     assert priced["total_edge"][0] != pytest.approx(margin_priced["edge"][0])
+
+
+def test_total_edge_counts_the_rush_term(): 
+    """The rush half, which _LOPSIDED cannot see because its rush term is 0.
+
+    Hand-derived from _RUSH_LOPSIDED, whose only change is KC rush_off 0.20 ->
+    0.60, making the rush term non-zero:
+
+      total_edge = 0.75 * ((0.40 + -0.20) - (-0.30 + 0.10))
+                 + 0.25 * ((0.60 +  0.00) - (-0.10 + 0.30))
+                 = 0.75 * 0.40 + 0.25 * (0.60 - 0.20)
+                 = 0.30 + 0.10
+                 = 0.40
+
+    and the margin edge on the same table is
+      KC_rating  = 0.75*(0.40 + -0.30) + 0.25*(0.60 + -0.10) = 0.20
+      BUF_rating = 0.75*(-0.20 + 0.10) + 0.25*(0.00 +  0.30) = 0.00
+      edge       = 0.20
+
+    Still distinct from the total, so this fixture keeps the property the file
+    is built on while adding the coverage it lacked.
+    """
+    games = backtest.evaluation_games(_schedules([{}]), seasons=(2016, 2016))
+    priced = backtest.total_edges(games, _rater(_RUSH_LOPSIDED))
+    assert priced["total_edge"][0] == pytest.approx(0.40)
+
+    margin_priced = backtest.rating_edges(games, _rater(_RUSH_LOPSIDED))
+    assert margin_priced["edge"][0] == pytest.approx(0.20)
+
+
+def test_total_edges_refuses_a_qb_adjusted_rating_table():
+    """qb.apply_to adds to `rating` only, so the splits never see it.
+
+    Measured over 961 real games: total_edge is bit-identical with and without
+    the QB layer while the margin edge moves by up to 0.1099. Silently
+    accepting the table would make the total a state-only model wearing a
+    state+QB one's label, and Task 7 compares them.
+    """
+    adjusted = _LOPSIDED.with_columns(pl.Series("qb_adjustment", [0.05, 0.0]))
+    with pytest.raises(ValueError, match="qb_adjustment"):
+        backtest.total_edges(
+            backtest.evaluation_games(_schedules([{}]), seasons=(2016, 2016)),
+            _rater(adjusted),
+        )
+
+
+def test_total_edges_accepts_an_all_zero_qb_adjustment_column():
+    """A column of zeros changes nothing, so refusing it would be noise."""
+    zeroed = _LOPSIDED.with_columns(pl.Series("qb_adjustment", [0.0, 0.0]))
+    priced = backtest.total_edges(
+        backtest.evaluation_games(_schedules([{}]), seasons=(2016, 2016)),
+        _rater(zeroed),
+    )
+    assert priced["total_edge"][0] == pytest.approx(0.30)
+
+
+def test_correlation_takes_the_response_it_is_asked_for():
+    """total_games carries BOTH `result` and `total`, so the default lies.
+
+    Measured on real games: correlating total_edge against the default
+    `result` gives -0.0292 while the truth against `total` is +0.1646. The
+    first reads as 'the contraction is dead'.
+    """
+    priced = pl.DataFrame({
+        "edge": [0.0, 1.0, 2.0],
+        "result": [10.0, 0.0, -10.0],
+        "total": [40.0, 50.0, 60.0],
+    })
+    assert backtest.correlation(priced, "edge", "total") == pytest.approx(1.0)
+    assert backtest.correlation(priced, "edge", "result") == pytest.approx(-1.0)
+
+
+def test_total_games_raises_on_a_null_score():
+    """A null score makes the realised total null, which a fit would drop."""
+    holed = _schedules([{}]).with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("home_score")
+    )
+    with pytest.raises(ValueError, match="is null in"):
+        backtest.total_games(holed, seasons=(2016, 2016))
+
+
+def test_total_games_raises_on_a_null_total_line():
+    """The benchmark column is null-checked too, since .mean() skips nulls."""
+    holed = _schedules([{}]).with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("total_line")
+    )
+    with pytest.raises(ValueError, match="is null in"):
+        backtest.total_games(holed, seasons=(2016, 2016))
+
+
+def test_total_params_refuses_a_zero_slope():
+    """A zero slope predicts the same total for every game in the league."""
+    with pytest.raises(ValueError, match="switched off"):
+        total.TotalParams(base=45.0, points_per_rating=0.0)
+
+
+def test_total_params_refuses_non_finite_coefficients():
+    """predict checks the EDGE for finiteness and never the params."""
+    with pytest.raises(ValueError, match="must be finite"):
+        total.TotalParams(base=float("nan"), points_per_rating=20.0)
+    with pytest.raises(ValueError, match="must be finite"):
+        total.TotalParams(base=45.0, points_per_rating=float("inf"))
 
 
 def test_total_edge_is_symmetric_in_the_two_teams():

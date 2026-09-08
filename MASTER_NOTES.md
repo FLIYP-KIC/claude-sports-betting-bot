@@ -2171,6 +2171,28 @@ slots and uses `plays` only as the Kalman update weight, so an efficiency-only
 total contraction is blind to this. Margin is roughly pace-invariant; a total
 is not.
 
+**The total contraction cannot see the QB layer, and now says so.**
+`qb.apply_to` adds `qb_adjustment` to the collapsed `rating` column only and
+never touches the four splits, which is all `backtest.total_edges` reads.
+Measured 2026-09-08 over 961 real games: `total_edge` is **bit-identical** with
+and without the QB layer (max |Δ| = 0.0) while the margin edge moves by up to
+0.1099; `qb_adjustment` has sd 0.00708 and range [−0.0948, +0.0611], worth
+about **0.37 points** of total at the fitted scale for one sd across both
+teams and about 2.5 at the extremes. The margin side of this repo is state+QB;
+a total built from the splits is state-only. `total_edges` now RAISES on a
+table carrying a non-zero adjustment rather than discarding it silently, so
+Task 7 cannot compare a state-only total against a state+QB baseline and call
+it the phase's honest starting line. Distributing QB value into the splits is
+a modelling decision, deferred.
+
+**First real fit, on 961 games over 2016–2019 (NOT the holdout, and NOT the
+final number).** `TotalParams(base=42.3604, points_per_rating=+25.8390)`;
+corr(total_edge, realised total) **+0.1646**; corr(total_edge, `total_line`)
+**+0.7074** — the market agrees strongly with the contraction, which is the
+independent check that its sign is right. Model MAE 10.8452 against
+`total_line`'s 10.6051. Pass-only and rush-only contractions are +0.1505 and
++0.1213 independently, so no compensating sign error hides inside the sum.
+
 **P(total odd) = P(margin odd) = 0.539384, to 0.00e+00.** Arithmetic, not a
 measurement: total + margin = 2·home. Recorded because P3b's joint is built as
 P(M)·P(T|M) precisely so it holds by construction — two independently fitted

@@ -148,7 +148,7 @@ def total_games(
             "benchmark without saying so, which is the failure `rating_edges` "
             "raises on for ratings and this raises on for scores."
         )
-    for column in ("home_score", "away_score"):
+    for column in ("home_score", "away_score", "total_line"):
         if joined[column].null_count():
             raise ValueError(
                 f"{column} is null in {joined[column].null_count()} of "
@@ -263,6 +263,21 @@ def total_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
 
     ``ratings_for(season, week)`` must return the four split columns, which
     `state._state_frame` already exposes point-in-time alongside `rating`.
+
+    IT REFUSES A QB-ADJUSTED TABLE, and the refusal is the point. `qb.apply_to`
+    adds `qb_adjustment` to the collapsed `rating` column ONLY — it never
+    touches the four splits. So this contraction cannot see the QB layer at
+    all: measured 2026-09-08 over 961 real games, `total_edge` is bit-identical
+    with and without it (max |delta| = 0.0) while the margin edge moves by up
+    to 0.1099. One sd of `qb_adjustment` across both teams is about 0.37 points
+    at the fitted total scale, and about 2.5 at the extremes.
+
+    That silence is the danger, not the size. The margin side of this repo is
+    state+QB; a total built from the splits is state-only, and comparing the
+    two as though they were the same model would misreport the phase's headline.
+    So a table carrying a non-zero adjustment raises rather than quietly
+    discarding it. Distributing QB value into the splits is a modelling
+    decision that belongs to a task, not to this guard.
     """
     def combine(home, away):
         return (
@@ -274,11 +289,36 @@ def total_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
                - (home["rush_def"] + away["rush_def"]))
         )
 
-    return priced_edges(games, ratings_for, SPLITS, combine, name="total_edge")
+    def checked(season, week):
+        table = ratings_for(season, week)
+        if "qb_adjustment" in table.columns:
+            adjusted = table.filter(pl.col("qb_adjustment") != 0.0)
+            if adjusted.height:
+                raise ValueError(
+                    f"the rating table for {season} week {week} carries a "
+                    f"non-zero qb_adjustment for {adjusted.height} team(s), and "
+                    "the total contraction is formed from the four splits, "
+                    "which qb.apply_to never touches. The adjustment would be "
+                    "silently discarded and the total would be a state-only "
+                    "model wearing a state+QB one's label."
+                )
+        return table
+
+    return priced_edges(games, checked, SPLITS, combine, name="total_edge")
 
 
-def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
-    """Pearson r between ``column`` and the realised margin.
+def correlation(
+    priced: pl.DataFrame,
+    column: str = "edge",
+    response: str = "result",
+) -> float:
+    """Pearson r between ``column`` and ``response``.
+
+    THE RESPONSE IS A PARAMETER because a second one now exists. `total_games`
+    carries both `result` and `total`, so correlating `total_edge` against the
+    default would run happily and report -0.0292 where the truth is +0.1646 —
+    "no signal, the contraction is dead" instead of "you asked the wrong
+    question". That is precisely the misreading the raise below exists for.
 
     Raises rather than returning NaN when ``column`` cannot separate anything.
     A degenerate rating — every team identical — correlates to NaN, and NaN
@@ -290,7 +330,7 @@ def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
         raise ValueError(
             f"correlation needs at least 2 games, got {priced.height}."
         )
-    for name in (column, "result"):
+    for name in (column, response):
         if priced[name].n_unique() < 2:
             raise ValueError(
                 f"{name!r} takes one value across all {priced.height} games, so "
@@ -298,7 +338,7 @@ def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
                 "here would read as 'no signal' and would win or lose a grid "
                 "search by enumeration order."
             )
-    return priced.select(pl.corr(column, "result")).item()
+    return priced.select(pl.corr(column, response)).item()
 
 
 def require_finite(priced: pl.DataFrame, column: str) -> pl.Series:

@@ -73,6 +73,35 @@ class TotalParams:
     base: float
     points_per_rating: float
 
+    def __post_init__(self) -> None:
+        """The guards `MarginParams` carries, which the first draft of this
+        module dropped in the copy while its docstring claimed to mirror it.
+
+        A zero slope is a rating switched OFF, not a flat one: it predicts the
+        same total for every game in the league, and it does so while still
+        returning a number that reads like a price. NaN is worse — `predict`
+        checks `require_finite` on the EDGE and never on the params, so NaN
+        coefficients produce a full column of plausible-looking NaN.
+
+        Latent while the fit supplies these (the real fit gives +25.84), which
+        is exactly why it matters: Task 7 pins FITTED constants into these
+        defaults BY HAND, and that is the moment the guard exists to catch.
+        """
+        for name, value in (("base", self.base),
+                            ("points_per_rating", self.points_per_rating)):
+            if value != value or value in (float("inf"), float("-inf")):
+                raise ValueError(
+                    f"{name} must be finite, got {value}. It would reach every "
+                    "predicted total and produce a column of numbers that still "
+                    "read like prices."
+                )
+        if self.points_per_rating == 0.0:
+            raise ValueError(
+                "points_per_rating of 0 predicts the same total for every game, "
+                "which is a rating switched off rather than a scale. "
+                f"base={self.base}."
+            )
+
 
 def fit_scale(
     priced: pl.DataFrame,
