@@ -270,10 +270,16 @@ def priced_edges(
     """``games`` with one derived column, priced before each week.
 
     The guards live HERE rather than in each caller: an unknown team raises, a
-    team listed twice raises, and a run that priced nothing raises. Both
-    `rating_edges` and `total_edges` are thin wrappers over this, because two
-    copies of these guards is how one of them quietly loses a check — the same
-    argument `_state_frame` makes for not restating `team_rating`.
+    team listed twice raises, a rating table missing a column raises, and a run
+    that priced nothing raises. Both `rating_edges` and `total_edges` are thin
+    wrappers over this, because two copies of these guards is how one of them
+    quietly loses a check — the same argument `_state_frame` makes for not
+    restating `team_rating`.
+
+    ``combine(home, away)`` receives two dicts of the requested columns and
+    returns one float. It is a callable rather than a column expression so the
+    TOTAL contraction, which mixes both teams' offense against both teams'
+    defense, can be written the way it reads.
     """
 ```
 
@@ -283,11 +289,16 @@ def total_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
     """Add ``total_edge`` = both offenses, minus both defenses.
 
     NOTE THE SIGN, because it is the likeliest real bug in this phase.
-    `ratings.team_rating` ADDS a team's own defense, since a good defense helps
-    that team WIN and margin is what it feeds. For a TOTAL a good defense
-    LOWERS the points, so defense enters NEGATED here. The two contractions are
-    numerically identical on a fixture whose teams have equal offense and
-    defense, so the fixture must be lopsided on both axes at once.
+    `ratings.team_rating` ADDS a team's own defense — a good defense helps that
+    team WIN, and margin is what that rating feeds. For a TOTAL a good defense
+    LOWERS the points, so defense enters NEGATED here. `state.run_filter`
+    already stores the defensive slots negated so that positive means good, so
+    what changes between the two contractions is only whether the two teams'
+    defensive strength is added to the number or taken off it.
+
+    The two contractions are NUMERICALLY IDENTICAL on a fixture whose teams
+    have equal offense and defense, so any fixture for this must be lopsided on
+    both axes at once — see tests.
 
     ``ratings_for(season, week)`` must return the four split columns, which
     `state._state_frame` already exposes point-in-time alongside `rating`.
@@ -307,6 +318,11 @@ class TotalParams:
     tuning window alone; `fit_scale` raises rather than accept a holdout row,
     exactly as `margin.fit_scale` does, because a scale fitted on the games it
     is later reported on is the P2a mistake in different clothes.
+
+    `base` rather than `hfa`: the constant here is the league's baseline
+    scoring level, not a home-field term. Home advantage moves the MARGIN and
+    very nearly cancels out of the total, which is the whole reason these are
+    two modules and not one with a flag.
     """
 
     base: float
