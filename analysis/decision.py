@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from analysis.bankroll import kelly_fraction
-from analysis.edge import calculate_ev
+from analysis.edge import american_to_decimal, calculate_ev
 from config import DECISION_MIN_EV, MIN_UNIT_PCT
 
 if TYPE_CHECKING:  # OddsGame is only needed for type hints; keep analysis
@@ -31,6 +31,32 @@ if TYPE_CHECKING:  # OddsGame is only needed for type hints; keep analysis
 # analysis.bankroll.size_bet uses when the orchestrator sizes the bet, so the
 # gate here and the sizing there agree on what "too small to bet" means.
 QUARTER_KELLY_MULT = 0.25
+
+
+def required_ev(american_odds: int | float) -> float:
+    """The EV a side must clear at ``american_odds`` to be emitted at all.
+
+    THE ADVERTISED GATE IS NOT THE REAL ONE. ``config.DECISION_MIN_EV`` reads
+    3%, but the gate also requires quarter-Kelly >= ``MIN_UNIT_PCT``, and
+    quarter-Kelly is ``EV / (4b)``. So the stake floor silently imposes
+    ``EV >= 4b * MIN_UNIT_PCT``, which is 4.0% at +100, 6.4% at +160 and 8.0%
+    at +200 — several times what anyone reads off the config, and steepest
+    exactly where the model's edges skew (underdogs).
+
+    Measured 2026-09-07: the best EV across all 10 MLB picks ever shipped is
+    4.90%, so under this rule no price longer than about **+122** has ever
+    been reachable. That is a real policy — the floor being the quality gate
+    is stated at config.py:30 — but it was an invisible one, inferable only by
+    composing two constants. This function is that bar, named:
+
+        required_ev = max(DECISION_MIN_EV, 4b * MIN_UNIT_PCT)
+
+    Behaviour is unchanged. ``ev >= DECISION_MIN_EV and qKelly >= MIN_UNIT_PCT``
+    is exactly ``ev >= required_ev(odds)`` for every price and every EV — swept
+    and pinned in tests/test_decision.py. The point is visibility, not motion.
+    """
+    b = american_to_decimal(american_odds) - 1.0
+    return max(DECISION_MIN_EV, 4.0 * b * MIN_UNIT_PCT)
 
 
 @dataclass(frozen=True)
@@ -101,7 +127,7 @@ def evaluate_moneyline_detailed(
     for team, p, (book, odds) in sides:
         ev = calculate_ev(p, odds)
         quarter_kelly = kelly_fraction(p, odds) * QUARTER_KELLY_MULT
-        if ev < DECISION_MIN_EV or quarter_kelly < MIN_UNIT_PCT:
+        if ev < required_ev(odds):
             # Order matters: a side failing BOTH is an EV failure, not a
             # stake-floor one. Blaming the floor for a -3% EV side would
             # manufacture evidence for lowering it.
