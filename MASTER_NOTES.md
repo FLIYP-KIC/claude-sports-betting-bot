@@ -2403,6 +2403,24 @@ plan for the per-task walk (785 → 814 → 756).
 
 ## Gotchas
 
+- **A new write inside a function makes every OLD test that calls it a writer.**
+  `run_daily.build_mlb_candidates` gained the `model_evaluations` capture on
+  2026-09-08. Nineteen pre-existing tests call that function and most never
+  redirected `tracker.database.DB_PATH` — correctly, because before the capture
+  the function did not write. Running the suite from the production checkout
+  then inserted a fixture row ("Detroit Tigers vs Kansas City Royals",
+  game_date 2026-08-09) into the LIVE `data/bets.db`, where the model report
+  counted it and flagged the dataset as spanning MIXED calibration states.
+  It hid because `insert_model_evaluation` is `INSERT OR IGNORE` on
+  `(event, game_date)`: the row landed once and every later run was a silent
+  no-op — **a pollution bug that only fires on its first run is worse than one
+  that fires every time.** Fixed 2026-09-09 with an autouse `isolate_database`
+  fixture in `tests/conftest.py`, matching how the calibration maps and credit
+  budget were already isolated, plus `tests/test_db_isolation.py` which pins
+  that the suite writes nothing to the real file. The lesson generalises:
+  **when you add I/O to an existing function, its existing callers' tests
+  become I/O tests, and none of them know it.**
+
 - **A restored file with an OLD mtime keeps its MUTATED `.pyc`.** A mutation
   sweep that saves `f.bak`, edits `f`, runs pytest, then `shutil.move`s the
   backup back leaves the source correct but its `__pycache__` entry compiled
