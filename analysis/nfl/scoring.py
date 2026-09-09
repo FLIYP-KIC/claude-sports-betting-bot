@@ -305,3 +305,60 @@ def pit_histogram(cdf_below: Sequence[float], cdf_at: Sequence[float],
 
     edges = [bar(j / bins) for j in range(bins + 1)]
     return [bins * (edges[j + 1] - edges[j]) for j in range(bins)]
+
+# ---------------------------------------------------------------------------
+# Distribution DIAGNOSTICS, as distinct from the proper scoring rules above.
+# They live here rather than beside the tests that first exercised them
+# because scripts/nfl_total_fit.py needs them and cannot import from tests/.
+# The precedent is recorded in state.py: `composite()` once had no production
+# caller, so every test of it was testing dead code while the live formula sat
+# inline and drifted.
+# ---------------------------------------------------------------------------
+
+def odd_fraction(values) -> float:
+    """Fraction of ``values`` that are odd. One job, so it can be falsified.
+
+    An earlier version of this file exposed `parity_split(home, away)` returning
+    the total's and the margin's odd-fraction as a pair, and claimed a lopsided
+    fixture would catch a helper that computed one and reported it twice. It
+    does not, and a mutation sweep on 2026-09-08 proved it: total + margin =
+    2*home is a THEOREM, so the two are equal for EVERY possible (home, away)
+    input, and no fixture built from scores can separate "computed both" from
+    "computed one twice". The pair was untestable by construction.
+
+    Split into one function over one list, the mutation dies: the tests below
+    hand it lists whose answers DIFFER, which a constant cannot fake.
+    """
+    if not values:
+        raise ValueError(
+            "parity over 0 games is 0/0. An empty result reads as 'the two "
+            "agree' rather than 'nothing was measured', which is the one "
+            "failure this helper exists to make loud."
+        )
+    return sum(v % 2 != 0 for v in values) / len(values)
+
+
+def key_number_lift(totals, expected) -> dict[int, float]:
+    """Measured rate over expected rate, per total. 1.0 means no tilt at all.
+
+    A RATIO, not a rate, because the rate alone cannot say whether a total is
+    common for a football reason or merely because it sits near the mean. 44 is
+    the most frequent total in the modern record AND the closest to the mean;
+    only the lift separates those.
+    """
+    if not totals:
+        raise ValueError(
+            "lift over 0 games is 0/0, which reads as 'no tilt' rather than "
+            "'nothing was measured'."
+        )
+    n = len(totals)
+    lift = {}
+    for value, rate in expected.items():
+        if rate <= 0.0:
+            raise ValueError(
+                f"expected rate for total {value} is {rate}, so the lift is a "
+                "division by zero that would propagate into the fitted tilt as "
+                "an infinity rather than failing here."
+            )
+        lift[value] = (totals.count(value) / n) / rate
+    return lift

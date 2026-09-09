@@ -34,6 +34,7 @@ MUST_USE_SHARED_CACHE = (
     "scripts/fit_nfl_state.py",
     "scripts/nfl_margin_fit.py",
     "scripts/nfl_distribution_fit.py",
+    "scripts/nfl_total_fit.py",
 )
 
 

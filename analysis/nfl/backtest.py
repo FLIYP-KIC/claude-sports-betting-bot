@@ -20,8 +20,12 @@ exactly what correlation measures.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import polars as pl
 
+from . import ratings
+from .state import SPLITS
 from .teams import CURRENT_FRANCHISES, LEGACY_ABBREVIATIONS
 
 # The benchmark set: five seasons of the 17-game era, weeks 2-18. Week 1 is
@@ -105,6 +109,120 @@ def evaluation_games(
     return games
 
 
+def total_games(
+    schedules: pl.DataFrame,
+    seasons: tuple[int, int] = DEFAULT_SEASONS,
+    min_week: int = DEFAULT_MIN_WEEK,
+) -> pl.DataFrame:
+    """`evaluation_games` plus the realised total and the market's total line.
+
+    A SIBLING rather than a widening, because `evaluation_games` is the entry
+    point P3 and P2d already price through, and every one of its callers and
+    fixtures would have to grow two columns they never read. The window filter,
+    the era-correct tag canonicalisation and the unknown-tag guard are
+    INHERITED by calling it, not restated — two copies of that guard is how one
+    of them quietly loses a check.
+
+    `total_line` is a CLOSING total, settled 2026-09-08 against nfldata's
+    published closing series; see tests/test_nfl_total_line.py. That is what
+    makes it a legitimate benchmark and a legitimate conditioner for a SHAPE.
+    """
+    required = ("game_id", "home_score", "away_score", "total_line")
+    missing = [c for c in required if c not in schedules.columns]
+    if missing:
+        raise ValueError(
+            f"schedules is missing {missing}, which the total benchmark reads. "
+            "Carrying on without them would price a total against a column "
+            "that is not there, or silently score it on a shorter sample."
+        )
+    base = evaluation_games(schedules, seasons, min_week)
+    joined = base.join(
+        schedules.select("game_id", "home_score", "away_score", "total_line"),
+        on="game_id",
+        how="inner",
+    )
+    if joined.height != base.height:
+        raise ValueError(
+            f"joining the score columns turned {base.height} games into "
+            f"{joined.height}. A duplicated or missing game_id shrinks the "
+            "benchmark without saying so, which is the failure `rating_edges` "
+            "raises on for ratings and this raises on for scores."
+        )
+    for column in ("home_score", "away_score", "total_line"):
+        if joined[column].null_count():
+            raise ValueError(
+                f"{column} is null in {joined[column].null_count()} of "
+                f"{joined.height} played games. The realised total would be "
+                "null there, and a null propagates through the fit as a "
+                "dropped row rather than an error."
+            )
+    return joined.with_columns(
+        (pl.col("home_score") + pl.col("away_score")).alias("total")
+    )
+
+
+def priced_edges(
+    games: pl.DataFrame,
+    ratings_for,
+    columns: Sequence[str],
+    combine,
+    name: str = "edge",
+) -> pl.DataFrame:
+    """``games`` with one derived column, priced before each week.
+
+    The guards live HERE rather than in each caller: an unknown team raises, a
+    team listed twice raises, a rating table missing a column raises, and a run
+    that priced nothing raises. Both `rating_edges` and `total_edges` are thin
+    wrappers over this, because two copies of these guards is how one of them
+    quietly loses a check — the same argument `_state_frame` makes for not
+    restating `team_rating`.
+
+    ``combine(home, away)`` receives two dicts of the requested columns and
+    returns one float. It is a callable rather than a column expression so the
+    TOTAL contraction, which mixes both teams' offense against both teams'
+    defense, can be written the way it reads.
+    """
+    out = []
+    for (season, week), group in games.group_by(["season", "week"], maintain_order=True):
+        table = ratings_for(season, week)
+        teams = table["team"].to_list()
+        if len(teams) != len(set(teams)):
+            duplicated = sorted({t for t in teams if teams.count(t) > 1})
+            raise ValueError(
+                f"the rating table for {season} week {week} lists {duplicated} "
+                "more than once. Building a lookup from it would silently keep "
+                "the last row, so a team would be priced off an arbitrary one "
+                "of its ratings."
+            )
+        absent = [c for c in columns if c not in table.columns]
+        if absent:
+            raise ValueError(
+                f"the rating table for {season} week {week} has no {absent}. "
+                f"It carries {sorted(table.columns)}. A contraction cannot be "
+                "formed from columns that are not there, and defaulting them "
+                "to zero would price every game off a rating of nothing."
+            )
+        values = {c: table[c].to_list() for c in columns}
+        lookup = {
+            team: {c: values[c][i] for c in columns} for i, team in enumerate(teams)
+        }
+        for game in group.iter_rows(named=True):
+            home, away = game["home_team"], game["away_team"]
+            if home not in lookup or away not in lookup:
+                raise KeyError(
+                    f"no rating for {home if home not in lookup else away!r} in "
+                    f"{season} week {week}. Dropping the game would shrink the "
+                    "sample without saying so."
+                )
+            out.append({**game, name: combine(lookup[home], lookup[away])})
+    if not out:
+        raise ValueError(
+            "no games were priced. An empty result correlates to NaN, which "
+            "reads as 'no signal' rather than 'nothing ran'."
+        )
+    return pl.DataFrame(out)
+
+
 def rating_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
     """Add ``edge`` = home rating - away rating, priced before each week.
 
@@ -119,38 +237,88 @@ def rating_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
     A burn-in, an off-by-one in a week index, or a --history that lands inside
     the evaluation window all produce exactly that, and all used to exit 0.
     """
-    out = []
-    for (season, week), group in games.group_by(["season", "week"], maintain_order=True):
-        table = ratings_for(season, week)
-        teams = table["team"].to_list()
-        if len(teams) != len(set(teams)):
-            duplicated = sorted({t for t in teams if teams.count(t) > 1})
-            raise ValueError(
-                f"the rating table for {season} week {week} lists {duplicated} "
-                "more than once. Building a lookup from it would silently keep "
-                "the last row, so a team would be priced off an arbitrary one "
-                "of its ratings."
-            )
-        lookup = dict(zip(teams, table["rating"].to_list()))
-        for game in group.iter_rows(named=True):
-            home, away = game["home_team"], game["away_team"]
-            if home not in lookup or away not in lookup:
-                raise KeyError(
-                    f"no rating for {home if home not in lookup else away!r} in "
-                    f"{season} week {week}. Dropping the game would shrink the "
-                    "sample without saying so."
-                )
-            out.append({**game, "edge": lookup[home] - lookup[away]})
-    if not out:
-        raise ValueError(
-            "no games were priced. An empty result correlates to NaN, which "
-            "reads as 'no signal' rather than 'nothing ran'."
+    return priced_edges(
+        games,
+        ratings_for,
+        ("rating",),
+        lambda home, away: home["rating"] - away["rating"],
+        name="edge",
+    )
+
+
+def total_edges(games: pl.DataFrame, ratings_for) -> pl.DataFrame:
+    """Add ``total_edge`` = both offenses, minus both defenses.
+
+    NOTE THE SIGN, because it is the likeliest real bug in this phase.
+    `ratings.team_rating` ADDS a team's own defense — a good defense helps that
+    team WIN, and margin is what that rating feeds. For a TOTAL a good defense
+    LOWERS the points, so defense enters NEGATED here. `state.run_filter`
+    already stores the defensive slots negated so that positive means good, so
+    what changes between the two contractions is only whether the two teams'
+    defensive strength is added to the number or taken off it.
+
+    The two contractions are NUMERICALLY IDENTICAL on a fixture whose teams
+    have equal offense and defense, so any fixture for this must be lopsided on
+    both axes at once — see tests.
+
+    ``ratings_for(season, week)`` must return the four split columns, which
+    `state._state_frame` already exposes point-in-time alongside `rating`.
+
+    IT REFUSES A QB-ADJUSTED TABLE, and the refusal is the point. `qb.apply_to`
+    adds `qb_adjustment` to the collapsed `rating` column ONLY — it never
+    touches the four splits. So this contraction cannot see the QB layer at
+    all: measured 2026-09-08 over 961 real games, `total_edge` is bit-identical
+    with and without it (max |delta| = 0.0) while the margin edge moves by up
+    to 0.1099. One sd of `qb_adjustment` across both teams is about 0.37 points
+    at the fitted total scale, and about 2.5 at the extremes.
+
+    That silence is the danger, not the size. The margin side of this repo is
+    state+QB; a total built from the splits is state-only, and comparing the
+    two as though they were the same model would misreport the phase's headline.
+    So a table carrying a non-zero adjustment raises rather than quietly
+    discarding it. Distributing QB value into the splits is a modelling
+    decision that belongs to a task, not to this guard.
+    """
+    def combine(home, away):
+        return (
+            ratings.PASS_WEIGHT
+            * ((home["pass_off"] + away["pass_off"])
+               - (home["pass_def"] + away["pass_def"]))
+            + ratings.RUSH_WEIGHT
+            * ((home["rush_off"] + away["rush_off"])
+               - (home["rush_def"] + away["rush_def"]))
         )
-    return pl.DataFrame(out)
+
+    def checked(season, week):
+        table = ratings_for(season, week)
+        if "qb_adjustment" in table.columns:
+            adjusted = table.filter(pl.col("qb_adjustment") != 0.0)
+            if adjusted.height:
+                raise ValueError(
+                    f"the rating table for {season} week {week} carries a "
+                    f"non-zero qb_adjustment for {adjusted.height} team(s), and "
+                    "the total contraction is formed from the four splits, "
+                    "which qb.apply_to never touches. The adjustment would be "
+                    "silently discarded and the total would be a state-only "
+                    "model wearing a state+QB one's label."
+                )
+        return table
+
+    return priced_edges(games, checked, SPLITS, combine, name="total_edge")
 
 
-def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
-    """Pearson r between ``column`` and the realised margin.
+def correlation(
+    priced: pl.DataFrame,
+    column: str = "edge",
+    response: str = "result",
+) -> float:
+    """Pearson r between ``column`` and ``response``.
+
+    THE RESPONSE IS A PARAMETER because a second one now exists. `total_games`
+    carries both `result` and `total`, so correlating `total_edge` against the
+    default would run happily and report -0.0292 where the truth is +0.1646 —
+    "no signal, the contraction is dead" instead of "you asked the wrong
+    question". That is precisely the misreading the raise below exists for.
 
     Raises rather than returning NaN when ``column`` cannot separate anything.
     A degenerate rating — every team identical — correlates to NaN, and NaN
@@ -162,7 +330,7 @@ def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
         raise ValueError(
             f"correlation needs at least 2 games, got {priced.height}."
         )
-    for name in (column, "result"):
+    for name in (column, response):
         if priced[name].n_unique() < 2:
             raise ValueError(
                 f"{name!r} takes one value across all {priced.height} games, so "
@@ -170,7 +338,7 @@ def correlation(priced: pl.DataFrame, column: str = "edge") -> float:
                 "here would read as 'no signal' and would win or lose a grid "
                 "search by enumeration order."
             )
-    return priced.select(pl.corr(column, "result")).item()
+    return priced.select(pl.corr(column, response)).item()
 
 
 def require_finite(priced: pl.DataFrame, column: str) -> pl.Series:
