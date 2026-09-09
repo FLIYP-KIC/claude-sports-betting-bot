@@ -45,6 +45,7 @@ NFL_PATHS = (
     "scripts/fit_nfl_state.py",
     "scripts/nfl_margin_fit.py",
     "scripts/nfl_distribution_fit.py",
+    "scripts/nfl_total_fit.py",
 )
 
 BANNED = {

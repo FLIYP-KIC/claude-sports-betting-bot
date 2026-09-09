@@ -2153,15 +2153,25 @@ analogue piling mass on one value, so the tilt P3b fits should be sized for a
 **σ(total)** = 14.0459 (2002–2025, mean 44.6127); 13.7128 over 2021–2025
 (mean 45.1102, n=1,279).
 
-**Spec §4.3 is CORRECT, and P3 conditioned on the wrong variable.** σ(margin)
-by total tercile: **13.1559 / 15.2109 / 15.6449** (n = 2,001 / 1,952 / 1,887) —
-cleanly monotone, a 19% rise. P3 conditioned σ on the SPREAD instead and got
-17.57 / 14.73 / 13.02, which its own Decisions entry flags as not a dispersion
-at all. Raw correlations are small — corr(margin, total) = 0.0184,
-corr(|margin|, total) = 0.0745 — so the tercile view is what shows it.
-**CAVEAT, and it is load-bearing: this conditions on the REALISED total.** The
-usable pre-kickoff version conditions on `total_line` and has NOT been measured.
-Do not price on this number until it has.
+**Spec §4.3 holds only on HINDSIGHT, and P3's choice of conditioner was
+right.** σ(margin) by tercile of the REALISED total is **13.1559 / 15.2109 /
+15.6449**, cleanly monotone — which is what §4.3 asserts. But the realised
+total is not knowable before kickoff. **Measured 2026-09-09, the usable
+pre-kickoff version does NOT work**: by tercile of `total_line` σ(margin) is
+**14.2951 / 14.9761 / 14.7257** — non-monotone, and a spread of only +0.43
+against +2.76 for the realised total. On the holdout window alone it is
+13.7955 / 14.4232 / 14.4563, equally flat.
+
+By contrast P3's own conditioner, |`spread_line`|, gives **13.4524 / 13.8318 /
+16.0506** on the same rows — monotone, +2.60. **So P3 chose the better usable
+conditioner, and an earlier version of this entry saying it "conditioned on the
+wrong variable" was wrong.** That claim was made on the realised total with an
+explicit caveat that the pre-kickoff version was unmeasured; measuring it
+reversed the conclusion. Raw correlations stay small — corr(margin, total) =
+0.0184, corr(|margin|, total) = 0.0745.
+
+The lesson is the caveat's, not the finding's: a conditioner measured on the
+outcome will beat one measured on the market, every time, and mean nothing.
 
 **Pace is real and the ratings do not carry it.** Plays per game (pass+run,
 2015–2020 REG, n=1,536): mean 126.1, sd 9.0, p10 116, p90 137.
