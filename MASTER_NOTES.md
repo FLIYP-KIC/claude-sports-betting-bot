@@ -2173,13 +2173,21 @@ reversed the conclusion. Raw correlations stay small — corr(margin, total) =
 The lesson is the caveat's, not the finding's: a conditioner measured on the
 outcome will beat one measured on the market, every time, and mean nothing.
 
-**Pace is real and the ratings do not carry it.** Plays per game (pass+run,
-2015–2020 REG, n=1,536): mean 126.1, sd 9.0, p10 116, p90 137.
-**corr(plays, total) = 0.3282, R² = 0.108.** For scale, the whole margin model
-correlates 0.3655 with the margin. `state.py` tracks four per-play EFFICIENCY
-slots and uses `plays` only as the Kalman update weight, so an efficiency-only
-total contraction is blind to this. Margin is roughly pace-invariant; a total
-is not.
+**PACE WAS TESTED AND REJECTED, and the evidence for it was HINDSIGHT.**
+The figure first recorded here — corr(plays, total) = 0.3282, R² = 0.108 over
+2015–2020 REG, n=1,536 — used **same-game** plays. That is contemporaneous, not
+predictive: a high-scoring game *has* more plays, because scores stop the clock
+and create possessions. It is partly reverse causation.
+
+Measured 2026-09-09 with the only version that is knowable before kickoff —
+each team's mean offensive plays over its PRIOR weeks in the season —
+**corr(prior-week pace, total) = 0.0711**, a 4.6× collapse from 0.3282. Fitted
+as a second predictor on the tuning window it takes a sensible +0.1563 points
+per play, and on the holdout it makes the model **worse**: MAE 10.6532 against
+10.5994 for efficiency alone. So the pace term does not earn its place, and
+`state.FilterParams` is not disturbed.
+
+Plays per game itself: mean 126.1, sd 9.0, p10 116, p90 137.
 
 **The total contraction cannot see the QB layer, and now says so.**
 `qb.apply_to` adds `qb_adjustment` to the collapsed `rating` column only and
@@ -2194,6 +2202,49 @@ table carrying a non-zero adjustment rather than discarding it silently, so
 Task 7 cannot compare a state-only total against a state+QB baseline and call
 it the phase's honest starting line. Distributing QB value into the splits is
 a modelling decision, deferred.
+
+### 2026-09-09 — P3b-1: the total model LOSES to the market, by half the margin model's gap
+**Fitted on 2016–2020 excluding 2020, scored ONCE on 2021–2025 (REG, weeks
+2–18, n=1,279).** `total = 42.3512 + 25.8638 * total_edge`, where `total_edge`
+is the state's four splits contracted in the total direction — both offenses
+minus both defenses. **No QB layer**: `qb.apply_to` writes only to the collapsed
+`rating` column, so the splits cannot see it, and `backtest.total_edges` now
+raises rather than let that asymmetry go unstated.
+
+| | held-out MAE |
+|---|---|
+| efficiency only | **10.5994** |
+| efficiency + pace | 10.6532 |
+| **market (`total_line`)** | **10.3127** |
+| constant (tuning mean) | 10.9311 |
+
+**The model loses to the market by 0.2867 points per game.** It beats a
+constant, and corr(total_edge, total) is +0.1634 held out, so the contraction
+carries real signal — and corr(total_edge, `total_line`) is **+0.6912** on
+tuning, which is independent evidence the sign and weighting are right, since
+the market is not our residual.
+
+**For scale: the margin model loses by 0.57 points. The total loses by 0.29.**
+So the total is CLOSER to the market than the margin is — about half the gap —
+which is the direction the phase was built to test. It is not a win, and
+nothing here is bettable: no threshold, no Kelly, no ledger, nothing scheduled.
+That is P4.
+
+**THE SAME METHODOLOGICAL ERROR WAS MADE TWICE IN THIS PHASE, and caught both
+times by the same discipline.** Both of the "important findings" that shaped
+this plan were measured on the OUTCOME rather than on what is knowable before
+kickoff, and both reversed when re-measured properly:
+
+  * σ(margin) conditioned on the REALISED total is monotone (+2.76 across
+    terciles); conditioned on `total_line` it is flat and non-monotone
+    (+0.43). P3's |`spread_line`| gives +2.60. P3 was right.
+  * corr(plays, total) is 0.3282 for SAME-GAME plays and 0.0711 for
+    prior-week pace. The pace term then loses on the holdout.
+
+Neither claim shipped, because each was recorded with the condition that
+produced it and an explicit note that the usable version was untested. The
+lesson is not "be careful" — it is that a predictor measured on the outcome
+will beat one measured on the market every time, and mean nothing.
 
 **First real fit, on 961 games over 2016–2019 (NOT the holdout, and NOT the
 final number).** `TotalParams(base=42.3604, points_per_rating=+25.8390)`;
@@ -2497,7 +2548,8 @@ plan for the per-task walk (785 → 814 → 756).
 | P2c | QB layer — point-in-time QB value + Tier A starter projection | [plan](docs/superpowers/plans/2026-08-21-p2c-qb-layer.md) | **complete** 2026-08-21 (1113 → 1147 tests); held out **0.3655** vs 0.3642, oracle 0.3720 |
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **merged** 2026-08-24 (PR #31, `5b7ffcd`) — complete 2026-08-22, 1147 → 1182 tests; holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected**. Verified on `staging` before merge and on the production checkout after |
 | P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **merged** 2026-08-24 (PR #33, `4015fd5`) — complete 2026-08-24, 1,182 → 1,354 tests; holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
-| P3b | Total distribution and the joint over (home_score, away_score) — team totals, alt totals, and the correlation SGP needs | not written | not started — split out of P3 2026-08-24. P2 built no total MEAN, so a total distribution today would be centred on `total_line` and price zero edge by construction, and it needs its own key numbers &mdash; **measured 2026-09-08, and the "41, 43, 44, 47" this row asserted was wrong**: the top eight are 44, 51, 43, 37, 41, 40, 47, 33 at a lift of only 1.16&ndash;1.49&times; over a Normal, against the margin's 2.83&times; at |3|. See Measured facts. That is a modelling phase, not a corollary |
+| P3b-1 | **Total mean + total PMF**, benchmarked against `total_line`. Split out of P3b 2026-09-08 because the joint and team totals have no market to price against until a book feed exists | [plan](docs/superpowers/plans/2026-08-28-p3b-total-distribution.md) | **complete** 2026-09-09 (1,416 → 1,468 tests: 1,461 passed + 7 deselected). `total = 42.3512 + 25.8638 * total_edge`, state-only (no QB layer, enforced). Held out n=1,279: model MAE **10.5994** vs market **10.3127** — the model LOSES by 0.29, against the margin model's 0.57, so the total is closer to the market but does not beat it. **Pace tested and REJECTED** (10.6532 with it). `total_line` settled as a CLOSING total. Installs nothing, schedules nothing |
+| P3b-2 | The joint `P(M)·P(T\|M)` + team totals and alt totals — what P8's SGP/correlation needs | not written | not started. Gated on a book feed: spec §5 marks these "derived free; needs a book feed to price against", so they can be built but not validated. The joint must be built as P(M)·P(T\|M), NOT by coupling two independently fitted marginals — total + margin = 2·home forces shared parity, so P(M odd) = P(T odd) exactly, and independently fitted PMFs generically disagree, in which case NO joint exists |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
 | P6 | News triage, inactives handler, runbook | not written | not started |

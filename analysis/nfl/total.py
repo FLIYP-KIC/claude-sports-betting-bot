@@ -55,6 +55,38 @@ EMPTY_STADIUM_SEASONS = (2020,)
 HOLDOUT_SEASONS = (2021, 2025)
 
 
+# What scripts/nfl_total_fit.py chose on 2026-09-09, recorded with the
+# CONDITIONS that produced it. Fitted on 2016-2020 excluding 2020, then scored
+# ONCE on 2021-2025 (REG, weeks 2-18, n=1,279).
+#
+# THE HOLDOUT SAYS THE MODEL LOSES TO THE MARKET, by 0.2867 points per game:
+#
+#   efficiency only          MAE 10.5994
+#   efficiency + pace        MAE 10.6532   <- WORSE, see below
+#   market (total_line)      MAE 10.3127
+#   constant (tuning mean)   MAE 10.9311
+#
+# It beats a constant, so the contraction carries real signal — corr held out
+# is +0.1634, and the market itself correlates +0.6912 with it on tuning, which
+# is the independent evidence the sign and weighting are right. But it does not
+# beat the close. The margin model loses by 0.57; this loses by 0.29, so the
+# total is CLOSER to the market than the margin is, not better than it.
+#
+# PACE WAS TESTED AND REJECTED, and the evidence that motivated it was
+# hindsight. See MASTER_NOTES 2026-09-09.
+FITTED = {
+    "base": 42.3512,
+    "points_per_rating": 25.8638,
+    "tune_seasons": (2016, 2020),
+    "exclude_seasons": (2020,),
+    "holdout_seasons": (2021, 2025),
+    "holdout_n": 1279,
+    "holdout_mae": 10.5994,
+    "market_mae": 10.3127,
+    "holdout_corr": 0.1634,
+}
+
+
 @dataclass(frozen=True)
 class TotalParams:
     """``total = base + points_per_rating * total_edge``.
@@ -70,8 +102,8 @@ class TotalParams:
     two modules and not one with a flag.
     """
 
-    base: float
-    points_per_rating: float
+    base: float = FITTED["base"]
+    points_per_rating: float = FITTED["points_per_rating"]
 
     def __post_init__(self) -> None:
         """The guards `MarginParams` carries, which the first draft of this

@@ -366,3 +366,34 @@ def test_predict_refuses_to_overwrite_an_existing_prediction():
     )
     with pytest.raises(ValueError, match="already a column"):
         total.predict(frame, total.TotalParams(base=40.0, points_per_rating=20.0))
+
+
+def test_shipped_defaults_match_the_fitted_dict():
+    """A shipped default cannot drift away from the fit without this failing.
+
+    `margin.py` and `distribution.py` both pin their FITTED constants this way,
+    for the reason this repo keeps re-learning: a number in a docstring is a
+    claim, and a number nothing checks is a claim that has already started
+    rotting. Task 7 promoted these BY HAND, which is the moment the check is
+    worth having.
+    """
+    params = total.TotalParams()
+    assert params.base == pytest.approx(total.FITTED["base"])
+    assert params.points_per_rating == pytest.approx(total.FITTED["points_per_rating"])
+
+
+def test_the_fitted_record_carries_the_conditions_that_produced_it():
+    """A number reported without its conditions is not a measurement.
+
+    Earned three times in this repo before P3b, and twice more inside it. The
+    window, the exclusion, the holdout and its n travel WITH the coefficients,
+    so a later reader cannot quote 10.5994 without also quoting what it was
+    scored on.
+    """
+    assert total.FITTED["tune_seasons"] == (2016, 2020)
+    assert total.FITTED["exclude_seasons"] == (2020,)
+    assert total.FITTED["holdout_seasons"] == (2021, 2025)
+    assert total.FITTED["holdout_n"] == 1279
+    # The model LOSES to the market. Pinned so a future edit cannot quietly
+    # turn a loss into a win by editing one number.
+    assert total.FITTED["holdout_mae"] > total.FITTED["market_mae"]
