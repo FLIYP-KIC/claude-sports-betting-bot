@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import pytest
 
+import tracker.database as database
+
 import pipeline.cache as cache
 
 
@@ -48,6 +50,27 @@ def isolate_calibration_maps(tmp_path, monkeypatch):
     )
     yield
     calibration._clear_isotonic_cache()
+
+
+@pytest.fixture(autouse=True)
+def isolate_database(tmp_path, monkeypatch):
+    """Point tracker.database.DB_PATH at tmp_path for EVERY test.
+
+    Same hazard as the calibration maps and the budget state below, and it
+    bit us on 2026-09-09. `run_daily.build_mlb_candidates` gained a per-game
+    capture write (model_evaluations). Nineteen pre-existing tests call that
+    function and most never redirected DB_PATH — they had no reason to,
+    because the function did not write before. Running the suite from the
+    production checkout therefore inserted a fixture row straight into the
+    live data/bets.db, where the model report counted it.
+
+    It hid because insert_model_evaluation is INSERT OR IGNORE on
+    (event, game_date): the row landed once and every later run was a silent
+    no-op. Tests that redirect DB_PATH themselves still do, and win — this is
+    the floor, not a replacement. A rule that must be remembered at nineteen
+    call sites is not a rule.
+    """
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "isolated-bets.db")
 
 
 @pytest.fixture(autouse=True)
