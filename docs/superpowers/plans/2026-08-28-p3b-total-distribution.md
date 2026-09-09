@@ -364,26 +364,22 @@ Report held-out MAE against `total_line`, the way P2d reported 10.3339 vs
 # analysis/nfl/total_distribution.py (fragment)
 @dataclass(frozen=True)
 class TotalShape:
-    """Dispersion and key-number tilt for a total. Carries NO location.
+    """Everything about the total's distribution EXCEPT where it sits.
 
-    THE LEAK GUARD IS AN ABSENT FIELD, as it was in P3 — but the assertion form
-    differs, and copying P3's would be worse than having no test. P3 asserted
-    reflection equivariance, which for a total is VACUOUS: there is no direction
-    to mirror, so it passes trivially and checks nothing.
+    THE LEAK GUARD IS THE ABSENCE OF A FIELD. There is no location here and no
+    market line, so a shape handed the total line has nowhere to put one. That
+    is the same structural argument `MarginShape` makes, reached by a different
+    route: a margin shape cannot express DIRECTION, and a total shape cannot
+    express LEVEL.
 
-    What must hold instead is that the LOCATION comes from `total.predict()`
-    and never from `total_line`. Conditioning the SHAPE on the line is
-    legitimate — dispersion is knowable before kickoff. Conditioning the MEAN
-    on it makes the model a market echo, and "beats the market" then means
-    nothing.
-
-    Assertion form: translation equivariance of the base (shifting the mean by
-    delta shifts the base by exactly delta), plus invariance of the PMF to the
-    market line at a fixed mean and band.
+    `kappa[key_index(t)]` multiplies the base probability at total ``t``, with
+    both end entries covering everything beyond them. Because every support
+    point draws a multiplier, the overall SCALE is absorbed by renormalisation
+    and only the RATIOS carry meaning — all-1.0 is no tilt, and so is all-7.3.
     """
 
     sigma: float
-    key_profile: tuple[float, ...]
+    kappa: tuple[float, ...]
 ```
 
 Support is `0 … TOTAL_SUPPORT`, non-negative and right-skewed — **not** a
