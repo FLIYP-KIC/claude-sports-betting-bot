@@ -237,3 +237,33 @@ def test_tilt_team_scores_eliminates_score_one_from_the_team_marginals():
     away_lookup = dict(zip(away_keys, away_probs))
     assert home_lookup.get(team_score.IMPOSSIBLE_SCORE, 0.0) == 0.0
     assert away_lookup.get(team_score.IMPOSSIBLE_SCORE, 0.0) == 0.0
+
+
+def test_tilt_team_scores_passes_an_already_empty_row_through_untouched():
+    """A row that ARRIVED with zero mass is not the shape's fault.
+
+    `margin_pmf` underflows its far tails to EXACTLY 0.0 -- 13 of 161 margins
+    at a margin mean of +40 -- and `score_joint` emits those rows without
+    complaint, so a joint this module itself produces can contain them.
+    Before 2026-09-09 the zero-mass guard fired on exactly that case and
+    named the `TeamScoreShape`, which had not yet been consulted: measured,
+    the spurious raise began at a margin mean of ~26.87 against a largest
+    real |predicted| of 21.99, and THIS FILE's own real fixture sits at 24.0.
+
+    Dictated rather than fitted. Two rows, neither carrying the impossible
+    score, so the empty row is empty for exactly one reason: margin 0 holds
+    (3,3) and (5,5) at 0.5 each; margin 4 holds (7,3) at 0.0. Under
+    `flat_team_shape()` every multiplier here is 1.0, so the surviving row
+    must come back bit-identical and the empty row must stay zero.
+
+    The GENUINE case -- a row that has mass which the tilt annihilates --
+    still raises, and
+    `test_tilt_team_scores_raises_when_a_row_tilts_to_zero_mass` pins it.
+    """
+    scores = joint.ScoreJoint(home=(3, 5, 7), away=(3, 5, 3),
+                              probs=(0.5, 0.5, 0.0))
+
+    tilted = joint.tilt_team_scores(scores, team_score.flat_team_shape())
+
+    assert tilted.probs == (0.5, 0.5, 0.0)
+    assert math.fsum(tilted.probs) == pytest.approx(1.0, abs=1e-12)

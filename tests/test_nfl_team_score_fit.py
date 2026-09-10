@@ -104,6 +104,16 @@ def test_fit_team_tilt_gives_the_never_drawn_legal_score_a_small_but_strictly_po
     assert shape.multiplier(10) == pytest.approx(want, rel=1e-9)
     assert shape.multiplier(10) > 0.0
 
+    # PIN THE CONSTANT AND THE VALUE IT DERIVES, because `want` above is
+    # computed FROM `TEAM_SCORE_SHRINKAGE` and therefore tracks any change to
+    # it instead of catching one. Measured 2026-09-09: moving the constant
+    # 0.10 -> 0.50 left all 1,642 tests green while shifting this floor from
+    # 0.0909 to 0.3333, a factor of 3.7, and pulling every other kappa five
+    # times harder toward the flat model. That is the same self-referential
+    # class as the parity test Task 2 shipped and the review caught.
+    assert team_score_fit.TEAM_SCORE_SHRINKAGE == 0.10
+    assert shape.multiplier(10) == pytest.approx(0.0909, abs=1e-4)
+
 
 def test_fit_team_tilt_with_zero_shrinkage_raises_via_the_shapes_own_trap_2_guard():
     """The design's real justification, made an assertion: at shrinkage=0 the
@@ -235,3 +245,43 @@ def test_fit_team_tilt_raises_on_zero_expected_mass():
         team_score_fit.fit_team_tilt(
             frame, narrow_total_shape, margin_shape=narrow_margin_shape
         )
+
+
+def test_fit_team_tilt_selects_the_margin_band_from_each_game_s_own_predicted():
+    """The band CONDITIONER is load-bearing, and nothing else here exercises it.
+
+    `_dictated_frame` sets `predicted = 0.0` on every row and
+    `_FLAT_MARGIN_SHAPE` carries a single band, so every other test in this
+    file would pass with `shape_for(abs(margin_mean))` replaced by
+    `shape_for(0.0)` -- measured 2026-09-09, that mutation left the FULL
+    suite green while moving the fitted kappa by up to 0.1388 on real TUNE
+    data (score 3: 2.1504 -> 2.2800, +6%). This is the same fixture
+    degeneracy `joint_markets.py`'s own docstring warns about, one module
+    over.
+
+    Dictated: two games, one at |predicted| = 3.0 and one at 12.0, against a
+    shape whose bands split at 7.0 and differ in sigma by 9 points. Fitting
+    with the real conditioner must NOT equal fitting with every game forced
+    into band 0, because game two genuinely belongs to band 1.
+    """
+    two_band = shape_fit.BandedShape(
+        edges=(7.0,),
+        shapes=(distribution.flat_shape(9.0), distribution.flat_shape(18.0)),
+    )
+    one_band = shape_fit.BandedShape(
+        edges=(), shapes=(distribution.flat_shape(9.0),)
+    )
+    frame = pl.DataFrame({
+        "season": [2016, 2016],
+        "predicted": [3.0, 12.0],
+        "predicted_total": [20.0, 20.0],
+        "home_score": [5, 14],
+        "away_score": [5, 2],
+    })
+
+    banded = team_score_fit.fit_team_tilt(
+        frame, _FLAT_TOTAL_SHAPE, margin_shape=two_band)
+    forced = team_score_fit.fit_team_tilt(
+        frame, _FLAT_TOTAL_SHAPE, margin_shape=one_band)
+
+    assert banded.kappa != forced.kappa

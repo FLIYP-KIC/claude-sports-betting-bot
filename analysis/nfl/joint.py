@@ -248,6 +248,18 @@ def tilt_team_scores(scores: ScoreJoint, shape: TeamScoreShape) -> ScoreJoint:
     tilted_probs = [0.0] * len(scores.probs)
     for margin, indices in rows.items():
         row_mass = math.fsum(scores.probs[i] for i in indices)
+        if row_mass == 0.0:
+            # THE ROW ARRIVED EMPTY, so there is nothing for the tilt to
+            # annihilate and nothing to renormalise. `margin_pmf` underflows
+            # its far tails to EXACTLY 0.0 — 13 of 161 margins at a mean of
+            # +40 — and `score_joint` emits those rows without complaint. So
+            # falling through to the guard below would reject a joint this
+            # module itself produced, and blame the `TeamScoreShape` for a row
+            # that carried no mass before the shape was ever consulted.
+            # Measured 2026-09-09: the spurious raise began at a margin mean
+            # of ~26.87 against a largest real |predicted| of 21.99 — latent,
+            # but the tilt tests' own fixture sits at 24.0, three points away.
+            continue
         tilted = [
             scores.probs[i] * shape.multiplier(scores.home[i])
             * shape.multiplier(scores.away[i])

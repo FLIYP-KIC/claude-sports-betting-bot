@@ -1094,9 +1094,15 @@ lift everywhere.
 
 **The margin-marginal invariant holds to 1.388e-17** (max
 `|margin_marginal(flat) − margin_marginal(tilted)|`, over every one of the
-1,279 holdout games, `_varied_team_shape`-style non-flat kappa) — six orders
-of magnitude inside the required 1e-12, and the SAME order of magnitude Task
-2 achieved (1.08e-19) for the analogous invariant one level down. Per-row
+1,279 holdout games, `_varied_team_shape`-style non-flat kappa) — **4.86**
+orders of magnitude inside the required 1e-12, and **2.11 orders APART** from
+the 1.08e-19 Task 2 achieved for the analogous invariant one level down. (The
+first version of this entry said "six orders" and "the SAME order of
+magnitude"; both were arithmetic errors, corrected in review 2026-09-09.)
+The per-row-versus-global choice is what earns this: the global-renormalisation
+counterfactual gives max |dP(M)| = **1.2570e-02**, ten orders the WRONG side of
+the 1e-12 tolerance, so the docstring's argument is load-bearing rather than
+decorative. Per-row
 renormalisation (`joint.tilt_team_scores`) preserves it by construction, as
 argued in the module docstring and confirmed here on real data rather than
 only on fixtures.
@@ -1143,22 +1149,52 @@ Task 4 flagged this as the one bin worth watching) but otherwise reshuffles
 individual bins without a systematic direction — consistent with "no
 detectable calibration difference at this n", not with a clean win.
 
-**Unreachable-score mass, before and after.** Task 4 measured the FLAT
-joint's own holdout figure at mean 2.3146% (sd 0.6931%) — the number that
-fired the gate. On the TILTED holdout joint, pooled home+away, per game:
+**Unreachable-score mass, before and after — CORRECTED 2026-09-09 in review.**
+The first version of this block paired Task 4's **2.3146%** (which is over
+**all** zero-in-TUNE values) with **0.1354%** (which is over the `{1,2,4}`
+subset alone) and called it "roughly 7x (structural) to 7x (full set)". Both
+figures were wrong, and the mismatched ratio was quoted onward by a reader as
+"17x" before this correction landed. **A ratio between two different score
+sets is not a ratio.** Measured like-for-like on the holdout joint, pooled
+home+away, per game:
 
-| | structural {1, 2, 4} | incl. sparse-TUNE {1, 2, 4, 50, 56} |
-|---|---|---|
-| mean | 0.1354% | 0.3213% |
-| sd | 0.0415% | 0.1065% |
+| score set | flat | structural-only | fitted tilt | like-for-like |
+|---|---|---|---|---|
+| structural {1, 2, 4} | 2.0371% | 1.5448% | **0.1354%** | **15.0x** |
+| incl. sparse-TUNE {1, 2, 4, 50, 56} | 2.2201% | 1.7365% | **0.3213%** | **6.9x** |
+| all zero-in-TUNE (Task 4's set) | 2.3146% | 1.8396% | **0.4136%** | **5.6x** |
 
-A roughly 7x (structural) to 7x (full set) reduction from the flat joint's
-2.3146% — the tilt visibly fixes the defect the gate was built to catch,
-even though that fix does not show up as a significant CRPS improvement
-(CRPS averages over the WHOLE distribution and is a low-power instrument for
-a correction concentrated on a handful of low-mass cells — the same argument
-`distribution.py`'s own key-number entry makes: "shrinkage 0 -> 1.0 moves
-holdout CRPS by 0.0002 and holdout P(|margin| = 3) by 2.3 points").
+**AND THE REASON THE FIRST VERSION GAVE FOR THE CRPS NULL WAS SELF-FLATTERING.**
+It said CRPS "is a low-power instrument for a correction concentrated on a
+handful of low-mass cells". The power claim is true — `se = 0.005822`, power
+against the observed 0.0038 effect is **0.099**, and the 80%-power MDE is
+**0.0163 CRPS** — but it implies a product gain that CRPS cannot see. Measured
+in review, there isn't one.
+
+**The tilt IS a much better DENSITY.** Log-loss at the realised team score,
+out of sample: home 3.67732 → 3.53358 (t = −9.07), away 3.63262 → 3.46194
+(t = −10.68), **pooled −0.157209 nats, se 0.011594, t = −13.56.** Decisive.
+
+**But every market this repo prices disagrees.** Team-total over/under through
+`joint_markets.team_total_price` (2,558 decisions): log-loss t = −0.14, Brier
+t = −0.14, and every line 16.5–27.5 has |t| ≤ 1.53. Game total through
+`total_price` at the real closing `total_line`: CRPS t = −0.73, O/U log-loss
+t = −1.16. Moneyline is invariant by construction (margin marginal preserved
+to 1.4e-17).
+
+**So CRPS is not missing a gain — it is the CDF-integral metric, and it agrees
+with all four threshold metrics.** Every market this repo settles on a
+half-point or integer THRESHOLD, and at a threshold the tilt reshuffles mass on
+both sides of the line and nets out. The benefit lives entirely in exact-score
+density, which nothing here prices.
+
+**A future phase that prices a density** — correct score, integer team totals
+with pushes, alt-score props — **should know this tilt already exists, is
+tested, and is worth 0.157 nats.** Do not re-derive it.
+
+These review figures were measured 2026-09-09 by rebuilding the pipeline
+independently; they are REVIEW-SOURCED and were not re-derived a third time
+when this correction was written.
 
 **VERDICT: REJECTED against the pre-registered second limb** ("ship it iff
 it improves held-out team-score CRPS"). The point estimate favours the tilt
@@ -1170,6 +1206,55 @@ plan's own second limb, recorded the way the pace term was in `total.py`:
 the code exists, is tested, and is not wired into any pricing path.
 `analysis/nfl/team_score.py` and `team_score_fit.py` are new, standalone
 modules; nothing in `joint_markets.py` or `markets.py` calls them.
+
+**SHIPPING THE STRUCTURAL ZERO ALONE WAS PROPOSED AND IS MEASURABLY WORSE THAN
+DOING NOTHING.** The tempting split is to ship `kappa(1) = 0.0` — which is a
+THEOREM, not a fit, since no NFL sequence sums to 1 — while rejecting the
+fitted key-number tilt. Measured in review, `flat_team_shape()` on its own:
+
+| | flat | structural-only | |
+|---|---|---|---|
+| pooled CRPS | — | **+0.000557** | WRONG DIRECTION — also fails the gate |
+| game-total O/U log loss @ `total_line` | 0.71250 | **0.71355** | t = **+2.80**, P(flip) = 0.998 |
+| E[T] drift | +0.7985 | **+1.0128** | |
+
+The mechanism is mechanical: zeroing score 1 removes 0.538% of mass and
+per-row renormalisation pushes it **upward** within each margin row, worsening
+a joint whose E[T] is already +0.80 too high. **The theorem is correct;
+applying it in isolation through this transport makes the model worse.** So
+the split is not "pre-registration being relitigated because the answer
+disappointed" — it is a worse idea than the thing being relitigated, and it
+has a t-statistic.
+
+**Unreachable mass must stay a gate INPUT and never a ship criterion.** It is
+trivially driven toward zero by any shape that zeroes those cells, independent
+of whether the distribution improved — demonstrated directly above, where
+`flat_team_shape()` drives score-1 mass to exactly 0 and makes a real priced
+market worse.
+
+**Corrections to this entry's own bookkeeping, all found in review 2026-09-09:**
+
+- **The guard inventory is 17, not 13.** The four `backtest.require_finite`
+  calls in `fit_team_tilt` were excluded from the count; all four survive
+  deletion against the full suite. Not dangerous — a NaN still reaches
+  `TeamScoreShape`'s own isfinite check — but "13 guards found" reads as an
+  inventory and it was short by four.
+- **"The +48 comes from mutation-resistant fixtures" is only partly true.** A
+  32-mutation kill matrix found 12 of 48 tests are the sole killer of at least
+  one mutation, and **four kill nothing**: the three `key_index` tests
+  (arithmetically unfalsifiable while `KEY_LOW = 0` — dropping the `- KEY_LOW`
+  offset leaves them green) and `test_team_score_shape_accepts_the_baseline_profile`.
+  They are kept, because the phase count is a contract and they do document —
+  but the characterisation was generous.
+- **`KEY_HIGH = 48` is unpinned** (mutating it to 47 survives the full suite).
+  This matches `total_distribution`'s own precedent so it is not a divergence,
+  but the boundary is one game wide: score 49 carries **29** draws against the
+  30-draw threshold.
+- **HOLDOUT INDEPENDENCE IS BEING SPENT.** 2021–2025 has now been read at
+  least twice in this phase — Task 4's flat-vs-banded selection and Task 5's
+  flat-vs-tilted — and Task 5's `total_shape` is the arm Task 4 chose *using
+  that holdout*. Pre-registration covers both reads, but Tasks 6 and 7 should
+  know the budget is not fresh.
 
 **The plan's own text was self-contradictory as written** (apply the tilt
 "to the joint's cells and renormalised", which "necessarily perturbs the

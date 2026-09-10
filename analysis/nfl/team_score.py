@@ -27,9 +27,19 @@ above 48 and everywhere below 0 the per-value sample is noise). The same
 carried over unchanged -- team-score draws run 2x a game count rather than 1x,
 so 30 is a slightly looser bar here than it was there, stated rather than
 hidden. `KEY_LOW=0`, not some positive floor: a shutout (score 0) is the
-SECOND-STRONGEST key number measured (freq 1.224%, 3.39x a Normal fit to the
-team-score mean/sd), and clamping it away would discard the tilt's single
-best-evidenced entry.
+STRONGEST key number measured against a Normal fit to the team-score mean/sd
+-- freq 1.224%, lift 3.39x, rank 1 of 49, just ahead of score 3's 3.20x --
+and clamping it away would discard the tilt's single best-evidenced entry.
+
+RANK AND FIGURE MUST COME FROM THE SAME BASELINE, and the first version of
+this docstring said "SECOND-STRONGEST ... 3.39x", which took the rank from one
+baseline and the number from another. Against a LOCAL-WINDOW baseline instead
+of a Normal, score 0 is 2.33x and score 3 is 2.49x, so 0 ranks second there
+and both fall below the margin's own 2.83x. The lift metric is baseline-
+sensitive by about 30% and this module does not depend on which baseline wins:
+`fit_team_tilt` uses neither, fitting against the flat joint's own per-game
+expected marginal. Corrected in review 2026-09-09 -- the same trap Task 1's
+review named one module over.
 
 THE TRAP THIS MODULE EXISTS TO NOT FALL INTO: A SINGLE POINT IS ARITHMETICALLY
 IMPOSSIBLE AND MUST NEVER BE TREATED LIKE AN UNOBSERVED-BUT-LEGAL SCORE.
