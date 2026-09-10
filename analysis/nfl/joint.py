@@ -24,7 +24,12 @@ pricing path (which must not price one) read the identical rule.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from dataclasses import dataclass
+
+from .distribution import MarginShape, margin_pmf
+from .total_distribution import TotalShape, expected_total, total_pmf
 
 
 def lattice_cells(margin: int, totals: Sequence[int]) -> list[int]:
@@ -44,3 +49,135 @@ def lattice_cells(margin: int, totals: Sequence[int]) -> list[int]:
     """
     threshold = abs(margin)
     return [total for total in totals if total % 2 == margin % 2 and total >= threshold]
+
+
+@dataclass(frozen=True)
+class ScoreJoint:
+    """P(home_score, away_score), as P(M) * P(T | M) on the parity lattice.
+
+    THE LEAK GUARD IS THE ABSENCE OF A FIELD, again, but the field that is
+    absent is different from P3's and P3b-1's. Both means arrive already fitted
+    from `margin.predict()` and `total.predict()`, so location is guarded
+    upstream and there is nothing here for a shape to smuggle. What this object
+    can silently lose instead is its own IDENTITY as a joint: if the margin
+    marginal drifts from the `margin_pmf` it was built from, then the moneyline
+    priced through `markets.py` and the moneyline implied by these scores
+    disagree, and nothing anywhere says so.
+
+    So the invariant that is TESTED is `margin_marginal()` reproducing
+    `margin_pmf` to 1e-12. It is not vacuous: it fails on a conditional
+    renormalised over the wrong axis, on the floor applied to the margin rather
+    than the total, and on a parity test written against 0 rather than against
+    the margin. The probe of 2026-09-09 reached 1.08e-19, so the tolerance is
+    seven orders of magnitude looser than the achievable error.
+
+    THERE IS NO LINE FIELD AND NO MARKET FIELD. A joint handed a book's number
+    has nowhere to put it.
+    """
+
+    home: tuple[int, ...]
+    away: tuple[int, ...]
+    probs: tuple[float, ...]
+
+
+def score_joint(
+    margin_mean: float,
+    margin_shape: MarginShape,
+    total_mean: float,
+    total_shape: TotalShape,
+) -> ScoreJoint:
+    """The joint, built as P(M) * P(T | M) — NOT by coupling two marginals.
+
+    THE DECOMPOSITION IS THE POINT, and the alternative is not merely worse but
+    INFEASIBLE. Fitting `margin_pmf` and `total_pmf` independently and then
+    asking for a joint with both as its marginals is unsatisfiable: T and M
+    share parity as a theorem, so any valid joint has P(M odd) = P(T odd)
+    exactly, and two independently fitted PMFs generically disagree about that.
+    A naive coupling would normalise the contradiction away and return something
+    that reads like a distribution.
+
+    Conditioning makes parity automatic instead of a constraint to satisfy, and
+    keeps P3's margin PMF as the margin marginal EXACTLY, so the two phases
+    cannot disagree about the same quantity.
+
+    THE TOTAL MARGINAL IS NOT `total_pmf`, and it cannot be. The floor truncates
+    low totals at large |margin| and renormalisation pushes the rest up, so the
+    total marginal is `total_pmf` SHIFTED — by +0.6022 points at a neutral game
+    in the probe of 2026-09-09. `total_pmf` remains the single source of truth
+    for the total's SHAPE; the drift is a measured quantity with a name, not a
+    discrepancy for a later reader to trip over. See `total_marginal_drift`.
+    """
+    margins, margin_probs = margin_pmf(margin_mean, margin_shape)
+    totals, total_probs = total_pmf(total_mean, total_shape)
+    total_lookup = dict(zip(totals, total_probs))
+
+    homes: list[int] = []
+    aways: list[int] = []
+    probs: list[float] = []
+    for margin, p_margin in zip(margins, margin_probs):
+        reachable = lattice_cells(margin, totals)
+        mass = math.fsum(total_lookup[total] for total in reachable)
+        if not mass > 0.0:
+            raise ValueError(
+                f"margin={margin} reaches no total with positive mass, at "
+                f"margin_mean={margin_mean!r}, total_mean={total_mean!r}. "
+                "Dividing by that mass would produce NaN or an infinity that "
+                "still sums to something and still reads like a distribution."
+            )
+        for total in reachable:
+            homes.append((total + margin) // 2)
+            aways.append((total - margin) // 2)
+            probs.append(p_margin * total_lookup[total] / mass)
+    return ScoreJoint(home=tuple(homes), away=tuple(aways), probs=tuple(probs))
+
+
+def margin_marginal(scores: ScoreJoint) -> tuple[list[int], list[float]]:
+    """P(M), reconstructed from ``scores`` by grouping on ``home - away``.
+
+    NOT the ``margin_probs`` `score_joint` happened to compute from — this
+    walks the joint's own cells, so a bug that drifts the joint away from the
+    margin PMF it was built from shows up here rather than being reflected
+    back at itself.
+    """
+    grouped: dict[int, list[float]] = {}
+    for home, away, prob in zip(scores.home, scores.away, scores.probs):
+        grouped.setdefault(home - away, []).append(prob)
+    margins = sorted(grouped)
+    return margins, [math.fsum(grouped[margin]) for margin in margins]
+
+
+def total_marginal(scores: ScoreJoint) -> tuple[list[int], list[float]]:
+    """P(T), reconstructed from ``scores`` by grouping on ``home + away``."""
+    grouped: dict[int, list[float]] = {}
+    for home, away, prob in zip(scores.home, scores.away, scores.probs):
+        grouped.setdefault(home + away, []).append(prob)
+    totals = sorted(grouped)
+    return totals, [math.fsum(grouped[total]) for total in totals]
+
+
+def team_marginal(scores: ScoreJoint, side: str) -> tuple[list[int], list[float]]:
+    """P(home_score) or P(away_score), by grouping the joint on that side alone."""
+    if side == "home":
+        team_scores = scores.home
+    elif side == "away":
+        team_scores = scores.away
+    else:
+        raise ValueError(f"side must be 'home' or 'away', got {side!r}.")
+    grouped: dict[int, list[float]] = {}
+    for value, prob in zip(team_scores, scores.probs):
+        grouped.setdefault(value, []).append(prob)
+    keys = sorted(grouped)
+    return keys, [math.fsum(grouped[key]) for key in keys]
+
+
+def total_marginal_drift(scores: ScoreJoint, given_mean: float) -> float:
+    """``E[T]`` under the joint's own total marginal, minus the mean it was given.
+
+    Positive because the floor truncates the total's LOW tail at large |margin|
+    and renormalisation pushes the rest up — see `score_joint`. Not the same
+    quantity as `total_pmf`'s own truncation-at-zero drift, which is smaller and
+    already recorded in `total_distribution.expected_total`; this measures the
+    combination the joint actually produces.
+    """
+    totals, probs = total_marginal(scores)
+    return expected_total(totals, probs) - given_mean

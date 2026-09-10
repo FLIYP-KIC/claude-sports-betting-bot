@@ -15,10 +15,11 @@ arithmetic to pass, not just another run of the same code.
 from __future__ import annotations
 
 import math
+from dataclasses import fields
 
 import pytest
 
-from analysis.nfl import joint
+from analysis.nfl import distribution, joint, shape_fit, total_distribution
 
 
 # ---------------------------------------------------------------------------
@@ -71,11 +72,36 @@ def test_lattice_cells_floor_removes_low_totals_that_still_match_parity():
 
 def test_lattice_cells_can_reach_no_total_at_all():
     """A margin far past every candidate total leaves nothing reachable — the
-    empty list, not an error: `total_pmf` and `margin_pmf` already raise on a
-    mean outside their own support, so a caller handing this an out-of-range
-    margin has already been caught upstream.
+    empty list, not an error: `lattice_cells` is pure arithmetic over whatever
+    `totals` it is handed, with no opinion on where that list came from.
+
+    A PRIOR NOTE HERE WAS WRONG. It attributed this case being unreachable in
+    practice to `total_pmf`/`margin_pmf` already raising on a mean outside
+    their own support — but that guard is on the MEAN, a different argument,
+    and never touches the `totals` list this function receives. The real
+    reason `score_joint` never hits an out-of-range margin like this one is
+    `test_total_support_is_wide_enough_for_every_margin_lattice_cell` below:
+    `distribution.SUPPORT <= total_distribution.TOTAL_SUPPORT` guarantees a
+    same-parity total at least |margin| for every margin `margin_pmf` can
+    produce.
     """
     assert joint.lattice_cells(50, [0, 10, 20, 40]) == []
+
+
+def test_total_support_is_wide_enough_for_every_margin_lattice_cell():
+    """The support relation `lattice_cells` non-emptiness actually rests on.
+
+    The largest margin `score_joint` ever hands `lattice_cells` is
+    `distribution.SUPPORT` itself (the edge of `margin_pmf`'s own support).
+    Reaching it needs a same-parity total at least that large somewhere in
+    `0..total_distribution.TOTAL_SUPPORT` — which exists only if
+    `TOTAL_SUPPORT >= SUPPORT`. Nothing else in the codebase enforces this:
+    narrowing `TOTAL_SUPPORT` below `SUPPORT`, or widening `SUPPORT` past
+    `TOTAL_SUPPORT`, would silently reintroduce the zero-reachable-total
+    hazard for every margin beyond the narrower one, not just the deliberately
+    manufactured tail case `score_joint`'s own guard is written for.
+    """
+    assert distribution.SUPPORT <= total_distribution.TOTAL_SUPPORT
 
 
 def test_lattice_cells_returns_a_new_list_not_a_view_of_totals():
@@ -212,3 +238,399 @@ def test_the_floor_is_what_creates_the_dependence() -> None:
     assert floor_joint[(11, 15)] == pytest.approx(0.4)
     assert (11, 9) not in floor_joint
     assert parity_joint[(11, 9)] == pytest.approx(0.2)
+
+
+# ---------------------------------------------------------------------------
+# Task 2: `ScoreJoint` and `score_joint`, built for real off `margin_pmf` and
+# `total_pmf` rather than off the toy marginals above.
+#
+# THE THREE FIXTURE TRAPS, ALL BROKEN AT ONCE by _FLOOR_* below:
+#   1. LOPSIDED MEAN. margin_mean=24.0, not 0 — a zero-mean margin makes the
+#      home and away marginals IDENTICAL, and a swapped side would pass.
+#   2. THE FLOOR ACTUALLY BITES HARD. total_mean=10.0 sits far below
+#      margin_mean=24.0: for margin=24 itself, reaching the required
+#      total >= 24 keeps only 0.1140 of the 0.5070 total mass that clears
+#      parity alone — well over half the row is truncated. Deleting
+#      `total >= abs(margin)` from `lattice_cells` would leave this suite
+#      green were the floor's bite this fixture's only guard; the drift
+#      assertions below are what actually catch it.
+#   3. AN ODD MARGIN HOLDS REAL MASS. margin=23 is odd and carries p=0.0440
+#      under this fixture — not a corner case being swept under a rounding
+#      tolerance.
+# ---------------------------------------------------------------------------
+_FLOOR_MARGIN_MEAN = 24.0
+_FLOOR_MARGIN_SHAPE = distribution.flat_shape(9.0)
+_FLOOR_TOTAL_MEAN = 10.0
+_FLOOR_TOTAL_SHAPE = total_distribution.flat_shape(14.0)
+
+# The probe of 2026-09-09 (recorded in `joint.score_joint`'s own docstring):
+# a pick'em margin against the market's own average total, with a FLAT total
+# shape at the market residual sigma. This is the fixture that number is
+# checked against.
+_PROBE_MARGIN_MEAN = 0.0
+_PROBE_MARGIN_SHAPE = shape_fit.shipped_shape().shape_for(0.0)
+_PROBE_TOTAL_MEAN = 45.1102
+_PROBE_TOTAL_SHAPE = total_distribution.flat_shape(13.7128)
+
+# MINOR 4's own worked example: at this total sigma/mean, 14 of the 161
+# margins in `margin_pmf`'s support reach zero total mass under the floor.
+_ZERO_MASS_MARGIN_MEAN = 0.0
+_ZERO_MASS_MARGIN_SHAPE = shape_fit.shipped_shape().shape_for(0.0)
+_ZERO_MASS_TOTAL_MEAN = 40.0
+_ZERO_MASS_TOTAL_SHAPE = total_distribution.flat_shape(4.0)
+
+
+def _reference_total_marginal_drift(margin_mean, margin_shape, total_mean,
+                                    total_shape) -> float:
+    """A SECOND implementation of `score_joint` + `total_marginal_drift`,
+    sharing no line of arithmetic with either. Reuses `lattice_cells` — Task 1
+    already put it through an 8-mutation sweep — but re-derives the
+    conditional renormalisation and the total marginal from scratch, with a
+    plain dict accumulation rather than `joint.py`'s grouped `math.fsum`, so
+    agreement between the two is evidence rather than a second run of one
+    implementation.
+    """
+    margins, margin_probs = distribution.margin_pmf(margin_mean, margin_shape)
+    totals, total_probs = total_distribution.total_pmf(total_mean, total_shape)
+    total_lookup = dict(zip(totals, total_probs))
+    total_marginal: dict[int, float] = {}
+    for margin, p_margin in zip(margins, margin_probs):
+        reachable = joint.lattice_cells(margin, totals)
+        mass = sum(total_lookup[t] for t in reachable)
+        for t in reachable:
+            total_marginal[t] = (
+                total_marginal.get(t, 0.0) + p_margin * total_lookup[t] / mass
+            )
+    e_t = sum(t * p for t, p in total_marginal.items())
+    return e_t - total_mean
+
+
+def test_score_joint_has_no_line_or_market_field():
+    """STRUCTURAL enforcement: a joint handed a book's number has nowhere to
+    put it. Locks the field list so a future edit cannot quietly add one.
+    """
+    assert {f.name for f in fields(joint.ScoreJoint)} == {"home", "away", "probs"}
+
+
+def test_score_joint_is_frozen():
+    """`@dataclass(frozen=True)` is part of the leak guard too: a mutable
+    joint could be patched in place after its margin marginal was checked.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    with pytest.raises(AttributeError):
+        scores.home = ()
+
+
+def test_score_joint_fields_are_tuples_not_lists():
+    """The annotation says `tuple[int, ...]` / `tuple[float, ...]`; a list
+    would be mutable in place despite the frozen dataclass wrapper.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    assert isinstance(scores.home, tuple)
+    assert isinstance(scores.away, tuple)
+    assert isinstance(scores.probs, tuple)
+
+
+def test_score_joint_probabilities_sum_to_one():
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    assert math.fsum(scores.probs) == pytest.approx(1.0)
+
+
+def test_score_joint_margin_marginal_reproduces_margin_pmf_to_1e_minus_12():
+    """THE invariant the phase is built to hold: `margin_marginal()`
+    reconstructed from the joint's own cells must reproduce `margin_pmf`
+    exactly, not approximately. Checked on the LOPSIDED fixture (trap 1) so a
+    swapped home/away side cannot pass by symmetry.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    expected_margins, expected_probs = distribution.margin_pmf(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE
+    )
+    margins, probs = joint.margin_marginal(scores)
+    assert margins == expected_margins
+    worst = max(abs(a - b) for a, b in zip(probs, expected_probs))
+    assert worst < 1e-12
+
+
+def test_score_joint_margin_marginal_matches_margin_pmf_at_the_probe_game_too():
+    """The same invariant, on the probe fixture the module's own docstring
+    cites — `shipped_shape()` rather than a flat shape, so the tilt is
+    exercised too.
+    """
+    scores = joint.score_joint(
+        _PROBE_MARGIN_MEAN, _PROBE_MARGIN_SHAPE, _PROBE_TOTAL_MEAN, _PROBE_TOTAL_SHAPE
+    )
+    expected_margins, expected_probs = distribution.margin_pmf(
+        _PROBE_MARGIN_MEAN, _PROBE_MARGIN_SHAPE
+    )
+    margins, probs = joint.margin_marginal(scores)
+    assert margins == expected_margins
+    worst = max(abs(a - b) for a, b in zip(probs, expected_probs))
+    assert worst < 1e-12
+
+
+def test_score_joint_reproduces_the_probes_total_marginal_drift():
+    """The +0.6022 points `score_joint`'s own docstring and `joint.py`'s
+    module docstring both cite, reproduced by the code they describe.
+    """
+    scores = joint.score_joint(
+        _PROBE_MARGIN_MEAN, _PROBE_MARGIN_SHAPE, _PROBE_TOTAL_MEAN, _PROBE_TOTAL_SHAPE
+    )
+    drift = joint.total_marginal_drift(scores, _PROBE_TOTAL_MEAN)
+    assert drift == pytest.approx(0.60218, abs=1e-4)
+
+
+def test_score_joint_home_scores_are_never_negative():
+    """Second assertion form: derive the scores back out of every cell rather
+    than trusting they held at construction.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    assert len(scores.home) > 0
+    assert min(scores.home) >= 0
+
+
+def test_score_joint_away_scores_are_never_negative():
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    assert len(scores.away) > 0
+    assert min(scores.away) >= 0
+
+
+def test_score_joint_every_cell_satisfies_the_floor():
+    """``home - away`` reconstructed from every cell must satisfy
+    ``home + away >= |home - away|`` — the floor, checked against the
+    RECONSTRUCTED total and margin, not against whatever `score_joint` used
+    internally to build the cell.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    for home, away in zip(scores.home, scores.away):
+        assert home + away >= abs(home - away)
+
+
+def test_score_joint_every_cell_satisfies_parity():
+    """``home + away`` and ``home - away`` must share parity for every cell —
+    true by arithmetic identity (``2*home``), so a failure here means `home`
+    or `away` was computed from mismatched total/margin values.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    for home, away in zip(scores.home, scores.away):
+        assert (home + away) % 2 == (home - away) % 2
+
+
+def test_score_joint_every_cell_total_is_a_lattice_cell_of_its_own_margin():
+    """The STRONGEST reconstruction check: for every cell, the total derived
+    from ``home + away`` must be a member of `lattice_cells` called on the
+    margin derived from ``home - away``. `lattice_cells` is Task 1's own
+    frozen, 8-mutation-sweep-surviving function, so this pins `score_joint`
+    to using the SAME reachability rule rather than a hand-rolled copy that
+    could drift from it.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    totals = list(range(0, total_distribution.TOTAL_SUPPORT + 1))
+    cache: dict[int, set[int]] = {}
+    for home, away in zip(scores.home, scores.away):
+        margin = home - away
+        total = home + away
+        if margin not in cache:
+            cache[margin] = set(joint.lattice_cells(margin, totals))
+        assert total in cache[margin]
+
+
+def test_score_joint_lopsided_margin_gives_different_home_and_away_marginals():
+    """TRAP 1, made an assertion. At margin_mean=0 the home and away team
+    marginals are identical and a swapped side passes unnoticed; at
+    margin_mean=24.0 they must differ.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    home_keys, home_probs = joint.team_marginal(scores, "home")
+    away_keys, away_probs = joint.team_marginal(scores, "away")
+    assert (home_keys, home_probs) != (away_keys, away_probs)
+
+
+def test_score_joint_home_minus_away_mean_matches_the_margin_mean_it_was_built_from():
+    """The size of trap 1's separation, not just its existence: the team
+    marginals' means must differ by (approximately) `_FLOOR_MARGIN_MEAN` —
+    catching a swapped side even if it happened to leave the two marginals
+    merely unequal rather than swapped outright.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    home_keys, home_probs = joint.team_marginal(scores, "home")
+    away_keys, away_probs = joint.team_marginal(scores, "away")
+    e_home = math.fsum(k * p for k, p in zip(home_keys, home_probs))
+    e_away = math.fsum(k * p for k, p in zip(away_keys, away_probs))
+    assert (e_home - e_away) == pytest.approx(_FLOOR_MARGIN_MEAN, abs=1e-6)
+
+
+def test_score_joint_floor_shifts_the_total_marginal_upward_when_it_bites_hard():
+    """TRAP 2, made an assertion. At margin_mean=24.0 against total_mean=10.0
+    the floor is not a rounding correction: measured, the drift is +20.96
+    points, because most of the margin support needs a total the given
+    total_mean sits nowhere near.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    drift = joint.total_marginal_drift(scores, _FLOOR_TOTAL_MEAN)
+    assert drift == pytest.approx(20.9621, abs=0.01)
+    assert drift > 15.0  # not a rounding correction
+
+
+def test_score_joint_total_marginal_drift_is_confirmed_by_an_independent_implementation():
+    """Cross-checked against `_reference_total_marginal_drift`, a SECOND
+    implementation sharing no arithmetic with `score_joint` /
+    `total_marginal` / `total_marginal_drift`. Deleting the floor from
+    `lattice_cells` would move both readings together and this test alone
+    would not catch it — Task 1's own mutation sweep already covers that
+    function; what this catches is `score_joint` drifting from the
+    construction its own docstring specifies.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    drift = joint.total_marginal_drift(scores, _FLOOR_TOTAL_MEAN)
+    reference = _reference_total_marginal_drift(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    assert drift == pytest.approx(reference, abs=1e-9)
+
+
+def test_total_marginal_is_not_total_pmf():
+    """THE CLAIM `score_joint`'s own docstring makes explicit: the total
+    marginal is `total_pmf` SHIFTED, not `total_pmf` itself. If `total_
+    marginal` ever collapsed to returning `total_pmf(total_mean, total_shape)`
+    unchanged — dropping the floor's renormalisation entirely — this is what
+    would catch it.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    joint_totals, joint_probs = joint.total_marginal(scores)
+    plain_totals, plain_probs = total_distribution.total_pmf(
+        _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    assert joint_totals != plain_totals or any(
+        abs(a - b) > 1e-6 for a, b in zip(joint_probs, plain_probs)
+    )
+
+
+def test_score_joint_totals_reachable_at_an_odd_margin_match_lattice_cells_exactly():
+    """TRAP 3, made an assertion. margin=23 is ODD and carries real mass
+    (p=0.0440) under this fixture, so a parity check written against the
+    wrong operand (`total % 2 == 0` instead of `total % 2 == margin % 2`)
+    would misclassify every cell built from it.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    totals = list(range(0, total_distribution.TOTAL_SUPPORT + 1))
+    expected = set(joint.lattice_cells(23, totals))
+    actual = {home + away for home, away in zip(scores.home, scores.away)
+              if home - away == 23}
+    assert actual == expected
+    assert len(actual) > 0
+    assert all(total % 2 == 1 for total in actual)
+
+
+def test_score_joint_raises_on_a_margin_with_zero_reachable_mass():
+    """MINOR 4's own hazard: a non-empty `lattice_cells` result can still
+    carry zero probability mass. Guarded explicitly in `score_joint`, which
+    must raise rather than divide by it — the division would otherwise raise
+    `ZeroDivisionError` on its own, uninformatively, or silently produce a
+    NaN that compares False against every later threshold.
+    """
+    with pytest.raises(ValueError, match=r"margin=-80"):
+        joint.score_joint(
+            _ZERO_MASS_MARGIN_MEAN, _ZERO_MASS_MARGIN_SHAPE,
+            _ZERO_MASS_TOTAL_MEAN, _ZERO_MASS_TOTAL_SHAPE,
+        )
+
+
+def test_score_joint_zero_mass_error_names_both_means():
+    """The error must name what a caller needs to diagnose it: the means, not
+    just the margin — a bare `ZeroDivisionError` would name neither.
+    """
+    with pytest.raises(ValueError, match=r"margin_mean=0\.0.*total_mean=40\.0"):
+        joint.score_joint(
+            _ZERO_MASS_MARGIN_MEAN, _ZERO_MASS_MARGIN_SHAPE,
+            _ZERO_MASS_TOTAL_MEAN, _ZERO_MASS_TOTAL_SHAPE,
+        )
+
+
+def test_score_joint_propagates_the_margin_pmf_mean_guard():
+    """`score_joint` takes no shortcut around `margin_pmf`'s own validation:
+    a mean outside `distribution.SUPPORT` must still raise, unchanged, rather
+    than being caught and re-reported as a `score_joint`-specific failure.
+    """
+    with pytest.raises(ValueError, match="support"):
+        joint.score_joint(500.0, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN,
+                          _FLOOR_TOTAL_SHAPE)
+
+
+def test_score_joint_propagates_the_total_pmf_mean_guard():
+    """The same pass-through for `total_pmf`'s guard: a negative total mean
+    is outside `total_pmf`'s own support and must still raise.
+    """
+    with pytest.raises(ValueError, match="support"):
+        joint.score_joint(_FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, -5.0,
+                          _FLOOR_TOTAL_SHAPE)
+
+
+def test_team_marginal_raises_on_an_invalid_side():
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    with pytest.raises(ValueError, match="side must be 'home' or 'away'"):
+        joint.team_marginal(scores, "bogus")
+
+
+def test_team_marginal_home_side_sums_to_one():
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    _, probs = joint.team_marginal(scores, "home")
+    assert math.fsum(probs) == pytest.approx(1.0)
+
+
+def test_team_marginal_away_side_sums_to_one():
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    _, probs = joint.team_marginal(scores, "away")
+    assert math.fsum(probs) == pytest.approx(1.0)
+
+
+def test_margin_marginal_sums_to_one():
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    _, probs = joint.margin_marginal(scores)
+    assert math.fsum(probs) == pytest.approx(1.0)
+
+
+def test_total_marginal_sums_to_one():
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
+    )
+    _, probs = joint.total_marginal(scores)
+    assert math.fsum(probs) == pytest.approx(1.0)
