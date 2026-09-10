@@ -157,10 +157,23 @@ def test_team_total_price_home_equals_spread_price_on_the_tilted_fixture():
     """Same wrapper equality, on the fixture with a non-flat total tilt and
     the banded margin shape — so the wrapper is checked with the tilt live,
     not only on flat shapes.
+
+    ALSO pins a hardcoded number through `team_total_price`, not only through
+    `total_price` (`test_total_price_picks_the_total_marginal_not_a_teams`'s
+    0.8994169260850182). Recomputing `expected` from the SAME `scores` object
+    the wrapper is called on — the equality check above — cannot catch a
+    mutation to the tilt or the margin shape baked into `_TILTED_TOTAL_SHAPE`
+    or `_TILTED_MARGIN_SHAPE` themselves, because a mutated fixture changes
+    both sides of that equality identically. Only a hardcoded value pins the
+    fixture: flattening either shape (measured 2026-09-09) moves this cover
+    to 0.5745610202969087 (tilt flattened) or 0.4997048314177022 (margin
+    flattened) — both well outside the tolerance below.
     """
     scores = _tilted_scores()
     expected = markets.spread_price(*joint.team_marginal(scores, "home"), 31.0)
-    assert joint_markets.team_total_price(scores, "home", 31.0) == expected
+    actual = joint_markets.team_total_price(scores, "home", 31.0)
+    assert actual == expected
+    assert actual.cover == pytest.approx(0.5744020954737672, abs=1e-9)
 
 
 def test_team_total_price_away_equals_spread_price_on_the_tilted_fixture():
@@ -238,11 +251,25 @@ def test_team_total_price_no_push_at_a_half_point_line_hand_derived():
     """The same HOME marginal at line=20.5: no integer equals a half-point
     line, so push is exactly 0 and the 0.35 that was push at line=20.0 moves
     entirely to fail. cover=P(home=24)=0.25 (unchanged), fail=0.10+0.30+0.35=0.75.
+
+    line=20.5 alone is half-blind: `floor(20.5)=20` carries the atom 0.35, so
+    a FLOOR mutation is caught (push would read 0.35, not 0), but
+    `ceil(20.5)=21` carries no atom at all, so a CEIL mutation prices
+    identically and passes unnoticed — measured by the 2026-09-09 review.
+    line=23.5 closes that hole from the other side: `ceil(23.5)=24` carries
+    the atom 0.25 (a CEIL mutation would read cover=0, not 0.25), while
+    `floor(23.5)=23` carries no atom, so it alone would be half-blind the
+    same way in reverse. Together the two lines pin both rounding directions.
     """
     price = joint_markets.team_total_price(_HAND_SCORES, "home", 20.5)
     assert price.cover == pytest.approx(0.25)
     assert price.push == 0.0
     assert price.fail == pytest.approx(0.75)
+
+    price_23_5 = joint_markets.team_total_price(_HAND_SCORES, "home", 23.5)
+    assert price_23_5.cover == pytest.approx(0.25)
+    assert price_23_5.push == 0.0
+    assert price_23_5.fail == pytest.approx(0.75)
 
 
 def test_team_total_price_push_on_the_away_side_hand_derived():
@@ -292,21 +319,45 @@ def test_total_price_picks_the_total_marginal_not_a_teams():
 def test_total_price_push_at_an_integer_line_hand_derived():
     """TOTAL at line=40.0: push=P(T=40)=0.25, cover=P(T>40)=0 (nothing above
     40 in this fixture), fail=P(T=27)+P(T=30)+P(T=37)=0.30+0.20+0.25=0.75.
+
+    Also line=39.5, which pins the CEIL direction a bare 40.0 test cannot:
+    `ceil(39.5)=40` carries the atom 0.25, so a CEIL mutation would read
+    cover=0, push=0.25 instead of the correct cover=0.25, push=0 — caught.
+    `floor(39.5)=39` carries no atom, so 39.5 alone says nothing about a
+    FLOOR mutation; that direction is pinned by the paired 37.5 line below.
     """
     price = joint_markets.total_price(_HAND_SCORES, 40.0)
     assert price.cover == 0.0
     assert price.push == pytest.approx(0.25)
     assert price.fail == pytest.approx(0.75)
 
+    price_39_5 = joint_markets.total_price(_HAND_SCORES, 39.5)
+    assert price_39_5.cover == pytest.approx(0.25)
+    assert price_39_5.push == 0.0
+    assert price_39_5.fail == pytest.approx(0.75)
+
 
 def test_total_price_at_a_different_integer_line_hand_derived():
     """TOTAL at line=37.0: push=P(T=37)=0.25, cover=P(T=40)=0.25,
     fail=P(T=27)+P(T=30)=0.30+0.20=0.50.
+
+    Also line=37.5, which pins the FLOOR direction a bare 37.0 test cannot:
+    `floor(37.5)=37` carries the atom 0.25, so a FLOOR mutation would read
+    push=0.25 instead of the correct push=0 — caught. `ceil(37.5)=38` carries
+    no atom, so 37.5 alone says nothing about a CEIL mutation — see the
+    paired 39.5 line above, which was untested before the 2026-09-09 review:
+    `total_price` had ZERO half-point coverage and both a floor mutation and
+    a ceil mutation survived the full 1,573-test suite.
     """
     price = joint_markets.total_price(_HAND_SCORES, 37.0)
     assert price.cover == pytest.approx(0.25)
     assert price.push == pytest.approx(0.25)
     assert price.fail == pytest.approx(0.50)
+
+    price_37_5 = joint_markets.total_price(_HAND_SCORES, 37.5)
+    assert price_37_5.cover == pytest.approx(0.25)
+    assert price_37_5.push == 0.0
+    assert price_37_5.fail == pytest.approx(0.75)
 
 
 def test_total_price_at_the_main_and_the_alternate_line_is_the_same_function():

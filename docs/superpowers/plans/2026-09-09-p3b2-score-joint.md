@@ -24,6 +24,17 @@ this one. The fragment below is the corrected text, so `plan_task_diff.py
 below already includes it) pinning `total_pmf` as the source of truth for the
 total's tilt — nothing had exercised a non-flat `TotalShape` before.
 
+**Revised 2026-09-09, after Task 3's quality review:** the `team_total_price`
+docstring fragment below originally claimed the two team-score marginals are
+distinguished because "home scores more" — stated as a blanket fact rather
+than a conditional one. Measured, it is false for any game with a road
+favourite (roughly half of them), where `E[away] > E[home]`; the true
+statement is that the marginals differ whenever `margin_mean != 0`, in the
+direction of the favourite, home or away. The surrounding argument — why a
+margin-mean-zero fixture cannot catch a `side` swap — did not depend on the
+false generalisation and is unchanged. The fragment below is the corrected
+text, so `plan_task_diff.py --task 3` still MATCHes.
+
 ---
 
 ## What this phase is, in one paragraph
@@ -381,9 +392,11 @@ def team_total_price(joint: ScoreJoint, side: str, line: float) -> SpreadPrice:
 
     ``side`` is "home" or "away" and is validated rather than defaulted. A
     silent default would price the wrong team on a caller's typo, and the two
-    marginals are NOT interchangeable: home scores more. That asymmetry is the
-    only thing distinguishing them, which is exactly why a fixture with a
-    margin mean of zero cannot catch a swap — see the fixture note.
+    marginals are NOT interchangeable: they differ whenever ``margin_mean !=
+    0``, in the direction of the favourite — home OR away, roughly half of
+    NFL games have a road favourite. That asymmetry is the only thing
+    distinguishing them, which is exactly why a fixture with a margin mean of
+    zero cannot catch a swap — see the fixture note.
     """
 ```
 
