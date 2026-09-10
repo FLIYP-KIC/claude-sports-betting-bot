@@ -1023,6 +1023,21 @@ set, and every one of the three that has a probe counterpart (items 1, 3 and
 4) comes back LARGER — same sign, bigger magnitude — than "extend the single
 neutral game to the real slate unchanged" would have predicted.
 
+**CORRECTED same day by quality review.** Three claims below were wrong or
+overstated and are fixed in place rather than re-run from scratch, because
+`analysis/nfl/joint.py` itself was confirmed correct (an 8-mutation sweep,
+all die). (1) 14.0459 is the total's UNCONDITIONAL sd, used below as a stand-in
+for the conditional dispersion around `total_line` — the conditional value is
+13.3470, and the margin side has the same defect. (2) The "pick'em minimises
+the floor's bite" causal story is falsified by this entry's own numbers, once
+decomposed one change at a time. (3) Item 6's +0.0334 parity drift was cited as
+evidence for "independently fitted PMFs generically disagree" when the total
+side has no fit at all — `total_distribution.py` exports only `flat_shape`.
+Every corrected figure below was independently re-derived (not copied from the
+review) using `backtest.total_games`, `shape_fit.shipped_shape()` and
+`total_distribution.flat_shape()` exactly as the Method paragraph describes;
+where my numbers disagree with the review's, both are stated.
+
 **Windows used, stated once here because every number below names which one it
 used:**
 
@@ -1057,21 +1072,138 @@ P3b-2 builds for real. Reproducing the probe's own single game (mean margin
 — matching the probe's 0.0918 and +0.6022, which is the check that the
 methodology here is the probe's, not a different one.
 
+**CORRECTION: 14.0459 IS THE WRONG SIGMA, AND SO IS THE SHIPPED MARGIN SHAPE
+ON THIS WINDOW — both over-dispersed, in the same direction.** 14.0459
+(re-confirmed here, ddof=1) is `sd(total)` — the UNCONDITIONAL dispersion of
+the realised total, the same quantity the 2026-08-24 entry warned about for
+margin ("σ ≈ 14.2 is the UNCONDITIONAL sd; the PMF's σ is ≈ 13.2"). Used as a
+PER-GAME conditional σ around `total_line` it is too wide: the conditional
+value, `sd(total − total_line)` on EVAL, is **13.3470** (re-measured here,
+matches the value already confirmed independently). The margin side has the
+same defect for a different reason: `shipped_shape()` (`FITTED["sigmas"]` =
+17.5675 / 14.7325 / 13.0176) was fitted on 2006–2020 and is applied here,
+unchanged, to 2002–2025. Measured per band (EVAL, |`spread_line`| bands
+(3.0, 7.0), n=1,189/2,852/1,799): the shipped PMF's own implied sd — the
+band-average of each game's PMF sd taken at THAT GAME'S OWN `spread_line`
+mean, because `kappa` indexes ABSOLUTE margin and so is not invariant to where
+the mean sits — is **14.1373 / 13.8925 / 14.0147**, against a realised
+`sd(result − spread_line)` of **13.1301 / 13.1004 / 13.3847**. Pooled: model
+mean|M| **12.2244** against a realised mean|result| of **11.6045**. Both
+sides are too wide on this window, and both push corr and drift UP, not down.
+
 **1. Lattice-implied corr(\|M\|, T), EVAL, n=5,840.** Computed per game (each
 game's own joint has a well-defined corr(\|M\|,T) over its own outcome space)
 and reported as a distribution across games: **mean 0.1169**, sd 0.0497,
-median 0.1093, range [0.0103, 0.3823]. Against the realised **0.0745** and the
-probe's single-game **0.0918**, the real measurement over-explains the
-dependence MORE than the probe did, not less. The pooled version (one 2-D
-histogram over every game, equal weight) gives 0.1150, close to the per-game
-mean — `corr(\|spread_line\|, total_line) = +0.0180` across games, so the
-between-game confound that pooling risks is negligible.
+median 0.1093, range [0.0103, 0.3823]. The POOLED version (one 2-D histogram
+over every game, equal weight) gives **0.1150**. **POOLED is the statistic
+actually comparable to the realised 0.0745** — the per-game mean is a
+secondary dispersion statistic, not the same estimand — verified by
+simulation: drawing one (M, T) per game from each game's own joint and
+computing the pooled correlation the way the realised one is computed gives
+**0.1175, sd 0.0113 over 20 replications** (seed 20260909), consistent with
+the analytic pooled 0.1150.
 
-**Why the probe understated it: a pick'em game minimises the floor's bite.**
-The probe's single game used mean margin 0.0, the one point where the floor
-`total >= abs(margin)` removes the least mass. Real games average
-`\|spread_line\| = 5.39` (median 4.0) — not a neutral game — so on a typical
-real game the floor truncates harder than it does at the probe's chosen point.
+**CORRECTED confound check: `corr(\|spread_line\|, total_line) = +0.0180` is
+the WRONG quantity.** It is small, but pooled and per-game agreeing is not
+evidence of no confound — it is two inflations nearly cancelling. The
+operative quantity is **`corr(E[\|M\|]_g, E[T]_g) = 0.0930`** — five times
+larger — because the floor-induced drift is itself a function of \|spread\|:
+**`corr(\|spread_line\|, drift_g) = 0.4965`**. A wider \|spread\| pushes both
+the model's own E[\|M\|] and its drift up together, and pooled vs per-game
+only look alike here because a ~+5% numerator effect nearly cancels a ~+7%
+denominator inflation — not because there is nothing going on between games.
+
+**BOOTSTRAP of the realised 0.074468 (4,000 resamples, seed 20260909):
+sd 0.0127, 95% CI [0.0502, 0.0992]** (independently confirmed; my own
+reproduction of the same procedure gives sd 0.0124, CI [0.0505, 0.0988] —
+close but not bit-identical, most likely a different resampling-index
+implementation under the same seed, not a substantive disagreement). Against
+this, the AS-SHIPPED pooled gap is (0.1150 − 0.0745) / 0.0127 = **3.19σ**.
+
+**CORRECTION: "pick'em minimises the floor's bite" is FALSIFIED by this
+entry's own numbers.** The claim was that real games' higher mean
+\|spread_line\| (5.39 against the probe's 0.0) explains most of the gap
+between the probe (corr 0.0918) and the real game set (corr 0.1169,
+per-game mean). A one-change-at-a-time decomposition says otherwise:
+
+```
+PROBE as run    spread 0.00  meanT 45.1102  sig 13.7128   corr 0.09183  drift +0.60218
++ EVAL sigma    spread 0.00  meanT 45.1102  sig 14.0459   corr 0.09409  drift +0.65530
++ EVAL mean T   spread 0.00  meanT 43.8459  sig 14.0459   corr 0.10431  drift +0.75383
++ mean |spread| spread 5.39  meanT 43.8459  sig 14.0459   corr 0.10249  drift +0.81672
+EVAL game set   (full per-game simulation, mean)           corr 0.1169  drift +1.0371
+```
+
+(`meanT 43.8459` is `mean(total_line)` on EVAL, not the realised total's mean
+44.6127 — the joint's per-game mean is always the market value, per the
+Method paragraph.) **Moving from pick'em to the slate's mean \|spread\| LOWERS
+corr**, 0.10431 → 0.10249 (Δ = −0.00182), a small NEGATIVE contribution to a
+total change of +0.0251 (0.1169 − 0.09183). The real drivers are the window's
+lower mean `total_line` (+0.0102) and dispersion/Jensen effects across the
+slate (the remaining +0.0144 to reach the full-simulation mean). Every number
+above was independently re-derived and matches the figures already
+circulating on this defect to 4–5 decimals.
+
+**Cause: the shipped BANDED shape is non-monotone in \|spread\|** — band 0's σ
+(17.5675) exceeds band 1's (14.7325) — so a pick'em game has a WIDER margin
+PMF and MORE floor bite than a 3-point game, not less. A sweep at fixed
+`meanT = 43.8459`, `sig = 14.0459` shows a real discontinuity at the band
+edge:
+
+```
+|spread|=2.90  corr 0.10826  drift +0.77864
+|spread|=3.00  corr 0.09163  drift +0.73029   <- band 0 -> band 1, corr drops ~15%
+|spread|=5.39  corr 0.10249  drift +0.81672
+|spread|=6.90  corr 0.11215  drift +0.89855
+|spread|=7.00  corr 0.11119  drift +0.99273   <- band 1 -> band 2, drift jumps
+```
+
+**RECORDED AS AN EXPLICIT INPUT TO TASK 4** (the `|M|`-term fit): the true
+relationship between \|spread\| and this dependence is locally DECREASING
+through the slate's own mode (2.90 → 3.00) and discontinuous at both band
+edges. A term fitted as though it were monotone in \|spread\| would be fit
+against a quantity that is neither, on the window that actually matters.
+
+**CALIBRATED SENSITIVITY, re-derived here (margin bands recalibrated by
+solving, per band and holding `kappa` fixed, for the σ whose band-average
+own-mean PMF sd matches the realised band residual sd above — 16.2055 /
+13.9272 / 12.4634 against the shipped 17.5675 / 14.7325 / 13.0176):**
+
+| | pooled corr | per-game mean | drift |
+|---|---|---|---|
+| as shipped | 0.1150 | 0.1169 | +1.0371 |
+| σ_T = 13.3470 only | 0.1097 | 0.1119 | +0.8897 |
+| both calibrated, σ_T = 13.3470 | 0.0965 | 0.0973 | +0.7866 |
+| both calibrated, pooled sd(T) matched (σ_T = 13.9502) | 0.1012 | 0.1017 | +0.9060 |
+
+(The last row's σ_T is solved so the JOINT's — post-floor-masking — pooled
+Var(T) matches the realised unconditional Var(total); solving against the raw
+total marginal alone, ignoring the floor, gives a materially different
+σ_T = 13.2813 and a visibly worse match to the other three rows, which is why
+the post-floor version is the one reported.) These numbers track the review's
+figures for this table to 3–4 decimals (row 3 here reads 0.0965/0.0973/+0.7866
+against 0.0965/0.0972/+0.7863; row 4 here reads σ_T = 13.9502 against 13.9488,
+0.1012/0.1017/+0.9060 against 0.1011/0.1016/+0.9053 — differences at the
+noise floor of independent calibration solves, not a disagreement worth
+chasing further).
+
+**Finding B survives, at a smaller margin than the uncorrected numbers
+implied.** Using pooled corr and the confirmed bootstrap sd (0.0127): the
+AS-SHIPPED gap over the realised 0.0745 is 3.19σ; under "both calibrated,
+σ_T = 13.3470" it is (0.0965 − 0.0745)/0.0127 = **1.73σ**; under "both
+calibrated, pooled sd(T) matched" it is (0.1012 − 0.0745)/0.0127 = **2.10σ**.
+**The gap is ~1.7–2.1σ, not the 3.19σ the uncorrected numbers imply** — real,
+in the same direction, but a materially smaller effect than first reported.
+
+**Item 3's gate input, recomputed under the same calibration (TUNE, n=961,
+shipped margin + σ_T=14.0459 vs both calibrated + σ_T=13.3470):** the
+structural-set mass moves from **2.1089%** to **1.8415%**, and the full set
+including the two sparse-TUNE values from **2.3372%** to **2.0107%** (my
+reproduction of the as-shipped headline, 2.3372%, sits 0.004 points above the
+entry's own 2.3329% — implementation-level rounding, not a defect; the
+calibrated figure, 2.0107%, lands within 0.0005 points of the review's
+2.0112%). The plan's gate is ≥0.25%, so it still fires either way, but 2.01%
+is the honest number, not 2.33%.
 
 **4. Total marginal drift, EVAL, n=5,840.** Per-game `E[T]_joint - total_line`:
 **mean +1.0371**, sd 0.6076, range [0.0507, 5.3134]. Against the probe's
@@ -1088,11 +1220,31 @@ n=11,680 team-score draws (2 x 5,840 games), mean 22.3063, sd 10.2223:**
 | lift | 3.39x | 3.20x | 2.68x | 2.17x | 2.00x | 1.81x | 1.69x | 1.64x | 1.62x | 1.27x | 1.19x | 0.91x |
 
 **They are strong, as the plan expected, and 0 and 3 individually EXCEED the
-margin's own headline \|3\| lift of 2.83x.** The total's best is 1.49x (44); a
-team score is much closer to the margin's regime than the total's. **1 is a
-hard zero** (0 of 11,680) and so, newly, is **4** (0 of 11,680; 2 occurs once,
-0.0086%) — both confirmed zero on the wider EVAL window too, not just the
-smaller TUNE one below.
+margin's own headline \|3\| lift of 2.83x** against a Normal fit to the
+team-score mean/sd (22.3063 / 10.2223), same convention as the margin's own
+figure. **The lift is baseline-sensitive, by about ±30%, and that matters for
+Task 5's gate.** Team scores have skew 0.268 against the margin's 0.077, so a
+Normal is a worse local fit here than it is for margin. Review reports
+local-window-baseline lifts of 2.33x (score 0) and 2.49x (score 3) — both
+still below the margin's 2.83x, reversing which side of the margin's figure
+the headline lift sits on. I could not independently settle on a local-window
+definition that reproduced those two numbers in the time available (my own
+neighbour-average attempt returns nonsense, because nearly every score near 0
+is itself a legitimate scoring combination, so a "non-key local window" there
+is nearly empty) — so 2.33x/2.49x are REVIEW-SOURCED here, not
+independently re-derived, and are flagged as such rather than adopted as
+measured fact. The qualitative point stands regardless of which baseline
+wins: this headline number should not be read as decisive on its own.
+
+**CORRECTED: `1` is arithmetically IMPOSSIBLE; `4` is merely UNOBSERVED, and
+Task 5 must not treat them the same way.** A single point requires a
+preceding touchdown, so no NFL sequence sums to exactly 1 — that is a
+structural zero. Four is a legal score (two safeties, 2 + 2 = 4) that simply
+did not occur in this sample: confirmed directly, `count(1)=0, count(2)=1,
+count(4)=0, count(5)=5` of 11,680 EVAL team-score draws — safeties DO occur
+(count(2)=1, count(5)=5), so 4 is reachable and only unobserved. A Task 5
+gate that clamps score 4 to zero probability because this entry once called
+it a "hard zero" would be encoding a sampling artifact as an arithmetic law.
 
 **3. Mass the FLAT joint puts on team scores unreached in TUNE, n=961 games
 (1,922 team-score draws).** Zero-occurrence scores in TUNE, `[0, 57]`: **{1, 2,
@@ -1117,13 +1269,39 @@ never the realised margin), by tercile:**
 | EVAL, n=5,840 | n=1,946, \|spread\| in [0,3], **sd 14.1161** | n=1,947, [3,6.5], **sd 14.5301** | n=1,947, [6.5,27], **sd 13.4587** |
 | HOLDOUT, n=1,279 | n=426, [1,3], **sd 13.3251** | n=426, [3,6.5], **sd 14.6986** | n=427, [6.5,20.5], **sd 12.8767** |
 
-**Non-monotone on both windows** (rises then falls), range 13.46–14.53 on
-EVAL — flat in the same way P3b-1 already found for sigma(margin) by tercile
-of `total_line` (+0.43, flat). `corr(\|spread_line\|, total) = -0.0032`,
-consistent with no usable relationship. The pre-kickoff-knowable conditioner
-gives nothing monotone here either; the same caution applies: an
-outcome-conditioned version would very likely look cleaner and would mean
-nothing.
+**THE TIE-BREAK, undocumented until now.** The EVAL bands `[0,3]` / `[3,6.5]`
+/ `[6.5,27]` overlap at 3 and 6.5, and the quoted n's (1,946/1,947/1,947) are
+only reachable by splitting `|spread_line|` ties across the boundary by rank
+— a plain `>=`/`<` value split does not land on those counts (STRICT
+value-based cuts at the same tercile quantiles give n=1,189/2,584/2,067
+instead, verified directly). Re-derived here with a stable sort on
+`|spread_line|` and a straight rank cut at 1,946/3,893: sd **14.1158 /
+14.6078 / 13.3898** — close to but not identical to this entry's own
+published 14.1161 / 14.5301 / 13.4587, because the original script's specific
+tie-break order (which row wins a tied `|spread_line|`) was never recorded and
+is not fully recoverable from a stable sort alone. **The STRICT-quantile
+variant (no tie-splitting, n=1,189/2,584/2,067) gives sd 14.2295 / 14.4202 /
+13.4547 — verified directly, and matches exactly.** The non-monotone
+conclusion (rises then falls) holds in every variant tried.
+
+**AND: "flat in the same way P3b-1 found... (+0.43, flat)" was a FALSE
+EQUIVALENCE — dropped.** Range (max − min) of this item's own published
+sds: **1.0714 on EVAL** (verified: 14.5301 − 13.4587), and **1.8219 on
+HOLDOUT** (verified: 14.6986 − 12.8767) — 2.5× and 4.2× the +0.43 spread
+in `total_line`'s σ(margin)-by-tercile finding, not the same order of
+magnitude. (The review quoted 1.73 for HOLDOUT; the entry's own published
+numbers give 1.82. A strict-quantile reconstruction of the HOLDOUT tercile
+gives range 1.7259, which is close to the review's figure — so the review's
+1.73 most likely reads a different tie-break variant than the one actually
+published here. Either number is 4×+ the +0.43 it was wrongly equated to, so
+this does not change the conclusion.) Non-monotone is the correct and
+operative finding on its own; it needed no borrowed "flatness" from a
+different item to make its case.
+
+`corr(\|spread_line\|, total) = -0.0032`, consistent with no usable
+relationship. The pre-kickoff-knowable conditioner gives nothing monotone
+here either; the same caution applies: an outcome-conditioned version would
+very likely look cleaner and would mean nothing.
 
 **6. Parity, EVAL, n=5,840.** Realised **P(M odd) = P(T odd) = 0.539384**,
 matching the 2026-09-08 entry's theorem-exact figure. The two INDEPENDENTLY
@@ -1131,18 +1309,39 @@ fitted marginals do not agree: margin's shipped (tilted) PMF gives its own
 odd-mass **mean 0.5333** (sd 0.0099) averaged over games at each game's own
 conditions, while total's flat (untilted — nothing has been fitted yet) PMF
 gives **mean 0.4999** (sd 0.00008, i.e. indistinguishable from the exactly-0.5
-an untilted symmetric discretisation should give). **Drift: +0.0334.** This is
-the concrete number behind the phase-status line "independently fitted PMFs
-generically disagree" — margin and total, fit separately, differ on parity by
-3.3 points, which is why the joint has to be built as `P(M) * P(T\|M)` and not
-by coupling two marginals that were each fit on their own.
+an untilted symmetric discretisation should give). **Drift: +0.0334** (all
+four figures re-verified directly).
+
+**CORRECTED: this is NOT evidence for "independently fitted PMFs generically
+disagree" — the total side has no fit to disagree with.**
+`total_distribution.py` exports only `flat_shape`; there is no fitted total
+`kappa` anywhere in this repo, so "the untilted total puts 0.4999 on odd
+against a realised 0.5394" is what the +0.0334 drift actually says — the
+total's parity tilt is unfitted, not that two fitted models disagree. The
+decomposition this drift was cited to support — parity equality holds by
+theorem, the floor argument is independent of it, and the joint therefore has
+to be `P(M) * P(T\|M)` rather than a coupling of two separately-fit marginals —
+is still the right architecture. This specific number is just not the
+evidence for it, and should not be quoted as though it were until a total
+tilt actually exists to disagree with something.
 
 **Net effect on the plan.** Every number here that has a probe counterpart
 (items 1, 3 and 4) came back LARGER than the probe reported, never smaller —
-the probe was not wrong about the mechanism, it was optimistic about its size,
-because a pick'em game is the one point in the space where the floor does the
-least work. Tasks 2–7 should size the correction the floor needs against the
-real-game-set numbers above, not the probe's.
+the probe was optimistic about the SIZE of the effect (not, as an earlier
+version of this entry claimed, because pick'em minimises the floor's bite —
+see the correction above, which is not monotone in \|spread\| and does not
+support that story). Tasks 2–7 should size the correction the floor needs
+against the real-game-set numbers above, not the probe's, and Task 4 in
+particular should treat the band-edge discontinuity above as a hazard rather
+than fit a smooth term through it.
+
+**Reproducibility.** All six of this entry's original numbers, and every
+corrected or added figure above, come from an uncommitted scratchpad script,
+consistent with the 2026-08-15 blend-weight-fit plan's own precedent for
+report-only measurement. Task 6's `scripts/nfl_joint_fit.py` driver is where
+this gap closes: it is the first COMMITTED script over this construction, and
+running it should reproduce every number in this entry without a fresh
+scratchpad each time.
 
 ### 2026-09-07 — the drought is 25 days, the digest was never silent, and on today's slate the stake floor is not the binding gate
 

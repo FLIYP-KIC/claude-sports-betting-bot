@@ -162,7 +162,8 @@ def _joint(reachable) -> dict[tuple[int, int], float]:
     for margin, p_margin in MARGIN_MARGINAL.items():
         kept = reachable(margin, totals)
         z = sum(TOTAL_MARGINAL[t] for t in kept)
-        assert z > 0.0, f"margin={margin} reaches no total in this fixture"
+        if z <= 0.0:
+            raise ValueError(f"margin={margin} reaches no total in this fixture")
         for t in kept:
             cells[(margin, t)] = p_margin * TOTAL_MARGINAL[t] / z
     return cells
@@ -178,8 +179,6 @@ def _corr_abs_margin_total(cells: dict[tuple[int, int], float]) -> float:
     cov = e_abs_m_t - e_abs_m * e_t
     var_m = e_abs_m2 - e_abs_m ** 2
     var_t = e_t2 - e_t ** 2
-    if cov == 0.0:
-        return 0.0
     return cov / math.sqrt(var_m * var_t)
 
 
