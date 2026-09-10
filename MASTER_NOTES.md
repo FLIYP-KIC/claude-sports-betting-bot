@@ -1013,6 +1013,137 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-09-09 — P3b-2 Task 1: across the real game set the lattice over-explains the dependence MORE than the probe found, not less
+
+**Measured by `analysis/nfl/joint.py` Task 1, using a throwaway script (not
+committed — see the PR).** The 2026-09-09 probe measured the two mechanical
+score-lattice constraints (parity, and the floor `total >= abs(margin)`) at a
+single neutral game. This re-measures all six numbers across the real game
+set, and every one of the three that has a probe counterpart (items 1, 3 and
+4) comes back LARGER — same sign, bigger magnitude — than "extend the single
+neutral game to the real slate unchanged" would have predicted.
+
+**Windows used, stated once here because every number below names which one it
+used:**
+
+| label | filter | seasons | n |
+|---|---|---|---|
+| EVAL | `backtest.total_games`, REG, weeks 2+ | 2002–2025 | **5,840** |
+| TUNE | same, excluding 2020 | 2016–2020 | **961** |
+| HOLDOUT | same | 2021–2025 | **1,279** |
+
+EVAL matches the filter the 2026-09-08 total-key-number entry used, so its
+`corr(|margin|, total) = 0.0745` is the same number, reproduced here as a
+sanity check (0.07446832737579392 both times).
+
+**Method for items 1, 3, 4 and 6 (the ones that need a joint, not just a
+count):** for each EVAL/TUNE game, the margin "mean" is that game's own
+`spread_line` and the total "mean" is its own `total_line` — pre-kickoff
+market values, not model predictions, because reproducing P2d's ratings here
+would mean re-running the state filter over 27 seasons of pbp for a
+report-only task. Item 5 explicitly authorises the market spread as a stand-in
+for "the model's `\|M\|`", and that is the same authorisation this leans on for
+the other three. The margin shape is `shape_fit.shipped_shape().shape_for
+(abs(spread_line))` — P3's FITTED, tilted shape — and the total shape is
+`total_distribution.flat_shape(sigma)` with `sigma` measured fresh on
+whichever window is in play (14.0459 on EVAL, matching the 2026-09-08 entry to
+four decimals; 14.0209 on TUNE), because no total tilt has been fitted yet —
+this is deliberately the FLAT joint the probe used. For each game the two
+independent PMFs are masked by `joint.lattice_cells` and the total side is
+renormalised PER MARGIN ROW, i.e. `P(M) * P(T\|M)`, exactly the construction
+P3b-2 builds for real. Reproducing the probe's own single game (mean margin
+0.0, `shipped_shape().shape_for(0.0)`, `flat_shape(13.7128)`, mean total
+45.1102) through this same code gives corr **0.09183** and drift **+0.60218**
+— matching the probe's 0.0918 and +0.6022, which is the check that the
+methodology here is the probe's, not a different one.
+
+**1. Lattice-implied corr(\|M\|, T), EVAL, n=5,840.** Computed per game (each
+game's own joint has a well-defined corr(\|M\|,T) over its own outcome space)
+and reported as a distribution across games: **mean 0.1169**, sd 0.0497,
+median 0.1093, range [0.0103, 0.3823]. Against the realised **0.0745** and the
+probe's single-game **0.0918**, the real measurement over-explains the
+dependence MORE than the probe did, not less. The pooled version (one 2-D
+histogram over every game, equal weight) gives 0.1150, close to the per-game
+mean — `corr(\|spread_line\|, total_line) = +0.0180` across games, so the
+between-game confound that pooling risks is negligible.
+
+**Why the probe understated it: a pick'em game minimises the floor's bite.**
+The probe's single game used mean margin 0.0, the one point where the floor
+`total >= abs(margin)` removes the least mass. Real games average
+`\|spread_line\| = 5.39` (median 4.0) — not a neutral game — so on a typical
+real game the floor truncates harder than it does at the probe's chosen point.
+
+**4. Total marginal drift, EVAL, n=5,840.** Per-game `E[T]_joint - total_line`:
+**mean +1.0371**, sd 0.6076, range [0.0507, 5.3134]. Against the probe's
+single-game **+0.6022**, the real number is **73% larger** — the same
+mechanism as item 1: the probe's neutral game was the least-affected point in
+the space, not a representative one.
+
+**2. Team-score key numbers — this repo's first measurement of them, EVAL,
+n=11,680 team-score draws (2 x 5,840 games), mean 22.3063, sd 10.2223:**
+
+| score | 0 | 3 | 10 | 7 | 17 | 13 | 6 | 24 | 27 | 14 | 23 | 21 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| freq | 1.224% | 2.098% | 5.068% | 2.765% | 6.824% | 4.666% | 1.849% | 6.318% | 5.676% | 3.570% | 4.623% | 3.527% |
+| lift | 3.39x | 3.20x | 2.68x | 2.17x | 2.00x | 1.81x | 1.69x | 1.64x | 1.62x | 1.27x | 1.19x | 0.91x |
+
+**They are strong, as the plan expected, and 0 and 3 individually EXCEED the
+margin's own headline \|3\| lift of 2.83x.** The total's best is 1.49x (44); a
+team score is much closer to the margin's regime than the total's. **1 is a
+hard zero** (0 of 11,680) and so, newly, is **4** (0 of 11,680; 2 occurs once,
+0.0086%) — both confirmed zero on the wider EVAL window too, not just the
+smaller TUNE one below.
+
+**3. Mass the FLAT joint puts on team scores unreached in TUNE, n=961 games
+(1,922 team-score draws).** Zero-occurrence scores in TUNE, `[0, 57]`: **{1, 2,
+4, 50, 56}**. 50 and 56 are a small-sample artifact of TUNE, not a structural
+zero — both occur in the wider EVAL window (3 and 9 times respectively), so
+they are reported separately rather than folded into the headline:
+
+| score | 1 | 2 | 4 | 50 | 56 |
+|---|---|---|---|---|---|
+| joint mass | 0.5622% | 0.6567% | 0.8866% | 0.1814% | 0.0460% |
+
+**Mass on the structural set {1, 2, 4}: 2.1055%. Including the two sparse-TUNE
+values: 2.3329%.** Both exceed the probe's single-game **1.9656%** on {1, 4,
+5} — a third disagreement in the same direction as items 1 and 4, for the same
+reason: TUNE's real games are not, on average, the probe's neutral one.
+
+**5. sigma(T \| \|M\| band), conditioner = `\|spread_line\|` (pre-kickoff,
+never the realised margin), by tercile:**
+
+| | T1 (low) | T2 | T3 (high) |
+|---|---|---|---|
+| EVAL, n=5,840 | n=1,946, \|spread\| in [0,3], **sd 14.1161** | n=1,947, [3,6.5], **sd 14.5301** | n=1,947, [6.5,27], **sd 13.4587** |
+| HOLDOUT, n=1,279 | n=426, [1,3], **sd 13.3251** | n=426, [3,6.5], **sd 14.6986** | n=427, [6.5,20.5], **sd 12.8767** |
+
+**Non-monotone on both windows** (rises then falls), range 13.46–14.53 on
+EVAL — flat in the same way P3b-1 already found for sigma(margin) by tercile
+of `total_line` (+0.43, flat). `corr(\|spread_line\|, total) = -0.0032`,
+consistent with no usable relationship. The pre-kickoff-knowable conditioner
+gives nothing monotone here either; the same caution applies: an
+outcome-conditioned version would very likely look cleaner and would mean
+nothing.
+
+**6. Parity, EVAL, n=5,840.** Realised **P(M odd) = P(T odd) = 0.539384**,
+matching the 2026-09-08 entry's theorem-exact figure. The two INDEPENDENTLY
+fitted marginals do not agree: margin's shipped (tilted) PMF gives its own
+odd-mass **mean 0.5333** (sd 0.0099) averaged over games at each game's own
+conditions, while total's flat (untilted — nothing has been fitted yet) PMF
+gives **mean 0.4999** (sd 0.00008, i.e. indistinguishable from the exactly-0.5
+an untilted symmetric discretisation should give). **Drift: +0.0334.** This is
+the concrete number behind the phase-status line "independently fitted PMFs
+generically disagree" — margin and total, fit separately, differ on parity by
+3.3 points, which is why the joint has to be built as `P(M) * P(T\|M)` and not
+by coupling two marginals that were each fit on their own.
+
+**Net effect on the plan.** Every number here that has a probe counterpart
+(items 1, 3 and 4) came back LARGER than the probe reported, never smaller —
+the probe was not wrong about the mechanism, it was optimistic about its size,
+because a pick'em game is the one point in the space where the floor does the
+least work. Tasks 2–7 should size the correction the floor needs against the
+real-game-set numbers above, not the probe's.
+
 ### 2026-09-07 — the drought is 25 days, the digest was never silent, and on today's slate the stake floor is not the binding gate
 
 Follow-up to the 2026-08-24 diagnosis on branch `claude/mlb-drought-diagnosis`.
