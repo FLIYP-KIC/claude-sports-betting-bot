@@ -1013,6 +1013,113 @@ run is verified green.**
 
 ## Measured facts
 
+### 2026-09-09 — P3b-2 Task 4: the joint beats a naive baseline on real scores, and a flat `|M|`-term beats a fitted one
+
+**Measured with a throwaway script (not committed — see the PR), following
+`scripts/nfl_total_fit.py`'s own route: `state.run_filter` + `qb.apply_to`
+for the margin (state+QB, matching the shipped `margin.MarginParams()`),
+`state.run_filter` alone for the total (state-only, matching the shipped
+`total.TotalParams()`). TUNE = 2016-2020 excl. 2020 (n=961 after exclusion,
+1,201 before), HOLDOUT = 2021-2025 (n=1,279 — matches `total.FITTED
+["holdout_n"]` exactly, confirming the window). Means are `margin.predict()`
+and `total.predict()` off the state ratings — never `spread_line` or
+`total_line` — read against the holdout exactly once.**
+
+**Q1 — calibration.** CRPS (points, lower better) of the model joint's
+`home_score`/`away_score` marginals (margin shape = `shape_fit.shipped_shape()
+.shape_for(|predicted margin|)`, total shape = `total_distribution.flat_shape`
+at the pooled sigma `fit_conditional_bands` fits on TUNE) against the
+TUNE-excl-2020 empirical team-score PMF (n=961 games, 1,922 team-score draws,
+support 0-57 — same window and count as the 2026-09-09 Task 1 entry's item 3):
+
+| | model | baseline (TUNE empirical PMF) | n |
+|---|---|---|---|
+| CRPS home | **5.4450** | 5.6750 | 1,279 |
+| CRPS away | **5.2373** | 5.5221 | 1,279 |
+
+The model beats the naive constant-PMF baseline on both sides, by 0.2300
+(home) and 0.2848 (away) points of CRPS. Sanity check against P3's own CRPS
+identity (`scoring.py`: CRPS ≈ 0.7071 × MAE-of-own-mean for a calibrated
+forecast): `total.FITTED["holdout_mae"]` is 10.5994, and 0.7071 × 10.5994 =
+7.494 against this run's own flat-total CRPS of 7.5883 (Q2 below) — same
+ballpark, as expected for a margin-plus-total joint rather than the pure
+total alone.
+
+PIT (10 bins, 1.0 = calibrated, `scoring.pit_histogram` + `distribution
+.cdf_bracket`):
+
+    home: [0.9428, 1.0335, 1.0332, 1.0467, 1.0032, 1.0958, 1.0294, 0.8318, 0.9787, 1.0049]
+    away: [0.9426, 0.9770, 0.9965, 1.1246, 1.1140, 0.9815, 0.9940, 0.9406, 1.0140, 0.9153]
+
+Both are close to flat around 1.0 with no consistent middle-heavy or
+edge-heavy pattern and no directional tilt — read as reasonably calibrated at
+n=1,279, the one bin worth flagging is home bin 8 (0.8318), a single low bin
+rather than a trend, plausibly sampling noise at this n.
+
+**Total marginal drift and unreachable-score mass, computed on the model's
+own joint across the holdout (n=1,279) — the SAME two quantities Task 1's
+Finding C measured on EVAL with market lines, recomputed here with model
+means as Task 4 requires:** drift (`joint.total_marginal_drift`) mean
+**+0.7985**, sd 0.3173, range [0.2564, 3.2636] — same sign and order of
+magnitude as Task 1's EVAL/market-line figure (mean +1.0371, sd 0.6076), a
+smaller mean consistent with the holdout's own smaller mean |predicted
+margin| than EVAL's mean |spread_line|. Unreachable-score mass (mass the
+model's joint puts on team scores that were zero-occurrence in the
+TUNE-excl-2020 histogram) mean **2.3146%**, sd 0.6931% — close to Task 1's
+own TUNE-window figure (2.1055% structural / 2.3329% including the two
+sparse-TUNE values), which is a second independent cross-check that both
+measurements are sound.
+
+**Q2 — does the `|M|`-term earn its place? NO — flat wins, as Finding B
+predicted.** `fit_conditional_bands` on TUNE gives pooled sigma **13.8290**
+and multipliers **(1.0292, 1.0206, 0.8950)** at edges (3.0, 7.0) — band 2
+(|predicted margin| >= 7) comes back BELOW 1.0, consistent with "a fitted
+term has little left to capture and may push negative to correct an
+overshoot." Scored once on HOLDOUT, CRPS of the game total
+(`joint.total_marginal`, `scoring.crps`):
+
+    flat    (pooled sigma everywhere) CRPS = 7.5883
+    fitted  (banded multipliers)      CRPS = 7.5939
+    fitted - flat = +0.00562 (fitted is WORSE)
+
+Flat beats fitted by 0.0056 points of CRPS, n=1,279. **Flat wins — this
+phase's result, not its failure**, and it is the expected outcome stated in
+advance: the lattice already accounts for the dependence between |M| and T,
+so a term with nothing real left to capture adds only fitting noise on top
+of the pooled sigma it starts from.
+
+**Band edges: reused from `shape_fit.shipped_shape()`'s own (3.0, 7.0)**
+rather than a fresh choice — Task 1's review measured the lattice-induced
+corr(|M|, T) inheriting a ~15% discontinuity at exactly this edge from the
+shipped margin shape's own non-monotone sigma (band 0's 17.5675 exceeds band
+1's 14.7325). Fitting a smooth term through a quantity that is neither
+monotone nor continuous at its own mode would be fitting against noise by
+construction; reusing the shipped shape's own seam at least does not invent
+a second discontinuity the margin side has nothing to match.
+
+**Guards, mutation-tested.** All 15 guards in `analysis/nfl/joint_fit.py`
+(the holdout refusal, the backwards-window check, the empty-stadium-season
+exclusion, the null-season check, the missing-column check, the thin-band
+check, the pooled- and band-level degenerate-residual checks, and
+`BandedConditional`'s five `__post_init__` checks plus `sigma_for`'s two)
+were deleted one at a time and the full suite re-run. All 15 were initially
+found load-bearing except four that showed decorative on a first pass — not
+because the checks themselves were wrong, but because the FIXTURES used to
+exercise them happened to trip a second, still-intact guard with an
+overlapping error message first (the missing-column fixture used a column
+`backtest.require_finite` also protects downstream; the "degenerate" fixture
+made every band degenerate at once, so the band-level guard masked the
+pooled one and vice versa; `sigma_for`'s NaN path had no test at all). Fixed
+by testing `season` missing specifically (the one column with no downstream
+protection), by isolating a fixture where only ONE band is degenerate while
+the pool is not (proven impossible in the other direction: pooled variance is
+the weighted average of within-band variances plus the between-band term, so
+a degenerate pool implies every band is also degenerate — the pooled guard
+can only ever fire when a band guard would have caught it too, kept anyway as
+defence in depth the way `pit_histogram`'s own unreachable isfinite check is
+kept), and by adding the missing NaN test. Re-run after the fixes: all 15
+KILLED.
+
 ### 2026-09-09 — P3b-2 Task 1: across the real game set the lattice over-explains the dependence MORE than the probe found, not less
 
 **Measured by `analysis/nfl/joint.py` Task 1, using a throwaway script (not

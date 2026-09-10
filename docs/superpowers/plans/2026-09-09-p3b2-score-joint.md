@@ -35,6 +35,19 @@ margin-mean-zero fixture cannot catch a `side` swap — did not depend on the
 false generalisation and is unchanged. The fragment below is the corrected
 text, so `plan_task_diff.py --task 3` still MATCHes.
 
+**Revised 2026-09-09, after Task 1's quality review:** the `fit_conditional_bands`
+docstring fragment in Task 4 originally cited `corr(|M|, T) = +0.0918` as the
+lattice-induced dependence — the probe's single-neutral-game number. Task 1
+measured this properly across the real game set and a quality review then
+corrected it further: the pooled figure is **+0.1150 as shipped** and
+**+0.1011 pooled with both marginals calibrated**, against a realised
+**+0.0745** (bootstrap sd 0.0127, 95% CI [0.0502, 0.0992]) — a gap of roughly
+**1.7-2.1 sigma**, marginal rather than settled. The fragment below is the
+corrected text, so `plan_task_diff.py --task 4` still MATCHes. The conclusion
+is unchanged and if anything stronger — the lattice over-explains the
+dependence either way — but "flat is expected to win" now rests on the real,
+honestly-uncertain number rather than the probe's.
+
 ---
 
 ## What this phase is, in one paragraph
@@ -435,9 +448,11 @@ def fit_conditional_bands(
     """Sigma multipliers for P(T | M), banded by |predicted margin|.
 
     THE NULL MODEL IS FLAT, AND FLAT IS EXPECTED TO WIN. The lattice constraint
-    alone induces corr(|M|, T) = +0.0918 in the probe of 2026-09-09, against a
-    realised +0.0745 — so a fitted term has nothing left to capture, and would
-    have to push NEGATIVE to correct an overshoot. Anything this finds that is
+    alone induces corr(|M|, T) = +0.1150 pooled as shipped (+0.1011 pooled,
+    both marginals calibrated) in Task 1's measurement across the real game
+    set, against a realised +0.0745 (bootstrap sd 0.0127) — a gap of roughly
+    1.7-2.1 sigma, so a fitted term has little left to capture, and may have
+    to push NEGATIVE to correct an overshoot. Anything this finds that is
     large and positive is a bug or an overfit, not a discovery.
 
     THE CONDITIONER IS THE PREDICTED MARGIN, NEVER THE REALISED ONE. This repo
