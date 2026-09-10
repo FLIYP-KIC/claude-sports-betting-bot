@@ -279,6 +279,25 @@ _ZERO_MASS_MARGIN_SHAPE = shape_fit.shipped_shape().shape_for(0.0)
 _ZERO_MASS_TOTAL_MEAN = 40.0
 _ZERO_MASS_TOTAL_SHAPE = total_distribution.flat_shape(4.0)
 
+# A DELIBERATELY TILTED TotalShape, for the review of 2026-09-09's finding
+# that every OTHER fixture in this file uses `total_distribution.flat_shape`,
+# so nothing anywhere exercises a non-flat `TotalShape` reaching `score_joint`
+# — a mutation replacing the `total_shape` argument that reaches `total_pmf`
+# with `TotalShape(sigma=ts.sigma, kappa=(1.0,)*KEY_SPAN)`, keeping dispersion
+# and discarding the tilt entirely, left the full 1,550-test suite green.
+# The lift figures are the ones `total_distribution.py`'s own module
+# docstring cites as measured (44 carries 1.41x, the top eight run
+# 1.16x-1.49x); no fitted kappa ships yet, so this is a synthetic profile
+# built to that same shape, not the shipped one.
+_TILTED_TOTAL_MEAN = 45.0
+_TILTED_TOTAL_KAPPA = tuple(
+    {44: 1.41, 37: 1.16, 41: 1.24, 47: 1.32, 51: 1.49}.get(total, 1.0)
+    for total in range(total_distribution.KEY_LOW, total_distribution.KEY_HIGH + 1)
+)
+_TILTED_TOTAL_SHAPE = total_distribution.TotalShape(
+    sigma=13.7128, kappa=_TILTED_TOTAL_KAPPA
+)
+
 
 def _reference_total_marginal_drift(margin_mean, margin_shape, total_mean,
                                     total_shape) -> float:
@@ -326,6 +345,13 @@ def test_score_joint_is_frozen():
 def test_score_joint_fields_are_tuples_not_lists():
     """The annotation says `tuple[int, ...]` / `tuple[float, ...]`; a list
     would be mutable in place despite the frozen dataclass wrapper.
+
+    THE CONTAINER CHECK ALONE DOES NOT ENFORCE THE ANNOTATION'S ELEMENT TYPE.
+    Changing ``(total + margin) // 2`` to ``(total + margin) / 2`` gives float
+    scores and still a tuple: ``24.0 % 2 == 0``, ``24.0 in {24}`` hashes
+    equal, and ``[24.0] == [24]``, so nothing else in this file would notice
+    (review of 2026-09-09). The `isinstance(..., int)` checks below are what
+    actually pin ``tuple[int, ...]`` rather than merely ``tuple``.
     """
     scores = joint.score_joint(
         _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
@@ -333,6 +359,8 @@ def test_score_joint_fields_are_tuples_not_lists():
     assert isinstance(scores.home, tuple)
     assert isinstance(scores.away, tuple)
     assert isinstance(scores.probs, tuple)
+    assert all(isinstance(value, int) for value in scores.home)
+    assert all(isinstance(value, int) for value in scores.away)
 
 
 def test_score_joint_probabilities_sum_to_one():
@@ -408,10 +436,16 @@ def test_score_joint_away_scores_are_never_negative():
 
 
 def test_score_joint_every_cell_satisfies_the_floor():
-    """``home - away`` reconstructed from every cell must satisfy
-    ``home + away >= |home - away|`` — the floor, checked against the
-    RECONSTRUCTED total and margin, not against whatever `score_joint` used
-    internally to build the cell.
+    """``home + away >= abs(home - away)`` is ALGEBRAICALLY EQUIVALENT to
+    ``home >= 0 and away >= 0`` — expand ``|home - away|`` by cases and the
+    two reduce to the same inequality (confirmed against 200,000 random
+    non-negative pairs, 0 violations, review of 2026-09-09).
+    `test_score_joint_home_scores_are_never_negative` and
+    `test_score_joint_away_scores_are_never_negative`, immediately above,
+    already assert exactly that via ``min(scores.home) >= 0`` and
+    ``min(scores.away) >= 0``. This is a THIRD phrasing of the same check, not
+    an independent one — kept because it matches the floor's own statement in
+    `lattice_cells`' docstring, not because it adds coverage those two lack.
     """
     scores = joint.score_joint(
         _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
@@ -421,15 +455,29 @@ def test_score_joint_every_cell_satisfies_the_floor():
 
 
 def test_score_joint_every_cell_satisfies_parity():
-    """``home + away`` and ``home - away`` must share parity for every cell —
-    true by arithmetic identity (``2*home``), so a failure here means `home`
-    or `away` was computed from mismatched total/margin values.
+    """``(home + away) % 2 == (home - away) % 2`` is an ARITHMETIC IDENTITY,
+    not an assertion about `score_joint`: their difference is ``2*away``, so
+    it holds for ANY (home, away) pair, related to a margin/total or not.
+    200,000 random integer pairs in [-500, 500] found 0 violations, and
+    swapping `scores.home` / `scores.away` for integers entirely unrelated to
+    any margin or total still passed the original form of this test (review
+    of 2026-09-09) — it cannot fail. `scoring.odd_fraction`'s docstring
+    records the identical trap being caught by a mutation sweep on
+    2026-09-08.
+
+    The FALSIFIABLE form compares against something EXTERNAL to the cell
+    instead: the set of margins the joint's own cells reconstruct to must
+    equal the set `margin_pmf` gives positive mass to — not a superset a
+    stray extra margin could add, and not a subset a dropped one could leave.
     """
     scores = joint.score_joint(
         _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _FLOOR_TOTAL_MEAN, _FLOOR_TOTAL_SHAPE
     )
-    for home, away in zip(scores.home, scores.away):
-        assert (home + away) % 2 == (home - away) % 2
+    expected_margins, _ = distribution.margin_pmf(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE
+    )
+    actual_margins = {home - away for home, away in zip(scores.home, scores.away)}
+    assert actual_margins == set(expected_margins)
 
 
 def test_score_joint_every_cell_total_is_a_lattice_cell_of_its_own_margin():
@@ -532,6 +580,64 @@ def test_total_marginal_is_not_total_pmf():
     assert joint_totals != plain_totals or any(
         abs(a - b) > 1e-6 for a, b in zip(joint_probs, plain_probs)
     )
+
+
+def test_score_joint_conditional_within_a_row_is_proportional_to_total_pmf():
+    """PINS `total_pmf` AS THE SINGLE SOURCE OF TRUTH FOR THE TOTAL'S SHAPE —
+    the claim `score_joint`'s own docstring makes, and nothing before this
+    test exercised: every other fixture in this file uses
+    `total_distribution.flat_shape`, so a mutation that swaps the
+    `total_shape` reaching `total_pmf` for
+    `TotalShape(sigma=ts.sigma, kappa=(1.0,)*KEY_SPAN)` — keeping dispersion,
+    discarding the entire key-number tilt — left the full 1,550-test suite
+    green (review of 2026-09-09).
+
+    WITHIN ONE MARGIN ROW, ``P(T=t | M=m)`` must be exactly `total_pmf`'s own
+    probabilities at the reachable totals, renormalised — nothing else, and
+    in particular not flattened. That means
+    ``p(cell) / p_margin == total_pmf[t] / sum(total_pmf[t'] for reachable t')``
+    for every reachable total in every row, checked here against
+    `_TILTED_TOTAL_SHAPE` rather than the flat shape every other test in this
+    file builds its joint from.
+
+    Rows where `margin_pmf` gives the margin exactly 0.0 probability (the
+    deep tail, where the float underflows to zero) are skipped: the ratio is
+    0/0 there, which is undefined rather than wrong.
+    """
+    scores = joint.score_joint(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE, _TILTED_TOTAL_MEAN, _TILTED_TOTAL_SHAPE
+    )
+    totals, total_probs = total_distribution.total_pmf(
+        _TILTED_TOTAL_MEAN, _TILTED_TOTAL_SHAPE
+    )
+    total_lookup = dict(zip(totals, total_probs))
+    margins, margin_probs = distribution.margin_pmf(
+        _FLOOR_MARGIN_MEAN, _FLOOR_MARGIN_SHAPE
+    )
+    p_margin = dict(zip(margins, margin_probs))
+
+    rows: dict[int, list[tuple[int, float]]] = {}
+    for home, away, prob in zip(scores.home, scores.away, scores.probs):
+        rows.setdefault(home - away, []).append((home + away, prob))
+
+    checked = 0
+    tilted_totals_seen = 0
+    for margin, cells in rows.items():
+        if p_margin[margin] == 0.0:
+            continue
+        reachable = [total for total, _ in cells]
+        row_mass = math.fsum(total_lookup[total] for total in reachable)
+        for total, prob in cells:
+            expected_ratio = total_lookup[total] / row_mass
+            actual_ratio = prob / p_margin[margin]
+            assert actual_ratio == pytest.approx(expected_ratio, rel=1e-9)
+            checked += 1
+            if total in (44, 37, 41, 47, 51):
+                tilted_totals_seen += 1
+
+    # Not vacuous: the tilted totals must actually appear in what was checked.
+    assert checked > 0
+    assert tilted_totals_seen > 0
 
 
 def test_score_joint_totals_reachable_at_an_odd_margin_match_lattice_cells_exactly():

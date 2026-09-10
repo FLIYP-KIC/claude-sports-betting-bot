@@ -65,11 +65,25 @@ class ScoreJoint:
     disagree, and nothing anywhere says so.
 
     So the invariant that is TESTED is `margin_marginal()` reproducing
-    `margin_pmf` to 1e-12. It is not vacuous: it fails on a conditional
-    renormalised over the wrong axis, on the floor applied to the margin rather
-    than the total, and on a parity test written against 0 rather than against
-    the margin. The probe of 2026-09-09 reached 1.08e-19, so the tolerance is
-    seven orders of magnitude looser than the achievable error.
+    `margin_pmf` to 1e-12. REVISED 2026-09-09: an earlier version of this
+    docstring claimed the invariant also fails on the floor applied to the
+    margin rather than the total, and on a parity test written against 0
+    rather than against the margin. Measured, it does not — it PASSES both
+    unchanged. The reason is general: per-row renormalisation forces every
+    margin row to sum to exactly `p_margin` BY CONSTRUCTION, for ANY
+    reachability rule that leaves the row with positive mass, so the
+    invariant is blind to the reachability rule and to the conditional's
+    shape entirely. It sees only two classes of bug — normalisation that is
+    not per-row, and a home/away derivation that does not invert to the
+    margin. Measured 2026-09-09: a conditional renormalised over the wrong
+    axis moves the margin marginal by 0.04-0.07, against a baseline of
+    1e-18 / 1e-19 — the one failure mode this invariant actually catches.
+    The other two are caught elsewhere, by
+    `test_score_joint_every_cell_total_is_a_lattice_cell_of_its_own_margin`
+    and the odd-margin trap, not by this one. The probe of 2026-09-09 reached
+    1.08e-19 on the correct implementation, so the tolerance is seven orders
+    of magnitude looser than the achievable error — for the mode it does
+    catch.
 
     THERE IS NO LINE FIELD AND NO MARKET FIELD. A joint handed a book's number
     has nowhere to put it.
@@ -119,10 +133,11 @@ def score_joint(
         mass = math.fsum(total_lookup[total] for total in reachable)
         if not mass > 0.0:
             raise ValueError(
-                f"margin={margin} reaches no total with positive mass, at "
-                f"margin_mean={margin_mean!r}, total_mean={total_mean!r}. "
-                "Dividing by that mass would produce NaN or an infinity that "
-                "still sums to something and still reads like a distribution."
+                f"margin={margin} (P(M={margin})={p_margin!r}) reaches no "
+                f"total with positive mass, at margin_mean={margin_mean!r}, "
+                f"total_mean={total_mean!r}. Dividing by that mass would "
+                "produce NaN or an infinity that still sums to something and "
+                "still reads like a distribution."
             )
         for total in reachable:
             homes.append((total + margin) // 2)
@@ -178,6 +193,18 @@ def total_marginal_drift(scores: ScoreJoint, given_mean: float) -> float:
     quantity as `total_pmf`'s own truncation-at-zero drift, which is smaller and
     already recorded in `total_distribution.expected_total`; this measures the
     combination the joint actually produces.
+
+    THAT SIGN IS NOT UNCONDITIONAL. True across every realistic NFL combination
+    measured (Task 1's game set: min +0.0378 across 459 combinations), it flips
+    negative once `total_mean` climbs into the 70s, where `total_pmf`'s
+    truncation at the UPPER support edge (`total_distribution.TOTAL_SUPPORT`)
+    outweighs the floor's own upward push. Measured on the probe fixture
+    (margin_mean=0.0, `shipped_shape().shape_for(0.0)`, `flat_shape(13.7128)`):
+    the sign flips between total_mean 73 and 74, and the drift is -0.0658 at
+    80, -1.9288 at 100 and -10.6618 at 120. Unreachable for NFL as a MEAN —
+    the record total is 106, but a mean forecast of 80 is not a thing this
+    model or any market produces — stated so a caller who does feed this an
+    out-of-domain mean does not read the sign as a bug.
     """
     totals, probs = total_marginal(scores)
     return expected_total(totals, probs) - given_mean

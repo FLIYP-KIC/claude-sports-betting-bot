@@ -11,6 +11,19 @@ under the test-count rule, and this plan was nearly written against one.
 **Inherits, and does not refit:** P3's `margin_pmf` + `shape_fit.shipped_shape()`,
 P3b-1's `total_pmf` + `total.FITTED`, `scoring.py` (generic), `fit.assert_disjoint`
 
+**Revised 2026-09-09, after Task 2's quality review:** the `ScoreJoint`
+docstring fragment below originally claimed its margin-marginal invariant
+fails on three failure modes. Measured, it fails on only one — a conditional
+renormalised over the wrong axis. Per-row renormalisation makes the margin
+marginal correct BY CONSTRUCTION for any reachability rule and any
+conditional shape, so a floor applied to the margin instead of the total, and
+a parity test written against 0 instead of against the margin, both pass the
+invariant unchanged; they are caught by other tests in the same file, not by
+this one. The fragment below is the corrected text, so `plan_task_diff.py
+--task 2` still MATCHes; the review also added one new test (Task 2's count
+below already includes it) pinning `total_pmf` as the source of truth for the
+total's tilt — nothing had exercised a non-flat `TotalShape` before.
+
 ---
 
 ## What this phase is, in one paragraph
@@ -281,11 +294,25 @@ class ScoreJoint:
     disagree, and nothing anywhere says so.
 
     So the invariant that is TESTED is `margin_marginal()` reproducing
-    `margin_pmf` to 1e-12. It is not vacuous: it fails on a conditional
-    renormalised over the wrong axis, on the floor applied to the margin rather
-    than the total, and on a parity test written against 0 rather than against
-    the margin. The probe of 2026-09-09 reached 1.08e-19, so the tolerance is
-    seven orders of magnitude looser than the achievable error.
+    `margin_pmf` to 1e-12. REVISED 2026-09-09: an earlier version of this
+    docstring claimed the invariant also fails on the floor applied to the
+    margin rather than the total, and on a parity test written against 0
+    rather than against the margin. Measured, it does not — it PASSES both
+    unchanged. The reason is general: per-row renormalisation forces every
+    margin row to sum to exactly `p_margin` BY CONSTRUCTION, for ANY
+    reachability rule that leaves the row with positive mass, so the
+    invariant is blind to the reachability rule and to the conditional's
+    shape entirely. It sees only two classes of bug — normalisation that is
+    not per-row, and a home/away derivation that does not invert to the
+    margin. Measured 2026-09-09: a conditional renormalised over the wrong
+    axis moves the margin marginal by 0.04-0.07, against a baseline of
+    1e-18 / 1e-19 — the one failure mode this invariant actually catches.
+    The other two are caught elsewhere, by
+    `test_score_joint_every_cell_total_is_a_lattice_cell_of_its_own_margin`
+    and the odd-margin trap, not by this one. The probe of 2026-09-09 reached
+    1.08e-19 on the correct implementation, so the tolerance is seven orders
+    of magnitude looser than the achievable error — for the mode it does
+    catch.
 
     THERE IS NO LINE FIELD AND NO MARKET FIELD. A joint handed a book's number
     has nowhere to put it.
