@@ -29,6 +29,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .distribution import MarginShape, margin_pmf
+from .team_score import TeamScoreShape
 from .total_distribution import TotalShape, expected_total, total_pmf
 
 
@@ -208,3 +209,58 @@ def total_marginal_drift(scores: ScoreJoint, given_mean: float) -> float:
     """
     totals, probs = total_marginal(scores)
     return expected_total(totals, probs) - given_mean
+
+
+def tilt_team_scores(scores: ScoreJoint, shape: TeamScoreShape) -> ScoreJoint:
+    """``scores`` with `shape` applied to each cell, renormalised WITHIN each
+    margin row — never globally.
+
+    THE TWO WAYS TO APPLY A TEAM-SCORE TILT ARE NOT EQUIVALENT, and only one
+    of them may relax the margin-marginal invariant Task 2 established. A
+    tilt applied to every cell and then renormalised OVER THE WHOLE JOINT
+    changes how much mass each margin row keeps relative to the others —
+    home=17/away=0 (margin +17, a common score) and home=10/away=7 (margin
+    +3, also common) draw different `kappa(home) * kappa(away)` products, so
+    a global renormalisation redistributes mass BETWEEN rows, and
+    `margin_marginal(scores)` stops reproducing `margin_pmf`. That is
+    precisely the invariant `score_joint`'s own docstring says may not be
+    relaxed for this task under any circumstance.
+
+    Renormalising WITHIN each row instead cannot move mass between rows at
+    all: every row's total is fixed at whatever `score_joint` already gave
+    it (`p_margin` for that margin, by construction — see `score_joint`'s own
+    per-row renormalisation, which this mirrors one level up), and only the
+    SHAPE of each row changes. `margin_marginal` is therefore preserved
+    EXACTLY, to floating-point tolerance, for ANY `TeamScoreShape` that
+    leaves every row with positive mass — the same argument `ScoreJoint`'s
+    own docstring makes about the reachability rule being invisible to that
+    invariant, one level further from where it is generated.
+
+    ``kappa(home) * kappa(away)``, not one team's score alone: BOTH scores in
+    a cell are team scores, and a shape that only read one side would need a
+    field to say which — the field `TeamScoreShape` does not carry, by the
+    same leak-guard argument as its own docstring.
+    """
+    rows: dict[int, list[int]] = {}
+    for index, (home, away) in enumerate(zip(scores.home, scores.away)):
+        rows.setdefault(home - away, []).append(index)
+
+    tilted_probs = [0.0] * len(scores.probs)
+    for margin, indices in rows.items():
+        row_mass = math.fsum(scores.probs[i] for i in indices)
+        tilted = [
+            scores.probs[i] * shape.multiplier(scores.home[i])
+            * shape.multiplier(scores.away[i])
+            for i in indices
+        ]
+        tilted_mass = math.fsum(tilted)
+        if not tilted_mass > 0.0:
+            raise ValueError(
+                f"margin={margin} tilts to zero mass under this "
+                "TeamScoreShape. Renormalising by dividing by that mass "
+                "would produce NaN or an infinity that still sums to "
+                "something and still reads like a distribution."
+            )
+        for index, value in zip(indices, tilted):
+            tilted_probs[index] = value * row_mass / tilted_mass
+    return ScoreJoint(home=scores.home, away=scores.away, probs=tuple(tilted_probs))

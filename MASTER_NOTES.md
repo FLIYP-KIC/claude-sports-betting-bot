@@ -1009,7 +1009,7 @@ Root entrypoint shims (`run_daily.py` → `src.cli`) exist so the five plists ke
 through the restructure. Shims are deleted only after plists are updated **and a scheduled
 run is verified green.**
 
-### `fit_conditional_bands` (and its two shipped siblings) will fit on pure holdout data if handed it
+### `fit_conditional_bands` (and its three shipped siblings) will fit on pure holdout data if handed it
 **Owed by:** Task 6 (the total driver), wherever it decides whether the
 default `holdout` argument gets bypassed or not
 
@@ -1028,9 +1028,214 @@ the leak check. Not fixed here — deferred to wherever Task 6's driver
 resolves the same question for the two functions this one copied the
 pattern from.
 
+**ADDED 2026-09-09, P3b-2 Task 5:** `team_score_fit.fit_team_tilt` copies
+the identical structural pattern (and therefore the identical hole) from
+`joint_fit.fit_conditional_bands` — a caller who passes a wrong-but-disjoint
+`holdout` argument sails through unfitted. A fourth function with the same
+gap, not a new one; still owed to wherever Task 6's driver resolves it for
+the others.
+
 ---
 
 ## Measured facts
+
+### 2026-09-09 — P3b-2 Task 5: the team-score tilt is BUILT (the gate fired 9x over) and REJECTED on held-out CRPS (the improvement is not distinguishable from noise)
+
+**The gate fired.** Task 4 measured the flat joint placing 2.3146% of its
+holdout team-score mass on values that occurred zero times in the tuning
+window — nine times the pre-registered 0.25% threshold. Built per the plan:
+`analysis/nfl/team_score.py` (`TeamScoreShape`, the leak-guarded kappa
+profile), `analysis/nfl/team_score_fit.py` (`fit_team_tilt`, TUNE-only),
+`joint.tilt_team_scores` (applies the shape to a `ScoreJoint`, per margin
+row).
+
+**Measured with a throwaway script (not committed — see the PR), reusing
+probe2's cached TUNE/HOLDOUT price frames from Task 4's own run the same
+day: `state.run_filter` + `qb.apply_to` for the margin, `state.run_filter`
+alone for the total, means from `margin.predict()`/`total.predict()` off the
+state ratings — never `spread_line` or `total_line`. TUNE = 2016-2020 excl.
+2020 (n=961), HOLDOUT = 2021-2025 (n=1,279, read once). `total_shape` is
+Task 4's own winning choice: FLAT, pooled sigma 13.8290 from
+`joint_fit.fit_conditional_bands(tune)` (matches Task 4's own figure
+exactly, confirming the same tuning frame).**
+
+**The domain, KEY_LOW=0..KEY_HIGH=48.** Over EVAL (`backtest.total_games`,
+2002-2025, n=5,840 games, 11,680 team-score draws, mean 22.3063, sd 10.2219
+— reproduces Task 1's headline numbers to 4 decimals): 42 of the 49 scores
+in 0..48 carry at least 30 draws (the same absolute threshold
+`total_distribution.py` used for totals, carried over rather than
+re-derived; team-score draws run 2x a game count so it is a slightly looser
+bar here). `count(1)=0` (structural — no NFL sequence sums to 1), `count(4)=0`
+even across the full 11,680-draw EVAL window (legal — reachable via 2+2 —
+but never once drawn in this record; `count(2)=1`, `count(5)=5` confirm
+safeties do occur), matching Task 1's own item 2 finding exactly.
+
+**The fit** (`fit_team_tilt`, shrinkage 0.10 reused from
+`shape_fit.KAPPA_SHRINKAGE`, `kappa(s) = (o + shrinkage*e) / (e*(1+shrinkage))`
+against the flat joint's own per-game expected team-score marginal, pooled
+home+away): score 1 forced to exactly 0.0 by `TeamScoreShape`'s own
+structural guard, never entering the formula. A sample of the fitted profile
+(TUNE, n=961 games / 1,922 team-score draws):
+
+| score | 0 | 2 | 3 | 4 | 5 | 6 | 7 | 10 | 13 | 14 | 17 | 21 | 23 | 24 | 27 | 48 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| observed | 24 | 0 | 30 | 0 | 2 | 30 | 42 | 95 | 69 | 59 | 126 | 69 | 93 | 134 | 114 | 20 |
+| expected | 8.00 | 11.23 | 13.24 | 15.49 | 18.00 | 20.82 | 23.98 | 35.00 | 47.75 | 52.23 | 64.47 | 74.75 | 75.54 | 75.00 | 68.47 | 22.03 |
+| kappa | 2.82 | 0.09 | 2.15 | 0.09 | 0.19 | 1.40 | 1.68 | 2.56 | 1.40 | 1.12 | 1.87 | 0.93 | 1.21 | 1.72 | 1.60 | 0.92 |
+
+Score 4 — unobserved, legal — comes back at exactly
+`shrinkage/(1+shrinkage) = 0.0909`, the shrinkage floor every never-drawn
+legal score converges to regardless of its own expected mass, and strictly
+positive as the plan requires. Score 2 (also unobserved in TUNE, count 0)
+gets the same 0.0909. Score 5, drawn only twice against an expectation of
+18, is the tilt's strongest DOWNWARD correction (kappa 0.19) — the flat
+model over-predicts it, and the fit pulls it down rather than merely adding
+lift everywhere.
+
+**The margin-marginal invariant holds to 1.388e-17** (max
+`|margin_marginal(flat) − margin_marginal(tilted)|`, over every one of the
+1,279 holdout games, `_varied_team_shape`-style non-flat kappa) — six orders
+of magnitude inside the required 1e-12, and the SAME order of magnitude Task
+2 achieved (1.08e-19) for the analogous invariant one level down. Per-row
+renormalisation (`joint.tilt_team_scores`) preserves it by construction, as
+argued in the module docstring and confirmed here on real data rather than
+only on fixtures.
+
+**CRPS, HOLDOUT (n=1,279), flat vs tilted, home and away, against the
+TUNE-excl-2020 empirical team-score PMF baseline** (Task 4's own figures,
+reproduced bit-for-bit as the "flat" row here, confirming the same joint
+construction):
+
+| | flat | tilted | baseline (TUNE empirical PMF) |
+|---|---|---|---|
+| CRPS home | 5.4450 | **5.4413** | 5.6750 |
+| CRPS away | 5.2373 | **5.2341** | 5.5221 |
+
+Tilted beats flat on the RAW POINT ESTIMATE on both sides — home by
+0.00376, away by 0.00320. **Neither difference survives a confidence
+interval.** Paired t-test and 20,000-resample bootstrap of the per-game
+`tilted − flat` CRPS difference:
+
+    HOME  tilted-flat = -0.00376  se 0.00582  t=-0.646
+          bootstrap 95% CI [-0.01520, +0.00758]   P(sign flip) = 0.256
+    AWAY  tilted-flat = -0.00320  se 0.00581  t=-0.550
+          bootstrap 95% CI [-0.01451, +0.00834]   P(sign flip) = 0.292
+
+Both CIs straddle zero and both |t| < 1. Task 4's own review found its
+comparable finding ("flat wins by 0.0056", P(sign flip)=0.127, "one resample
+in eight reverses the winner") already too weak to call a result; THIS
+comparison is weaker still on every axis — smaller point estimate (0.0038 /
+0.0032 vs 0.0056), smaller |t|, and roughly one resample in FOUR reverses
+the sign rather than one in eight. Task 4's own review also measured this
+exact test's power: it cannot see an effect below roughly 0.01 CRPS, and
+both of this task's point estimates sit inside that floor.
+
+**PIT (10 bins, 1.0 = calibrated), flat vs tilted:**
+
+    home flat   [0.943, 1.034, 1.033, 1.047, 1.003, 1.096, 1.029, 0.832, 0.979, 1.005]
+    home tilted [0.898, 1.008, 0.965, 1.059, 1.010, 1.058, 1.017, 0.910, 1.019, 1.056]
+    away flat   [0.943, 0.977, 0.997, 1.125, 1.114, 0.982, 0.994, 0.941, 1.014, 0.915]
+    away tilted [0.931, 0.929, 0.918, 1.092, 1.169, 0.971, 0.948, 0.993, 1.060, 0.989]
+
+Both stay close to flat around 1.0 with no consistent middle- or edge-heavy
+pattern either way; the tilt visibly softens home bin 8 (0.832 → 0.910,
+Task 4 flagged this as the one bin worth watching) but otherwise reshuffles
+individual bins without a systematic direction — consistent with "no
+detectable calibration difference at this n", not with a clean win.
+
+**Unreachable-score mass, before and after.** Task 4 measured the FLAT
+joint's own holdout figure at mean 2.3146% (sd 0.6931%) — the number that
+fired the gate. On the TILTED holdout joint, pooled home+away, per game:
+
+| | structural {1, 2, 4} | incl. sparse-TUNE {1, 2, 4, 50, 56} |
+|---|---|---|
+| mean | 0.1354% | 0.3213% |
+| sd | 0.0415% | 0.1065% |
+
+A roughly 7x (structural) to 7x (full set) reduction from the flat joint's
+2.3146% — the tilt visibly fixes the defect the gate was built to catch,
+even though that fix does not show up as a significant CRPS improvement
+(CRPS averages over the WHOLE distribution and is a low-power instrument for
+a correction concentrated on a handful of low-mass cells — the same argument
+`distribution.py`'s own key-number entry makes: "shrinkage 0 -> 1.0 moves
+holdout CRPS by 0.0002 and holdout P(|margin| = 3) by 2.3 points").
+
+**VERDICT: REJECTED against the pre-registered second limb** ("ship it iff
+it improves held-out team-score CRPS"). The point estimate favours the tilt
+on both sides, but the improvement is not statistically distinguishable
+from zero at n=1,279 — the same standard Task 4 applied to keep its own
+`|M|`-term out, applied here with the sign of the point estimate reversed
+and the evidence weaker on every measured axis. Built-and-rejected, per the
+plan's own second limb, recorded the way the pace term was in `total.py`:
+the code exists, is tested, and is not wired into any pricing path.
+`analysis/nfl/team_score.py` and `team_score_fit.py` are new, standalone
+modules; nothing in `joint_markets.py` or `markets.py` calls them.
+
+**The plan's own text was self-contradictory as written** (apply the tilt
+"to the joint's cells and renormalised", which "necessarily perturbs the
+margin marginal", while also saying that invariant "is not relaxed... under
+any circumstance") — resolved, per the plan's own closing sentence ("a tilt
+that cannot hold it is a tilt that must be applied to the conditional
+instead"), by renormalising WITHIN each margin row rather than globally.
+This is not a new discovery — `score_joint` itself already renormalises
+`P(T|M)` the same way for the identical reason — but it is the one place in
+Task 5's own text that needed resolving before any code could be written,
+and it is recorded here because a later reader hitting the same sentence
+should not have to re-derive the resolution.
+
+**Score 1 vs score 4, structurally distinct, not by convention.** `kappa[
+key_index(1)]` must be EXACTLY 0.0 in every `TeamScoreShape`
+`__post_init__` can construct — not a fitted value, a THEOREM the object
+enforces on itself. Every OTHER legal score (4 included) must be STRICTLY
+POSITIVE, a guard TIGHTER than `TotalShape`'s own (which permits an
+individual fitted 0.0). Proven load-bearing directly:
+`fit_team_tilt(frame, total_shape, shrinkage=0.0)` on a fixture where a
+legal score is never drawn RAISES via this exact guard (score 4's raw MLE
+ratio at zero shrinkage is 0/e = 0.0 exactly) — nonzero shrinkage is not a
+tuning nicety, it is what keeps `fit_team_tilt` from ever being able to
+construct an invalid shape at all.
+
+**Mutation-tested: 13 guards found across the three new modules
+(`team_score.py`'s `TeamScoreShape.__post_init__`, `team_score_fit.py`'s
+`fit_team_tilt`, `joint.py`'s new `tilt_team_scores`).** 11 killed cleanly
+and in isolation. 2 are REDUNDANT WITH A DOWNSTREAM GUARD, the way
+`joint_fit.py`'s pooled-residual guard is — deleting either leaves the
+suite non-green (a test still fails), just via a DIFFERENT message than the
+deleted guard's own, so neither is decorative in the "suite stays green"
+sense, but neither is doing unique work either:
+
+  * `TeamScoreShape`'s general "kappa < 0.0" check is subsumed by the two
+    loops beside it (a negative value AT the impossible index still trips
+    "not exactly 0.0"; a negative value at any OTHER index still trips "must
+    carry strictly positive probability" — between the two, every index is
+    covered).
+  * `fit_team_tilt`'s shrinkage finiteness/non-negativity check is subsumed
+    by `TeamScoreShape`'s own guards one call later (a bad shrinkage
+    produces a NaN or negative `kappa` entry, which construction then
+    refuses) — found because an initial test used a regex loose enough
+    (`match="finite"`) to pass against EITHER guard's message; tightened to
+    `match="shrinkage=nan"`, which only `fit_team_tilt`'s own message
+    contains, to make the mutation sweep actually discriminating.
+
+Both are KEPT, honestly, for message specificity rather than defence in
+depth — documented in place in both modules, matching how `joint_fit.py`'s
+own mutation 07 was resolved.
+
+**What the plan got wrong.** The plan's example table (0, 3, 10, 7, 17, 13,
+6, 24, 27, 14, 23, 21) cited lift against a Normal fit to the team-score
+mean/sd as though it were the sizing input; this fit does not use that
+baseline at all — Task 1's own review flagged the Normal-vs-local-window
+lift as baseline-sensitive by about 30%, and the plan's own text said "fit
+it, and let the fit decide" rather than sizing off the Normal lift. The fit
+built here uses the FLAT JOINT's own per-game expected marginal as the
+baseline instead (a game-specific, not pooled-Normal, reference), which is
+a different and more defensible choice than either baseline the plan or its
+review discussed — recorded because a future reader comparing this fit's
+kappa values against the plan's own lift table will otherwise expect them
+to roughly match, and they do not (e.g. plan/Task 1 lift for score 0 is
+3.39x against a Normal; this fit's kappa for score 0 is 2.82x against the
+flat joint's own prediction, which already carries some of that key-number
+shape via the margin's shipped tilt).
 
 ### 2026-09-09 — P3b-2 Task 4: the joint beats a naive baseline on real scores, and a flat `|M|`-term beats a fitted one
 
