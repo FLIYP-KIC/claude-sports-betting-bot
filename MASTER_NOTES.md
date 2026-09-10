@@ -20,6 +20,101 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-09-10 — P3b-2: the joint is calibrated, both fitted terms were rejected, and the phase's real lesson is about claims rather than code
+
+Implements [the P3b-2 plan](docs/superpowers/plans/2026-09-09-p3b2-score-joint.md),
+seven tasks, **1,514 → 1,645 tests**. PR #41.
+
+**WHAT SHIPPED.** `P(home_score, away_score)` as `P(M) · P(T|M)` on the
+parity-and-floor lattice (`analysis/nfl/joint.py`), team totals and alternate
+totals as one cut of it (`joint_markets.py`), and a driver that regenerates
+every figure (`scripts/nfl_joint_fit.py`). **Nothing is priced, scheduled or
+staked** — that is P4.
+
+**THE P3b PLAN NAMED ONE MECHANICAL CONSTRAINT AND THERE ARE TWO.** Parity
+(`T + M = 2·home`) was recorded. The floor — `T ≥ |M|`, because both scores are
+non-negative, so a 30-point win cannot happen in a 20-point game — was not, and
+it is the one with teeth: parity halves the support symmetrically, the floor
+truncates asymmetrically and therefore MOVES the conditional, by **+0.7985**
+points of expected total across the holdout.
+
+**THE MARGIN–TOTAL DEPENDENCE IS A LATTICE ARTIFACT, NOT SIGNAL.** Imposing
+both constraints on independent marginals induces pooled `corr(|M|, T) =
+0.1042` against a realised **0.0625** on the same games. The lattice
+OVER-explains what is there. A fitted `|M|`-term therefore has nothing to
+capture, which is what the holdout then said.
+
+**THE JOINT IS CALIBRATED.** Held out n=1,279, scored once: team-score CRPS
+**5.4450 home / 5.2373 away** against a tuning-window empirical constant's
+5.6750 / 5.5221, paired **t = +4.51 / +5.77**, PIT flat in both directions. The
+baseline is not sandbagged — the *oracle* constant, the holdout's own empirical
+PMF, scores 5.6809 / 5.5128.
+
+**BUT "BEATS A CONSTANT" IS NECESSARY, NOT SUFFICIENT, AND THAT IS THE MOST
+IMPORTANT SENTENCE HERE.** No free feed carries team-total lines, so a constant
+is the ONLY bar available. P3b-1's own total mean — which feeds this joint —
+loses to the market by 0.29 points, and the margin model loses by 0.57. The
+precedent is in this repo already: P3b-1's total beat a constant (10.9311 →
+10.5994) while losing to the close (10.3127). **Calibration is measurable here;
+edge is not.**
+
+**BOTH FITTED TERMS WERE BUILT AND REJECTED ON PRE-REGISTERED GATES.**
+
+| term | flat | fitted | P(sign flip) | verdict |
+|---|---|---|---|---|
+| `\|M\|`-banded conditional | 7.5883 | 7.5939 | 0.127 | rejected |
+| team-score tilt (home CRPS) | 5.4450 | 5.4413 | 0.256 | rejected |
+| team-score tilt (away CRPS) | 5.2373 | 5.2341 | 0.292 | rejected |
+
+Neither is distinguishable from zero. **The tilt is nonetheless a much better
+DENSITY** — log-loss −0.157 nats, **t = −13.56** — and worth **nothing** to any
+market this repo prices: team-total O/U t = −0.14 over 2,558 decisions, game
+total at the closing line t = −1.16, every line 16.5–27.5 at |t| ≤ 1.53,
+moneyline invariant by construction. Every market settles on a THRESHOLD, and
+at a threshold the tilt reshuffles mass either side of the line and nets out.
+**A future phase that prices a density should not re-derive it.**
+
+**SHIPPING THE STRUCTURAL ZERO ALONE WAS PROPOSED AND IS MEASURABLY WORSE.**
+`kappa(1) = 0` is a theorem — no NFL sequence sums to 1 — so splitting it from
+the fitted tilt looked principled. Measured, it moves pooled CRPS the WRONG way
+(+0.000557) and degrades the game-total price at **t = +2.80**, because zeroing
+score 1 frees 0.538% of mass that per-row renormalisation pushes upward into a
+joint whose E[T] is already +0.80 too high. Correct theorem, wrong transport.
+
+**THE PHASE'S REAL LESSON IS THAT THE CODE WAS RIGHT EVERY TIME AND THE CLAIMS
+ABOUT IT WERE NOT.** No review found a mispricing, a NaN, a broken invariant or
+a wrong number in any shipped function. What they found, repeatedly, were
+assertions that could not fail and sentences that outran their measurement:
+
+- **Six false claims traced to the plan itself** — three tautologies in Task 3's
+  consistency assertions (`E[home] + E[away] == E[T]` holds by linearity of
+  expectation because both marginals are grouped from the same cells), two
+  false failure modes in Task 2's `ScoreJoint` docstring, and "home scores
+  more", which is false for road favourites.
+- **The self-referential test class shipped three separate times** — a parity
+  assertion that is an arithmetic tautology, a tilted-fixture check that
+  recomputed its expectation from the object under test, and a shrinkage
+  constant whose two tests derived their expected value from the constant.
+- **A difference quoted without an interval, three times.** Task 1's "3.19σ"
+  became 1.7–2.1σ once bootstrapped; Task 4's "flat wins" flips in one resample
+  in eight; Task 5's tilt in one in four.
+- **Single-cause attribution across a multi-input change, twice** — and the
+  second instance came *after* the first had been caught and recorded.
+- **A cited precedent that said the reverse of what it was cited for**
+  (`pit_histogram` documents REMOVING an unreachable guard; it was cited as
+  keeping one).
+
+The plan was written by someone who knew these traps and named them in advance,
+and it shipped six of them anyway. **The review layer is not optional here, and
+the evidence is that every single defect was found by PROBING rather than
+reading.**
+
+**THE HOLDOUT BUDGET IS SPENT.** 2021–2025 has been read at least twice —
+Task 4's flat-vs-banded choice and Task 5's flat-vs-tilted choice — and Task 5's
+total shape is the arm Task 4 selected using that holdout. Both reads were
+pre-registered so neither is a leak, but a third question does not get a fresh
+look, and `scripts/nfl_joint_fit.py` re-running does not refresh it.
+
 ### 2026-09-07 — the per-game capture is built; `w` is still years away and that is not why we built it
 
 Implements Tasks 1–3 of
@@ -3406,7 +3501,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **merged** 2026-08-24 (PR #31, `5b7ffcd`) — complete 2026-08-22, 1147 → 1182 tests; holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected**. Verified on `staging` before merge and on the production checkout after |
 | P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **merged** 2026-08-24 (PR #33, `4015fd5`) — complete 2026-08-24, 1,182 → 1,354 tests; holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
 | P3b-1 | **Total mean + total PMF**, benchmarked against `total_line`. Split out of P3b 2026-09-08 because the joint and team totals have no market to price against until a book feed exists | [plan](docs/superpowers/plans/2026-08-28-p3b-total-distribution.md) | **complete** 2026-09-09 (1,416 → 1,468 tests: 1,461 passed + 7 deselected). `total = 42.3512 + 25.8638 * total_edge`, state-only (no QB layer, enforced). Held out n=1,279: model MAE **10.5994** vs market **10.3127** — the model LOSES by 0.29, against the margin model's 0.57, so the total is closer to the market but does not beat it. **Pace tested and REJECTED** (10.6532 with it). `total_line` settled as a CLOSING total. Installs nothing, schedules nothing |
-| P3b-2 | The joint `P(M)·P(T\|M)` + team totals and alt totals — what P8's SGP/correlation needs | not written | not started. Gated on a book feed: spec §5 marks these "derived free; needs a book feed to price against", so they can be built but not validated. The joint must be built as P(M)·P(T\|M), NOT by coupling two independently fitted marginals — total + margin = 2·home forces shared parity, so P(M odd) = P(T odd) exactly, and independently fitted PMFs generically disagree, in which case NO joint exists |
+| P3b-2 | The joint `P(M)·P(T\|M)` + team totals and alt totals — what P8's SGP/correlation needs | [plan](docs/superpowers/plans/2026-09-09-p3b2-score-joint.md) | **complete** 2026-09-10 (**1,514 → 1,645** tests). **NOTE THE BASELINE: 1,514, not the 1,468 P3b-1 left** — PRs #37, #38 and #40 landed in between, and the plan was nearly written against the stale number. Seven tasks. **The joint is calibrated**: held out n=1,279, team-score CRPS **5.4450 home / 5.2373 away** against a tuning-window constant's 5.6750 / 5.5221, paired t = +4.51 / +5.77, PIT flat. **Two fitted terms were BUILT and REJECTED** on pre-registered gates — the `\|M\|`-banded conditional (flat 7.5883 vs fitted 7.5939, P(sign flip) 0.127) and the team-score tilt (P(sign flip) 0.256 / 0.292). **There is NO market benchmark for team totals**, so a constant is the only bar available and "beats a constant" is necessary, not sufficient — P3b-1's total mean, which feeds this joint, still loses to the market by 0.29. `scripts/nfl_joint_fit.py` regenerates every figure. Installs nothing, schedules nothing, prices nothing |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
 | P6 | News triage, inactives handler, runbook | not written | not started |

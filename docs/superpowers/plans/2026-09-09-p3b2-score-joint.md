@@ -1,6 +1,30 @@
 # P3b-2 — The score joint, and the dependence that turns out to be arithmetic
 
-**Status:** written 2026-09-09
+**Status:** written 2026-09-09 · **COMPLETE 2026-09-10**, all seven tasks, PR #41
+
+**What actually happened, against what this plan predicted.** Recorded here
+rather than by editing the estimates below, because the estimates are the
+record of what was believed.
+
+- **Tests: 1,514 → 1,645.** Per task the plan said +10/+28/+18/+14/+12/+6/+4
+  (≈ +92); actual was +8/+29/+22/+20/+50/+1/+0. Task 5 ran four times its
+  estimate on mutation-resistant fixtures; Task 6 ran one test against six,
+  because one discipline tuple is parameterised per script and the other
+  iterates internally.
+- **Task 5's gate FIRED** (2.0371% unreachable mass against a 0.25% trigger),
+  the tilt was built, and it was **REJECTED** on the second limb — the CRPS
+  gain is not distinguishable from noise (P(sign flip) 0.256 / 0.292).
+- **Task 4's `|M|`-term was also rejected** (flat 7.5883 vs fitted 7.5939).
+  So this phase fitted two terms and shipped neither, which is the outcome
+  Finding B predicted.
+- **Six claims in THIS DOCUMENT were measured false and corrected in place** —
+  see the three "Revised 2026-09-09" notes below. Three of them were the
+  tautology class: Task 3's consistency assertions hold by linearity of
+  expectation whatever the joint does.
+- **The plan's own baseline was nearly stale.** It says 1,514 because that was
+  verified at the branch point; `MASTER_NOTES` still said 1,468 at the time,
+  and writing against that number would have stopped the phase under the
+  test-count rule.
 **Branch:** `claude/p3b-2-score-joint`
 **Baseline:** **1,514 tests**, verified by running the suite at `origin/main`
 (`1a3624b`) on 2026-09-09 — *not* the 1,468 the MASTER_NOTES phase-status row
