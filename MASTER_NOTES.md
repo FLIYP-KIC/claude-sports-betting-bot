@@ -1009,6 +1009,25 @@ Root entrypoint shims (`run_daily.py` → `src.cli`) exist so the five plists ke
 through the restructure. Shims are deleted only after plists are updated **and a scheduled
 run is verified green.**
 
+### `fit_conditional_bands` (and its two shipped siblings) will fit on pure holdout data if handed it
+**Owed by:** Task 6 (the total driver), wherever it decides whether the
+default `holdout` argument gets bypassed or not
+
+`joint_fit.fit_conditional_bands(hold, holdout=(2030, 2031))` does not
+raise and happily fits its pooled sigma and band multipliers on games that
+are pure holdout — nothing enforces that the caller passes the *real*
+tuning/holdout seasons; the leak check only compares against whatever
+window it is handed. `margin.fit_scale` and `total.fit_scale` have the
+IDENTICAL hole, so `joint_fit`'s own docstring claim that it "refuses a
+holdout row, exactly as `margin.fit_scale` and `total.fit_scale` do" is
+accurate as written — all three share the same structural gap rather than
+one of them closing it. `fit.assert_disjoint` would not catch a mistaken
+call either: (2016, 2020) and (2030, 2031) are disjoint windows, so a caller
+who passes the wrong pair sails through both the disjointness assertion and
+the leak check. Not fixed here — deferred to wherever Task 6's driver
+resolves the same question for the two functions this one copied the
+pattern from.
+
 ---
 
 ## Measured facts
@@ -1038,12 +1057,31 @@ support 0-57 — same window and count as the 2026-09-09 Task 1 entry's item 3):
 | CRPS away | **5.2373** | 5.5221 | 1,279 |
 
 The model beats the naive constant-PMF baseline on both sides, by 0.2300
-(home) and 0.2848 (away) points of CRPS. Sanity check against P3's own CRPS
-identity (`scoring.py`: CRPS ≈ 0.7071 × MAE-of-own-mean for a calibrated
-forecast): `total.FITTED["holdout_mae"]` is 10.5994, and 0.7071 × 10.5994 =
-7.494 against this run's own flat-total CRPS of 7.5883 (Q2 below) — same
-ballpark, as expected for a margin-plus-total joint rather than the pure
-total alone.
+(home) and 0.2848 (away) points of CRPS. **There is no market benchmark for
+team totals to beat instead** — no free feed carries them, so a constant is
+the only baseline available here, unlike the game total itself, where
+P3b-1 measured the total mean feeding this joint LOSING to the market by
+0.29 points. What makes the win over that baseline real: the baseline is
+not sandbagged — the ORACLE constant (the holdout's own empirical PMF,
+unavailable in practice) scores 5.6809/5.5128 against the TUNE PMF's
+5.6750/5.5221, so the achievable baseline is already close to the best any
+constant could do — and the model's margin over it is significant (paired
+t = +4.51 home / +5.77 away; bootstrap 95% CI [+0.130, +0.331] home /
+[+0.189, +0.382] away).
+
+Consistency check against P3's own CRPS identity (`scoring.py`: CRPS ≈
+0.7071 × MAE-of-own-mean for a CALIBRATED GAUSSIAN forecast):
+`total.FITTED["holdout_mae"]` is 10.5994, and 0.7071 × 10.5994 = 7.494
+against this run's own flat-total CRPS of 7.5883 (Q2 below). **Not, as
+first written, "expected for a margin-plus-total joint rather than the pure
+total alone"** — measured on the same 1,279 games, plain `total_pmf` at the
+same sigma scores 7.5930, so the joint is 0.0047 points BETTER than the
+plain total, not worse (t = -0.40, i.e. the delta itself is noise, and the
+bonus finding is that the +0.7985 drift below costs nothing). The real
+reason for the 7.494-vs-7.5883 gap: the identity is exact only for a
+calibrated Gaussian, and the observed ratio is 7.5883 / 10.5994 = 0.7159,
+1.2% above the Gaussian constant 0.7071 — an ordinary departure from
+Gaussian calibration, not a joint-versus-marginal effect.
 
 PIT (10 bins, 1.0 = calibrated, `scoring.pit_histogram` + `distribution
 .cdf_bracket`):
@@ -1061,32 +1099,68 @@ own joint across the holdout (n=1,279) — the SAME two quantities Task 1's
 Finding C measured on EVAL with market lines, recomputed here with model
 means as Task 4 requires:** drift (`joint.total_marginal_drift`) mean
 **+0.7985**, sd 0.3173, range [0.2564, 3.2636] — same sign and order of
-magnitude as Task 1's EVAL/market-line figure (mean +1.0371, sd 0.6076), a
-smaller mean consistent with the holdout's own smaller mean |predicted
-margin| than EVAL's mean |spread_line|. Unreachable-score mass (mass the
-model's joint puts on team scores that were zero-occurrence in the
+magnitude as Task 1's EVAL/market-line figure (mean +1.0371, sd 0.6076).
+**Not, as first written, attributable to one cause** (the holdout's own
+smaller mean |predicted margin| than EVAL's mean |spread_line|) — that
+conditioner change is one of four, and changing them one at a time on the
+holdout game set shows it is 19% of the gap, not the explanation:
+
+    Task 4 as reported  predicted / predicted_total / 13.8290 : +0.7985
+    + Task 1's sigma     predicted / predicted_total / 14.0459 : +0.8403  (+0.0417, 17%)
+    + Task 1's total      predicted / total_line      / 14.0459 : +0.9082  (+0.0680, 29%)
+    + Task 1's margin     spread_line / total_line     / 14.0459 : +0.9546  (+0.0464, 19%)
+    Task 1 EVAL/market figure                                    +1.0371   (remainder 35% = window)
+
+Same sign, same order of magnitude either way — the sigma source (17%), the
+total mean's own source (29%), the named conditioner (19%) and the
+EVAL-vs-holdout window itself (the 35% remainder) each contribute comparably,
+so no single one of them is "the" reason for the gap. Unreachable-score mass
+(mass the model's joint puts on team scores that were zero-occurrence in the
 TUNE-excl-2020 histogram) mean **2.3146%**, sd 0.6931% — close to Task 1's
 own TUNE-window figure (2.1055% structural / 2.3329% including the two
 sparse-TUNE values), which is a second independent cross-check that both
 measurements are sound.
 
-**Q2 — does the `|M|`-term earn its place? NO — flat wins, as Finding B
-predicted.** `fit_conditional_bands` on TUNE gives pooled sigma **13.8290**
-and multipliers **(1.0292, 1.0206, 0.8950)** at edges (3.0, 7.0) — band 2
-(|predicted margin| >= 7) comes back BELOW 1.0, consistent with "a fitted
-term has little left to capture and may push negative to correct an
-overshoot." Scored once on HOLDOUT, CRPS of the game total
-(`joint.total_marginal`, `scoring.crps`):
+**Q2 — does the `|M|`-term earn its place? NO — flat is kept, though at
+n=1,279 the win over fitted is not distinguishable from a tie.**
+`fit_conditional_bands` on TUNE gives pooled sigma **13.8290** and
+multipliers **(1.0292, 1.0206, 0.8950)** at edges (3.0, 7.0) — **TUNE-only**.
+On TUNE alone, band 2's 0.8950 IS distinguishable from 1.0 (bootstrap 95%
+CI [0.8041, 0.9825], P(≥1.0) = 1.1%), so it is not a rounding artifact
+there — but **it does not generalise**: refit on the holdout (a review
+probe, never a fitting input) gives multipliers (1.0321, 0.9743, 0.9799) —
+band 2 comes back at 0.98, not 0.895, and the sign the TUNE fit found does
+not survive out of sample.
+
+**The sign was also attributed to the wrong quantity.**
+`fit_conditional_bands` (`joint_fit.py:242-253`) fits `sd(residual | band) /
+sd(residual)` — a marginal DISPERSION ratio that never sees the lattice at
+all — while Finding B's overshoot is a MEAN dependence between |M| and T. A
+dispersion ratio cannot test a mean dependence, so "band 2 below 1.0, as
+predicted, correcting the lattice's overshoot" claimed more than was
+measured: on the holdout, the fitted term moves the model-implied pooled
+corr(|M|, T) by only **-0.0037** against a **+0.0417** overshoot (flat
+0.1042, fitted 0.1005, realised 0.0625) — it closes 9% of what it is
+credited with correcting.
+
+Scored once on HOLDOUT, CRPS of the game total (`joint.total_marginal`,
+`scoring.crps`):
 
     flat    (pooled sigma everywhere) CRPS = 7.5883
     fitted  (banded multipliers)      CRPS = 7.5939
-    fitted - flat = +0.00562 (fitted is WORSE)
+    fitted - flat = +0.00562  se 0.00499  t = +1.127
+    bootstrap 95% CI [-0.00397, +0.01559]   P(sign flips) = 0.127
 
-Flat beats fitted by 0.0056 points of CRPS, n=1,279. **Flat wins — this
-phase's result, not its failure**, and it is the expected outcome stated in
-advance: the lattice already accounts for the dependence between |M| and T,
-so a term with nothing real left to capture adds only fitting noise on top
-of the pooled sigma it starts from.
+**Flat and fitted are indistinguishable at n=1,279** — the CI straddles
+zero and one resample in eight reverses the winner. The decision to keep
+flat is right and was pre-registered either way, but "flat wins by 0.0056"
+understates the uncertainty: this test cannot see an effect smaller than
+roughly 0.01 CRPS, and most of the sample carries little signal to find one
+— 79% of holdout games (band counts [529, 480, 270]) draw a multiplier
+within 3% of 1.0. The simpler model is kept because nothing here earns the
+extra parameters, not because the lattice was shown to "already account for"
+the dependence — that claim is the mean-vs-dispersion conjecture above, and
+this measurement cannot support it either way.
 
 **Band edges: reused from `shape_fit.shipped_shape()`'s own (3.0, 7.0)**
 rather than a fresh choice — Task 1's review measured the lattice-induced
@@ -1115,9 +1189,32 @@ protection), by isolating a fixture where only ONE band is degenerate while
 the pool is not (proven impossible in the other direction: pooled variance is
 the weighted average of within-band variances plus the between-band term, so
 a degenerate pool implies every band is also degenerate — the pooled guard
-can only ever fire when a band guard would have caught it too, kept anyway as
-defence in depth the way `pit_histogram`'s own unreachable isfinite check is
-kept), and by adding the missing NaN test. Re-run after the fixes: all 15
+can only ever fire when a band guard would have caught it too), and by
+adding the missing NaN test. Re-run after the fixes: all 15 KILLED.
+
+**The pooled guard is redundant control flow, kept for its message alone —
+and the precedent first cited for keeping it was backwards.** Mutation
+07 (the pooled-degenerate-residual guard) dies only on its message text
+(`match="pooled total residual"`): delete the guard's code and the
+band-level guard still raises on the same fixture, so nothing gets past it
+uncaught — the pooled guard's only remaining value is naming the POOLED
+residual specifically rather than a band. It is **not** kept "the way
+`pit_histogram`'s own unreachable isfinite check is kept" — `pit_histogram`
+(`scoring.py:277-282`) documents REMOVING an isfinite check for the
+identical reason ("deleting an isfinite guard here left the full suite
+green, which is the signature of a guard that cannot fire"), so it is the
+COUNTER-precedent, not the precedent, for this one. Kept anyway, honestly:
+message specificity, not defence in depth.
+
+**MINOR 8, added same day:** `edges` was checked for ordering and
+negativity but not finiteness. `inf` is already caught by the ordering
+check when it is not the last edge (nothing compares greater than it), but
+NaN passes both: `7.0 <= nan` is False, so the ordering check never fires,
+and `nan < 0.0` is False, so the negativity check never fires either —
+leaving that band's multiplier permanently unreachable rather than raising.
+Fixed with one `math.isfinite(edge)` check in the same loop, plus one test
+(`test_banded_conditional_refuses_a_non_finite_edge`) that fails with "DID
+NOT RAISE" when the guard is deleted. 15 guards -> 16; re-run: all 16
 KILLED.
 
 ### 2026-09-09 — P3b-2 Task 1: across the real game set the lattice over-explains the dependence MORE than the probe found, not less

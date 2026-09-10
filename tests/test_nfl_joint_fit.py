@@ -39,10 +39,13 @@ from analysis.nfl.distribution import FITTED as MARGIN_FITTED
 # six rows the residual is {-1,1,-3,3,-5,5}, sum of squares 70, sd
 # sqrt(70/5) = sqrt(14). Multipliers are band sd / pooled sd.
 #
-# _PREDICTED_SWAPPED carries the SAME six values as _PREDICTED, swapped
-# between bands 0 and 2 (band 1 unchanged) while `total` stays exactly as
-# above — fitting against it instead reverses which of sqrt(2) and sqrt(50)
-# lands in which band, giving a different, independently-derivable tuple.
+# _PREDICTED_SWAPPED trades band 0's values for band 2's and vice versa;
+# band 1's own two values also shift (4.0/5.0 -> 4.5/5.5) but stay inside
+# band 1's range [3.0, 7.0) either way, so which band each row lands in --
+# the only thing the fit reads -- is unchanged for band 1. `total` stays
+# exactly as above throughout, so fitting against _PREDICTED_SWAPPED instead
+# reverses which of sqrt(2) and sqrt(50) lands in band 0 vs band 2, giving a
+# different, independently-derivable tuple.
 # ---------------------------------------------------------------------------
 _PREDICTED = [1.0, 1.0, 4.0, 5.0, 8.0, 8.0]
 _PREDICTED_SWAPPED = [8.0, 8.0, 4.5, 5.5, 1.0, 1.0]
@@ -236,6 +239,19 @@ def test_banded_conditional_refuses_a_mismatched_multiplier_count():
     with pytest.raises(ValueError, match="3 bands"):
         joint_fit.BandedConditional(
             pooled_sigma=10.0, edges=(3.0, 7.0), multipliers=(1.0, 1.0)
+        )
+
+
+def test_banded_conditional_refuses_a_non_finite_edge():
+    """A NaN edge compares False against every check that would otherwise
+    catch it: `7.0 <= nan` is False (so the ordering check passes) and
+    `nan < 0.0` is False (so the negativity check passes too), leaving that
+    band's multiplier permanently unreachable rather than raising -- the
+    same failure shape `sigma_for`'s own conditioning-value guard exists
+    for."""
+    with pytest.raises(ValueError, match="not finite"):
+        joint_fit.BandedConditional(
+            pooled_sigma=10.0, edges=(float("nan"), 7.0), multipliers=(0.5, 1.0, 2.0)
         )
 
 

@@ -79,6 +79,15 @@ class BandedConditional:
                     "cannot be reached is a multiplier that is never used."
                 )
         for edge in self.edges:
+            if not math.isfinite(edge):
+                raise ValueError(
+                    f"edge {edge!r} is not finite. `sigma_for` compares "
+                    "`abs_predicted_margin < edge`, and every comparison "
+                    "against NaN is False, so a NaN edge would pass both "
+                    "the ordering check above and the negativity check "
+                    "below and leave its band's multiplier permanently "
+                    "unreachable rather than raising."
+                )
             if edge < 0.0:
                 raise ValueError(
                     f"edge {edge} is negative, so it cuts a variable "
