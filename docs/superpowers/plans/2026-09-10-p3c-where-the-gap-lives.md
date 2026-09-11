@@ -2,12 +2,13 @@
 
 **Status:** written 2026-09-10
 **Branch:** `claude/p3c-where-the-gap-lives`
-**Baseline:** **1,645 tests** measured on `claude/p3b-2-score-joint` at `f2c6bdb`
-on 2026-09-10. **That is NOT a branch point** — PR #41 was open, not merged.
-**Re-measure at the actual branch point before starting.** This repo has been
-bitten twice: the P3b-1 plan was written against 1,354 when main held 1,416, and
-the P3b-2 plan was nearly written against 1,468 when main held 1,514. A stale
-baseline STOPS the phase.
+**Baseline:** **1,645 tests — CONFIRMED at the real branch point** `6fb4cc5`
+(the PR #41 merge) on 2026-09-11, after the prediction was written. The earlier
+figure was measured on the unmerged branch and flagged as not-a-branch-point;
+re-measuring after the merge gave the same number, so nothing moved in between.
+This repo has been bitten twice — the P3b-1 plan was written against 1,354 when
+main held 1,416, and the P3b-2 plan was nearly written against 1,468 when main
+held 1,514 — so the check is run even when it is expected to pass.
 **Spec:** [§4.3, §5.3, §5.4, §10.3](../specs/2026-08-15-nfl-bot-design.md)
 **Inherits, and refits NOTHING:** every shipped model — `state`, `qb`, `margin`,
 `total`, `distribution`, `shape_fit`, `total_distribution`, `joint`, `markets`
@@ -206,7 +207,23 @@ def ats_record(frame, probabilities, line_column: str = "spread_line") -> dict:
     """
 ```
 
-**Expected: +8, and `nfl_distribution_fit.py`'s output BIT-IDENTICAL.**
+**THE ORDER OF OPERATIONS IS THE WHOLE SAFEGUARD, settled 2026-09-11.** A test
+that re-runs the driver and compares it against the driver is the tautology
+class this project shipped three separate times in P3b-2 — it compares code
+against itself and cannot fail. So:
+
+1. **FIRST**, before touching anything, run `nfl_distribution_fit.py` and freeze
+   its reported `ats_logloss`, `ml_logloss`, `crps` and `n` as **literal
+   constants in the test file**, with the commit they were produced at.
+2. **THEN** refactor.
+3. The test compares the refactored driver against **those frozen literals**,
+   never against a fresh call to the thing under test.
+
+Mutation-check it: change one digit of the promoted scorer and confirm the test
+goes red. If it does not, the pin is decorative and the refactor is unguarded.
+
+**Expected: +8, and `nfl_distribution_fit.py`'s output BIT-IDENTICAL against
+frozen literals.**
 
 ---
 

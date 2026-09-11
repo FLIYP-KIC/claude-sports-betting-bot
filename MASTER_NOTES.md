@@ -1037,6 +1037,32 @@ points of spread). They are **deferred to the live path, not dropped.**
 - By roughly the 2027 season we hold our own point-in-time archive and Tier B becomes
   properly backtestable.
 
+### Gameday inactives — the one Tier B item nflverse does not carry
+**Owed by:** P6 (news triage, inactives handler) · **Measured:** 2026-09-11
+
+Official inactives drop ~90 minutes before kickoff and are absent from nflverse
+entirely. `injuries.report_status` already gives us the Friday designation, so
+what the inactive list adds is **resolution of the Questionable cases only** —
+for a player listed Out on Friday it adds nothing.
+
+Not built now, deliberately. Nothing prices NFL, so there is no forward CLV
+attribution to weight the feature with, and a scraper against a site we do not
+control fails silently — which is the failure mode this repo has recorded three
+times. **The cost of waiting is real and should be stated**: every uncaptured
+week is point-in-time history that cannot be reconstructed, the same argument
+P1a used to start Tier B capture before the model needed it. Revisit when P4
+gives it something to earn weight against.
+
+### Scheduling the DST switch and the drift check
+**Owed by:** whoever is on the machine on **2026-11-01** · **Measured:** 2026-09-11
+
+Two manual steps nothing enforces, both recorded under Measured facts the same
+day: the ET-targeted plists need their `Hour` edited at the November DST switch,
+and `scripts/check_launchd_drift.py` is manual-only. The cheap fix for the
+second is a plist; the first needs either a reminder or plists that compute the
+offset. Neither is urgent — MLB's season ends in October and nothing prices NFL
+— but both are exactly the class of silent gap that produced the 7-day outage.
+
 ### Predicted-closing-line model
 **Owed by:** P6+
 **Spec:** §10.3
@@ -1133,6 +1159,63 @@ the others.
 ---
 
 ## Measured facts
+
+### 2026-09-11 — the NFL capture cadence is ALREADY over-sampling its source, and a second daily pass would record duplicates
+
+**Asked because the 2026 season has started and the obvious worry was that one
+daily capture is too thin for a Thursday/Sunday/Monday game week. Measured, the
+worry is backwards.**
+
+**nflverse does not change intra-day.** At 18:05 UTC on 2026-09-11 — three hours
+after that day's 08:00 capture — `load_injuries(2026)` and
+`load_depth_charts(2026)` were **bit-identical** to the stored snapshots, row
+counts and all (167 and 511,958). A second same-day pass would have written a
+duplicate.
+
+**It does not even change every day.** Day-over-day diffs across the 2026
+snapshots held in `data/nfl/raw/`:
+
+| table | snapshots | day-transitions that CHANGED |
+|---|---|---|
+| `depth_charts` | 16 | **9 of 15**, alternating (Sat, Mon, Wed, Fri, Sun, Mon, Wed, Fri) |
+| `players` | 16 | **9 of 15**, same alternating pattern |
+| `injuries` | 2 | 1 of 1 — the table only wakes up once the season starts (139 → 167 rows on Fri 09-11, the Week 1 report populating) |
+| `snap_counts` | 1 | first game only just played |
+
+The Sept 1–6 hole in that series is the recorded 7-day outage, not stable data.
+
+**So the daily 08:00 pass samples roughly twice as often as the source
+refreshes, which is the correct side to err on.** No additional nflverse capture
+is justified, and adding one would add rows without adding information.
+
+**THE 2026 SEASON'S ACTUAL SHAPE**, from `load_schedules()`: 272 REG games,
+2026-09-09 → 2027-01-10, opening on a **Wednesday** (NE @ SEA, 20:20 ET).
+Sunday carries **228 of 272** games (kickoffs 09:30 London / 13:00 / 16:05 /
+16:25 / 20:20 ET); Thursday 19; Monday 17 (all 20:15); Friday 4; Saturday 2;
+Wednesday 2. As of 2026-09-11 exactly **one** game had been played, which the
+93 `snap_counts` rows confirm — one game is two teams of ~46.
+
+**WHAT IS GENUINELY NOT COVERED, and it is narrower than it sounds.** Official
+gameday inactives, declared ~90 minutes before kickoff, are **not in nflverse at
+all**. But `injuries.report_status` already carries the Friday designation
+(Out / Doubtful / Questionable) and we capture it, so the inactive list adds
+information only by **resolving the Questionable cases** — for a player already
+listed Out on Friday it adds nothing. Worth capturing eventually, from a source
+outside nflverse; not worth a fragile scraper while nothing prices NFL and no
+CLV attribution exists to weight it. See Deferred / Owed.
+
+**TWO LATENT SCHEDULING RISKS, both real, neither firing today.**
+
+1. **The ET↔local offset SHIFTS on 2026-11-01 and the fix is manual.** This Mac
+   is MST year-round; ET is EDT (+3) until early November and EST (+2) after. The
+   plists document this in their own headers ("set Hour to 9 at the Nov DST
+   switch") but **nothing enforces or reminds**. Every ET-targeted job —
+   `close-capture-early`, `close-capture`, `picks-morning` — drifts an hour on
+   that date unless a human edits them.
+2. **`scripts/check_launchd_drift.py` is not scheduled.** It exists precisely
+   because a retimed job once ran at the old time for as long as nobody looked,
+   and it is still manual-only. Run 2026-09-11: **production matches the repo
+   exactly, all nine jobs.**
 
 ### 2026-09-09 — P3b-2 Task 5: the team-score tilt is BUILT (the gate fired 9x over) and REJECTED on held-out CRPS (the improvement is not distinguishable from noise)
 
