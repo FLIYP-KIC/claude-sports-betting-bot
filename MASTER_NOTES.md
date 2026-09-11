@@ -20,6 +20,101 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-09-10 — P3b-2: the joint is calibrated, both fitted terms were rejected, and the phase's real lesson is about claims rather than code
+
+Implements [the P3b-2 plan](docs/superpowers/plans/2026-09-09-p3b2-score-joint.md),
+seven tasks, **1,514 → 1,645 tests**. PR #41.
+
+**WHAT SHIPPED.** `P(home_score, away_score)` as `P(M) · P(T|M)` on the
+parity-and-floor lattice (`analysis/nfl/joint.py`), team totals and alternate
+totals as one cut of it (`joint_markets.py`), and a driver that regenerates
+every figure (`scripts/nfl_joint_fit.py`). **Nothing is priced, scheduled or
+staked** — that is P4.
+
+**THE P3b PLAN NAMED ONE MECHANICAL CONSTRAINT AND THERE ARE TWO.** Parity
+(`T + M = 2·home`) was recorded. The floor — `T ≥ |M|`, because both scores are
+non-negative, so a 30-point win cannot happen in a 20-point game — was not, and
+it is the one with teeth: parity halves the support symmetrically, the floor
+truncates asymmetrically and therefore MOVES the conditional, by **+0.7985**
+points of expected total across the holdout.
+
+**THE MARGIN–TOTAL DEPENDENCE IS A LATTICE ARTIFACT, NOT SIGNAL.** Imposing
+both constraints on independent marginals induces pooled `corr(|M|, T) =
+0.1042` against a realised **0.0625** on the same games. The lattice
+OVER-explains what is there. A fitted `|M|`-term therefore has nothing to
+capture, which is what the holdout then said.
+
+**THE JOINT IS CALIBRATED.** Held out n=1,279, scored once: team-score CRPS
+**5.4450 home / 5.2373 away** against a tuning-window empirical constant's
+5.6750 / 5.5221, paired **t = +4.51 / +5.77**, PIT flat in both directions. The
+baseline is not sandbagged — the *oracle* constant, the holdout's own empirical
+PMF, scores 5.6809 / 5.5128.
+
+**BUT "BEATS A CONSTANT" IS NECESSARY, NOT SUFFICIENT, AND THAT IS THE MOST
+IMPORTANT SENTENCE HERE.** No free feed carries team-total lines, so a constant
+is the ONLY bar available. P3b-1's own total mean — which feeds this joint —
+loses to the market by 0.29 points, and the margin model loses by 0.57. The
+precedent is in this repo already: P3b-1's total beat a constant (10.9311 →
+10.5994) while losing to the close (10.3127). **Calibration is measurable here;
+edge is not.**
+
+**BOTH FITTED TERMS WERE BUILT AND REJECTED ON PRE-REGISTERED GATES.**
+
+| term | flat | fitted | P(sign flip) | verdict |
+|---|---|---|---|---|
+| `\|M\|`-banded conditional | 7.5883 | 7.5939 | 0.127 | rejected |
+| team-score tilt (home CRPS) | 5.4450 | 5.4413 | 0.256 | rejected |
+| team-score tilt (away CRPS) | 5.2373 | 5.2341 | 0.292 | rejected |
+
+Neither is distinguishable from zero. **The tilt is nonetheless a much better
+DENSITY** — log-loss −0.157 nats, **t = −13.56** — and worth **nothing** to any
+market this repo prices: team-total O/U t = −0.14 over 2,558 decisions, game
+total at the closing line t = −1.16, every line 16.5–27.5 at |t| ≤ 1.53,
+moneyline invariant by construction. Every market settles on a THRESHOLD, and
+at a threshold the tilt reshuffles mass either side of the line and nets out.
+**A future phase that prices a density should not re-derive it.**
+
+**SHIPPING THE STRUCTURAL ZERO ALONE WAS PROPOSED AND IS MEASURABLY WORSE.**
+`kappa(1) = 0` is a theorem — no NFL sequence sums to 1 — so splitting it from
+the fitted tilt looked principled. Measured, it moves pooled CRPS the WRONG way
+(+0.000557) and degrades the game-total price at **t = +2.80**, because zeroing
+score 1 frees 0.538% of mass that per-row renormalisation pushes upward into a
+joint whose E[T] is already +0.80 too high. Correct theorem, wrong transport.
+
+**THE PHASE'S REAL LESSON IS THAT THE CODE WAS RIGHT EVERY TIME AND THE CLAIMS
+ABOUT IT WERE NOT.** No review found a mispricing, a NaN, a broken invariant or
+a wrong number in any shipped function. What they found, repeatedly, were
+assertions that could not fail and sentences that outran their measurement:
+
+- **Six false claims traced to the plan itself** — three tautologies in Task 3's
+  consistency assertions (`E[home] + E[away] == E[T]` holds by linearity of
+  expectation because both marginals are grouped from the same cells), two
+  false failure modes in Task 2's `ScoreJoint` docstring, and "home scores
+  more", which is false for road favourites.
+- **The self-referential test class shipped three separate times** — a parity
+  assertion that is an arithmetic tautology, a tilted-fixture check that
+  recomputed its expectation from the object under test, and a shrinkage
+  constant whose two tests derived their expected value from the constant.
+- **A difference quoted without an interval, three times.** Task 1's "3.19σ"
+  became 1.7–2.1σ once bootstrapped; Task 4's "flat wins" flips in one resample
+  in eight; Task 5's tilt in one in four.
+- **Single-cause attribution across a multi-input change, twice** — and the
+  second instance came *after* the first had been caught and recorded.
+- **A cited precedent that said the reverse of what it was cited for**
+  (`pit_histogram` documents REMOVING an unreachable guard; it was cited as
+  keeping one).
+
+The plan was written by someone who knew these traps and named them in advance,
+and it shipped six of them anyway. **The review layer is not optional here, and
+the evidence is that every single defect was found by PROBING rather than
+reading.**
+
+**THE HOLDOUT BUDGET IS SPENT.** 2021–2025 has been read at least twice —
+Task 4's flat-vs-banded choice and Task 5's flat-vs-tilted choice — and Task 5's
+total shape is the arm Task 4 selected using that holdout. Both reads were
+pre-registered so neither is a leak, but a third question does not get a fresh
+look, and `scripts/nfl_joint_fit.py` re-running does not refresh it.
+
 ### 2026-09-07 — the per-game capture is built; `w` is still years away and that is not why we built it
 
 Implements Tasks 1–3 of
@@ -1009,9 +1104,833 @@ Root entrypoint shims (`run_daily.py` → `src.cli`) exist so the five plists ke
 through the restructure. Shims are deleted only after plists are updated **and a scheduled
 run is verified green.**
 
+### `fit_conditional_bands` (and its three shipped siblings) will fit on pure holdout data if handed it
+**Owed by:** Task 6 (the total driver), wherever it decides whether the
+default `holdout` argument gets bypassed or not
+
+`joint_fit.fit_conditional_bands(hold, holdout=(2030, 2031))` does not
+raise and happily fits its pooled sigma and band multipliers on games that
+are pure holdout — nothing enforces that the caller passes the *real*
+tuning/holdout seasons; the leak check only compares against whatever
+window it is handed. `margin.fit_scale` and `total.fit_scale` have the
+IDENTICAL hole, so `joint_fit`'s own docstring claim that it "refuses a
+holdout row, exactly as `margin.fit_scale` and `total.fit_scale` do" is
+accurate as written — all three share the same structural gap rather than
+one of them closing it. `fit.assert_disjoint` would not catch a mistaken
+call either: (2016, 2020) and (2030, 2031) are disjoint windows, so a caller
+who passes the wrong pair sails through both the disjointness assertion and
+the leak check. Not fixed here — deferred to wherever Task 6's driver
+resolves the same question for the two functions this one copied the
+pattern from.
+
+**ADDED 2026-09-09, P3b-2 Task 5:** `team_score_fit.fit_team_tilt` copies
+the identical structural pattern (and therefore the identical hole) from
+`joint_fit.fit_conditional_bands` — a caller who passes a wrong-but-disjoint
+`holdout` argument sails through unfitted. A fourth function with the same
+gap, not a new one; still owed to wherever Task 6's driver resolves it for
+the others.
+
 ---
 
 ## Measured facts
+
+### 2026-09-09 — P3b-2 Task 5: the team-score tilt is BUILT (the gate fired 9x over) and REJECTED on held-out CRPS (the improvement is not distinguishable from noise)
+
+**The gate fired.** Task 4 measured the flat joint placing 2.3146% of its
+holdout team-score mass on values that occurred zero times in the tuning
+window — nine times the pre-registered 0.25% threshold. Built per the plan:
+`analysis/nfl/team_score.py` (`TeamScoreShape`, the leak-guarded kappa
+profile), `analysis/nfl/team_score_fit.py` (`fit_team_tilt`, TUNE-only),
+`joint.tilt_team_scores` (applies the shape to a `ScoreJoint`, per margin
+row).
+
+**Measured with a throwaway script (not committed — see the PR), reusing
+probe2's cached TUNE/HOLDOUT price frames from Task 4's own run the same
+day: `state.run_filter` + `qb.apply_to` for the margin, `state.run_filter`
+alone for the total, means from `margin.predict()`/`total.predict()` off the
+state ratings — never `spread_line` or `total_line`. TUNE = 2016-2020 excl.
+2020 (n=961), HOLDOUT = 2021-2025 (n=1,279, read once). `total_shape` is
+Task 4's own winning choice: FLAT, pooled sigma 13.8290 from
+`joint_fit.fit_conditional_bands(tune)` (matches Task 4's own figure
+exactly, confirming the same tuning frame).**
+
+**The domain, KEY_LOW=0..KEY_HIGH=48.** Over EVAL (`backtest.total_games`,
+2002-2025, n=5,840 games, 11,680 team-score draws, mean 22.3063, sd 10.2219
+— reproduces Task 1's headline numbers to 4 decimals): 42 of the 49 scores
+in 0..48 carry at least 30 draws (the same absolute threshold
+`total_distribution.py` used for totals, carried over rather than
+re-derived; team-score draws run 2x a game count so it is a slightly looser
+bar here). `count(1)=0` (structural — no NFL sequence sums to 1), `count(4)=0`
+even across the full 11,680-draw EVAL window (legal — reachable via 2+2 —
+but never once drawn in this record; `count(2)=1`, `count(5)=5` confirm
+safeties do occur), matching Task 1's own item 2 finding exactly.
+
+**The fit** (`fit_team_tilt`, shrinkage 0.10 reused from
+`shape_fit.KAPPA_SHRINKAGE`, `kappa(s) = (o + shrinkage*e) / (e*(1+shrinkage))`
+against the flat joint's own per-game expected team-score marginal, pooled
+home+away): score 1 forced to exactly 0.0 by `TeamScoreShape`'s own
+structural guard, never entering the formula. A sample of the fitted profile
+(TUNE, n=961 games / 1,922 team-score draws):
+
+| score | 0 | 2 | 3 | 4 | 5 | 6 | 7 | 10 | 13 | 14 | 17 | 21 | 23 | 24 | 27 | 48 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| observed | 24 | 0 | 30 | 0 | 2 | 30 | 42 | 95 | 69 | 59 | 126 | 69 | 93 | 134 | 114 | 20 |
+| expected | 8.00 | 11.23 | 13.24 | 15.49 | 18.00 | 20.82 | 23.98 | 35.00 | 47.75 | 52.23 | 64.47 | 74.75 | 75.54 | 75.00 | 68.47 | 22.03 |
+| kappa | 2.82 | 0.09 | 2.15 | 0.09 | 0.19 | 1.40 | 1.68 | 2.56 | 1.40 | 1.12 | 1.87 | 0.93 | 1.21 | 1.72 | 1.60 | 0.92 |
+
+Score 4 — unobserved, legal — comes back at exactly
+`shrinkage/(1+shrinkage) = 0.0909`, the shrinkage floor every never-drawn
+legal score converges to regardless of its own expected mass, and strictly
+positive as the plan requires. Score 2 (also unobserved in TUNE, count 0)
+gets the same 0.0909. Score 5, drawn only twice against an expectation of
+18, is the tilt's strongest DOWNWARD correction (kappa 0.19) — the flat
+model over-predicts it, and the fit pulls it down rather than merely adding
+lift everywhere.
+
+**The margin-marginal invariant holds to 1.388e-17** (max
+`|margin_marginal(flat) − margin_marginal(tilted)|`, over every one of the
+1,279 holdout games, `_varied_team_shape`-style non-flat kappa) — **4.86**
+orders of magnitude inside the required 1e-12, and **2.11 orders APART** from
+the 1.08e-19 Task 2 achieved for the analogous invariant one level down. (The
+first version of this entry said "six orders" and "the SAME order of
+magnitude"; both were arithmetic errors, corrected in review 2026-09-09.)
+The per-row-versus-global choice is what earns this: the global-renormalisation
+counterfactual gives max |dP(M)| = **1.2570e-02**, ten orders the WRONG side of
+the 1e-12 tolerance, so the docstring's argument is load-bearing rather than
+decorative. Per-row
+renormalisation (`joint.tilt_team_scores`) preserves it by construction, as
+argued in the module docstring and confirmed here on real data rather than
+only on fixtures.
+
+**CRPS, HOLDOUT (n=1,279), flat vs tilted, home and away, against the
+TUNE-excl-2020 empirical team-score PMF baseline** (Task 4's own figures,
+reproduced bit-for-bit as the "flat" row here, confirming the same joint
+construction):
+
+| | flat | tilted | baseline (TUNE empirical PMF) |
+|---|---|---|---|
+| CRPS home | 5.4450 | **5.4413** | 5.6750 |
+| CRPS away | 5.2373 | **5.2341** | 5.5221 |
+
+Tilted beats flat on the RAW POINT ESTIMATE on both sides — home by
+0.00376, away by 0.00320. **Neither difference survives a confidence
+interval.** Paired t-test and 20,000-resample bootstrap of the per-game
+`tilted − flat` CRPS difference:
+
+    HOME  tilted-flat = -0.00376  se 0.00582  t=-0.646
+          bootstrap 95% CI [-0.01520, +0.00758]   P(sign flip) = 0.256
+    AWAY  tilted-flat = -0.00320  se 0.00581  t=-0.550
+          bootstrap 95% CI [-0.01451, +0.00834]   P(sign flip) = 0.292
+
+Both CIs straddle zero and both |t| < 1. Task 4's own review found its
+comparable finding ("flat wins by 0.0056", P(sign flip)=0.127, "one resample
+in eight reverses the winner") already too weak to call a result; THIS
+comparison is weaker still on every axis — smaller point estimate (0.0038 /
+0.0032 vs 0.0056), smaller |t|, and roughly one resample in FOUR reverses
+the sign rather than one in eight. Task 4's own review also measured this
+exact test's power: it cannot see an effect below roughly 0.01 CRPS, and
+both of this task's point estimates sit inside that floor.
+
+**PIT (10 bins, 1.0 = calibrated), flat vs tilted:**
+
+    home flat   [0.943, 1.034, 1.033, 1.047, 1.003, 1.096, 1.029, 0.832, 0.979, 1.005]
+    home tilted [0.898, 1.008, 0.965, 1.059, 1.010, 1.058, 1.017, 0.910, 1.019, 1.056]
+    away flat   [0.943, 0.977, 0.997, 1.125, 1.114, 0.982, 0.994, 0.941, 1.014, 0.915]
+    away tilted [0.931, 0.929, 0.918, 1.092, 1.169, 0.971, 0.948, 0.993, 1.060, 0.989]
+
+Both stay close to flat around 1.0 with no consistent middle- or edge-heavy
+pattern either way; the tilt visibly softens home bin 8 (0.832 → 0.910,
+Task 4 flagged this as the one bin worth watching) but otherwise reshuffles
+individual bins without a systematic direction — consistent with "no
+detectable calibration difference at this n", not with a clean win.
+
+**Unreachable-score mass, before and after — CORRECTED 2026-09-09 in review.**
+The first version of this block paired Task 4's **2.3146%** (which is over
+**all** zero-in-TUNE values) with **0.1354%** (which is over the `{1,2,4}`
+subset alone) and called it "roughly 7x (structural) to 7x (full set)". Both
+figures were wrong, and the mismatched ratio was quoted onward by a reader as
+"17x" before this correction landed. **A ratio between two different score
+sets is not a ratio.** Measured like-for-like on the holdout joint, pooled
+home+away, per game:
+
+| score set | flat | structural-only | fitted tilt | like-for-like |
+|---|---|---|---|---|
+| structural {1, 2, 4} | 2.0371% | 1.5448% | **0.1354%** | **15.0x** |
+| incl. sparse-TUNE {1, 2, 4, 50, 56} | 2.2201% | 1.7365% | **0.3213%** | **6.9x** |
+| all zero-in-TUNE (Task 4's set) | 2.3146% | 1.8396% | **0.4136%** | **5.6x** |
+
+**AND THE REASON THE FIRST VERSION GAVE FOR THE CRPS NULL WAS SELF-FLATTERING.**
+It said CRPS "is a low-power instrument for a correction concentrated on a
+handful of low-mass cells". The power claim is true — `se = 0.005822`, power
+against the observed 0.0038 effect is **0.099**, and the 80%-power MDE is
+**0.0163 CRPS** — but it implies a product gain that CRPS cannot see. Measured
+in review, there isn't one.
+
+**The tilt IS a much better DENSITY.** Log-loss at the realised team score,
+out of sample: home 3.67732 → 3.53358 (t = −9.07), away 3.63262 → 3.46194
+(t = −10.68), **pooled −0.157209 nats, se 0.011594, t = −13.56.** Decisive.
+
+**But every market this repo prices disagrees.** Team-total over/under through
+`joint_markets.team_total_price` (2,558 decisions): log-loss t = −0.14, Brier
+t = −0.14, and every line 16.5–27.5 has |t| ≤ 1.53. Game total through
+`total_price` at the real closing `total_line`: CRPS t = −0.73, O/U log-loss
+t = −1.16. Moneyline is invariant by construction (margin marginal preserved
+to 1.4e-17).
+
+**So CRPS is not missing a gain — it is the CDF-integral metric, and it agrees
+with all four threshold metrics.** Every market this repo settles on a
+half-point or integer THRESHOLD, and at a threshold the tilt reshuffles mass on
+both sides of the line and nets out. The benefit lives entirely in exact-score
+density, which nothing here prices.
+
+**A future phase that prices a density** — correct score, integer team totals
+with pushes, alt-score props — **should know this tilt already exists, is
+tested, and is worth 0.157 nats.** Do not re-derive it.
+
+These review figures were measured 2026-09-09 by rebuilding the pipeline
+independently; they are REVIEW-SOURCED and were not re-derived a third time
+when this correction was written.
+
+**VERDICT: REJECTED against the pre-registered second limb** ("ship it iff
+it improves held-out team-score CRPS"). The point estimate favours the tilt
+on both sides, but the improvement is not statistically distinguishable
+from zero at n=1,279 — the same standard Task 4 applied to keep its own
+`|M|`-term out, applied here with the sign of the point estimate reversed
+and the evidence weaker on every measured axis. Built-and-rejected, per the
+plan's own second limb, recorded the way the pace term was in `total.py`:
+the code exists, is tested, and is not wired into any pricing path.
+`analysis/nfl/team_score.py` and `team_score_fit.py` are new, standalone
+modules; nothing in `joint_markets.py` or `markets.py` calls them.
+
+**SHIPPING THE STRUCTURAL ZERO ALONE WAS PROPOSED AND IS MEASURABLY WORSE THAN
+DOING NOTHING.** The tempting split is to ship `kappa(1) = 0.0` — which is a
+THEOREM, not a fit, since no NFL sequence sums to 1 — while rejecting the
+fitted key-number tilt. Measured in review, `flat_team_shape()` on its own:
+
+| | flat | structural-only | |
+|---|---|---|---|
+| pooled CRPS | — | **+0.000557** | WRONG DIRECTION — also fails the gate |
+| game-total O/U log loss @ `total_line` | 0.71250 | **0.71355** | t = **+2.80**, P(flip) = 0.998 |
+| E[T] drift | +0.7985 | **+1.0128** | |
+
+The mechanism is mechanical: zeroing score 1 removes 0.538% of mass and
+per-row renormalisation pushes it **upward** within each margin row, worsening
+a joint whose E[T] is already +0.80 too high. **The theorem is correct;
+applying it in isolation through this transport makes the model worse.** So
+the split is not "pre-registration being relitigated because the answer
+disappointed" — it is a worse idea than the thing being relitigated, and it
+has a t-statistic.
+
+**Unreachable mass must stay a gate INPUT and never a ship criterion.** It is
+trivially driven toward zero by any shape that zeroes those cells, independent
+of whether the distribution improved — demonstrated directly above, where
+`flat_team_shape()` drives score-1 mass to exactly 0 and makes a real priced
+market worse.
+
+**Corrections to this entry's own bookkeeping, all found in review 2026-09-09:**
+
+- **The guard inventory is 17, not 13.** The four `backtest.require_finite`
+  calls in `fit_team_tilt` were excluded from the count; all four survive
+  deletion against the full suite. Not dangerous — a NaN still reaches
+  `TeamScoreShape`'s own isfinite check — but "13 guards found" reads as an
+  inventory and it was short by four.
+- **"The +48 comes from mutation-resistant fixtures" is only partly true.** A
+  32-mutation kill matrix found 12 of 48 tests are the sole killer of at least
+  one mutation, and **four kill nothing**: the three `key_index` tests
+  (arithmetically unfalsifiable while `KEY_LOW = 0` — dropping the `- KEY_LOW`
+  offset leaves them green) and `test_team_score_shape_accepts_the_baseline_profile`.
+  They are kept, because the phase count is a contract and they do document —
+  but the characterisation was generous.
+- **`KEY_HIGH = 48` is unpinned** (mutating it to 47 survives the full suite).
+  This matches `total_distribution`'s own precedent so it is not a divergence,
+  but the boundary is one game wide: score 49 carries **29** draws against the
+  30-draw threshold.
+- **HOLDOUT INDEPENDENCE IS BEING SPENT.** 2021–2025 has now been read at
+  least twice in this phase — Task 4's flat-vs-banded selection and Task 5's
+  flat-vs-tilted — and Task 5's `total_shape` is the arm Task 4 chose *using
+  that holdout*. Pre-registration covers both reads, but Tasks 6 and 7 should
+  know the budget is not fresh.
+
+**The plan's own text was self-contradictory as written** (apply the tilt
+"to the joint's cells and renormalised", which "necessarily perturbs the
+margin marginal", while also saying that invariant "is not relaxed... under
+any circumstance") — resolved, per the plan's own closing sentence ("a tilt
+that cannot hold it is a tilt that must be applied to the conditional
+instead"), by renormalising WITHIN each margin row rather than globally.
+This is not a new discovery — `score_joint` itself already renormalises
+`P(T|M)` the same way for the identical reason — but it is the one place in
+Task 5's own text that needed resolving before any code could be written,
+and it is recorded here because a later reader hitting the same sentence
+should not have to re-derive the resolution.
+
+**Score 1 vs score 4, structurally distinct, not by convention.** `kappa[
+key_index(1)]` must be EXACTLY 0.0 in every `TeamScoreShape`
+`__post_init__` can construct — not a fitted value, a THEOREM the object
+enforces on itself. Every OTHER legal score (4 included) must be STRICTLY
+POSITIVE, a guard TIGHTER than `TotalShape`'s own (which permits an
+individual fitted 0.0). Proven load-bearing directly:
+`fit_team_tilt(frame, total_shape, shrinkage=0.0)` on a fixture where a
+legal score is never drawn RAISES via this exact guard (score 4's raw MLE
+ratio at zero shrinkage is 0/e = 0.0 exactly) — nonzero shrinkage is not a
+tuning nicety, it is what keeps `fit_team_tilt` from ever being able to
+construct an invalid shape at all.
+
+**Mutation-tested: 13 guards found across the three new modules
+(`team_score.py`'s `TeamScoreShape.__post_init__`, `team_score_fit.py`'s
+`fit_team_tilt`, `joint.py`'s new `tilt_team_scores`).** 11 killed cleanly
+and in isolation. 2 are REDUNDANT WITH A DOWNSTREAM GUARD, the way
+`joint_fit.py`'s pooled-residual guard is — deleting either leaves the
+suite non-green (a test still fails), just via a DIFFERENT message than the
+deleted guard's own, so neither is decorative in the "suite stays green"
+sense, but neither is doing unique work either:
+
+  * `TeamScoreShape`'s general "kappa < 0.0" check is subsumed by the two
+    loops beside it (a negative value AT the impossible index still trips
+    "not exactly 0.0"; a negative value at any OTHER index still trips "must
+    carry strictly positive probability" — between the two, every index is
+    covered).
+  * `fit_team_tilt`'s shrinkage finiteness/non-negativity check is subsumed
+    by `TeamScoreShape`'s own guards one call later (a bad shrinkage
+    produces a NaN or negative `kappa` entry, which construction then
+    refuses) — found because an initial test used a regex loose enough
+    (`match="finite"`) to pass against EITHER guard's message; tightened to
+    `match="shrinkage=nan"`, which only `fit_team_tilt`'s own message
+    contains, to make the mutation sweep actually discriminating.
+
+Both are KEPT, honestly, for message specificity rather than defence in
+depth — documented in place in both modules, matching how `joint_fit.py`'s
+own mutation 07 was resolved.
+
+**What the plan got wrong.** The plan's example table (0, 3, 10, 7, 17, 13,
+6, 24, 27, 14, 23, 21) cited lift against a Normal fit to the team-score
+mean/sd as though it were the sizing input; this fit does not use that
+baseline at all — Task 1's own review flagged the Normal-vs-local-window
+lift as baseline-sensitive by about 30%, and the plan's own text said "fit
+it, and let the fit decide" rather than sizing off the Normal lift. The fit
+built here uses the FLAT JOINT's own per-game expected marginal as the
+baseline instead (a game-specific, not pooled-Normal, reference), which is
+a different and more defensible choice than either baseline the plan or its
+review discussed — recorded because a future reader comparing this fit's
+kappa values against the plan's own lift table will otherwise expect them
+to roughly match, and they do not (e.g. plan/Task 1 lift for score 0 is
+3.39x against a Normal; this fit's kappa for score 0 is 2.82x against the
+flat joint's own prediction, which already carries some of that key-number
+shape via the margin's shipped tilt).
+
+### 2026-09-09 — P3b-2 Task 4: the joint beats a naive baseline on real scores, and a flat `|M|`-term beats a fitted one
+
+**Measured with a throwaway script (not committed — see the PR), following
+`scripts/nfl_total_fit.py`'s own route: `state.run_filter` + `qb.apply_to`
+for the margin (state+QB, matching the shipped `margin.MarginParams()`),
+`state.run_filter` alone for the total (state-only, matching the shipped
+`total.TotalParams()`). TUNE = 2016-2020 excl. 2020 (n=961 after exclusion,
+1,201 before), HOLDOUT = 2021-2025 (n=1,279 — matches `total.FITTED
+["holdout_n"]` exactly, confirming the window). Means are `margin.predict()`
+and `total.predict()` off the state ratings — never `spread_line` or
+`total_line` — read against the holdout exactly once.**
+
+**Q1 — calibration.** CRPS (points, lower better) of the model joint's
+`home_score`/`away_score` marginals (margin shape = `shape_fit.shipped_shape()
+.shape_for(|predicted margin|)`, total shape = `total_distribution.flat_shape`
+at the pooled sigma `fit_conditional_bands` fits on TUNE) against the
+TUNE-excl-2020 empirical team-score PMF (n=961 games, 1,922 team-score draws,
+support 0-57 — same window and count as the 2026-09-09 Task 1 entry's item 3):
+
+| | model | baseline (TUNE empirical PMF) | n |
+|---|---|---|---|
+| CRPS home | **5.4450** | 5.6750 | 1,279 |
+| CRPS away | **5.2373** | 5.5221 | 1,279 |
+
+The model beats the naive constant-PMF baseline on both sides, by 0.2300
+(home) and 0.2848 (away) points of CRPS. **There is no market benchmark for
+team totals to beat instead** — no free feed carries them, so a constant is
+the only baseline available here, unlike the game total itself, where
+P3b-1 measured the total mean feeding this joint LOSING to the market by
+0.29 points. What makes the win over that baseline real: the baseline is
+not sandbagged — the ORACLE constant (the holdout's own empirical PMF,
+unavailable in practice) scores 5.6809/5.5128 against the TUNE PMF's
+5.6750/5.5221, so the achievable baseline is already close to the best any
+constant could do — and the model's margin over it is significant (paired
+t = +4.51 home / +5.77 away; bootstrap 95% CI [+0.130, +0.331] home /
+[+0.189, +0.382] away).
+
+Consistency check against P3's own CRPS identity (`scoring.py`: CRPS ≈
+0.7071 × MAE-of-own-mean for a CALIBRATED GAUSSIAN forecast):
+`total.FITTED["holdout_mae"]` is 10.5994, and 0.7071 × 10.5994 = 7.494
+against this run's own flat-total CRPS of 7.5883 (Q2 below). **Not, as
+first written, "expected for a margin-plus-total joint rather than the pure
+total alone"** — measured on the same 1,279 games, plain `total_pmf` at the
+same sigma scores 7.5930, so the joint is 0.0047 points BETTER than the
+plain total, not worse (t = -0.40, i.e. the delta itself is noise, and the
+bonus finding is that the +0.7985 drift below costs nothing). The real
+reason for the 7.494-vs-7.5883 gap: the identity is exact only for a
+calibrated Gaussian, and the observed ratio is 7.5883 / 10.5994 = 0.7159,
+1.2% above the Gaussian constant 0.7071 — an ordinary departure from
+Gaussian calibration, not a joint-versus-marginal effect.
+
+PIT (10 bins, 1.0 = calibrated, `scoring.pit_histogram` + `distribution
+.cdf_bracket`):
+
+    home: [0.9428, 1.0335, 1.0332, 1.0467, 1.0032, 1.0958, 1.0294, 0.8318, 0.9787, 1.0049]
+    away: [0.9426, 0.9770, 0.9965, 1.1246, 1.1140, 0.9815, 0.9940, 0.9406, 1.0140, 0.9153]
+
+Both are close to flat around 1.0 with no consistent middle-heavy or
+edge-heavy pattern and no directional tilt — read as reasonably calibrated at
+n=1,279, the one bin worth flagging is home bin 8 (0.8318), a single low bin
+rather than a trend, plausibly sampling noise at this n.
+
+**Total marginal drift and unreachable-score mass, computed on the model's
+own joint across the holdout (n=1,279) — the SAME two quantities Task 1's
+Finding C measured on EVAL with market lines, recomputed here with model
+means as Task 4 requires:** drift (`joint.total_marginal_drift`) mean
+**+0.7985**, sd 0.3173, range [0.2564, 3.2636] — same sign and order of
+magnitude as Task 1's EVAL/market-line figure (mean +1.0371, sd 0.6076).
+**Not, as first written, attributable to one cause** (the holdout's own
+smaller mean |predicted margin| than EVAL's mean |spread_line|) — that
+conditioner change is one of four, and changing them one at a time on the
+holdout game set shows it is 19% of the gap, not the explanation:
+
+    Task 4 as reported  predicted / predicted_total / 13.8290 : +0.7985
+    + Task 1's sigma     predicted / predicted_total / 14.0459 : +0.8403  (+0.0417, 17%)
+    + Task 1's total      predicted / total_line      / 14.0459 : +0.9082  (+0.0680, 29%)
+    + Task 1's margin     spread_line / total_line     / 14.0459 : +0.9546  (+0.0464, 19%)
+    Task 1 EVAL/market figure                                    +1.0371   (remainder 35% = window)
+
+Same sign, same order of magnitude either way — the sigma source (17%), the
+total mean's own source (29%), the named conditioner (19%) and the
+EVAL-vs-holdout window itself (the 35% remainder) each contribute comparably,
+so no single one of them is "the" reason for the gap. Unreachable-score mass
+(mass the model's joint puts on team scores that were zero-occurrence in the
+TUNE-excl-2020 histogram) mean **2.3146%**, sd 0.6931% — close to Task 1's
+own TUNE-window figure (2.1055% structural / 2.3329% including the two
+sparse-TUNE values), which is a second independent cross-check that both
+measurements are sound.
+
+**Q2 — does the `|M|`-term earn its place? NO — flat is kept, though at
+n=1,279 the win over fitted is not distinguishable from a tie.**
+`fit_conditional_bands` on TUNE gives pooled sigma **13.8290** and
+multipliers **(1.0292, 1.0206, 0.8950)** at edges (3.0, 7.0) — **TUNE-only**.
+On TUNE alone, band 2's 0.8950 IS distinguishable from 1.0 (bootstrap 95%
+CI [0.8041, 0.9825], P(≥1.0) = 1.1%), so it is not a rounding artifact
+there — but **it does not generalise**: refit on the holdout (a review
+probe, never a fitting input) gives multipliers (1.0321, 0.9743, 0.9799) —
+band 2 comes back at 0.98, not 0.895, and the sign the TUNE fit found does
+not survive out of sample.
+
+**The sign was also attributed to the wrong quantity.**
+`fit_conditional_bands` (`joint_fit.py:242-253`) fits `sd(residual | band) /
+sd(residual)` — a marginal DISPERSION ratio that never sees the lattice at
+all — while Finding B's overshoot is a MEAN dependence between |M| and T. A
+dispersion ratio cannot test a mean dependence, so "band 2 below 1.0, as
+predicted, correcting the lattice's overshoot" claimed more than was
+measured: on the holdout, the fitted term moves the model-implied pooled
+corr(|M|, T) by only **-0.0037** against a **+0.0417** overshoot (flat
+0.1042, fitted 0.1005, realised 0.0625) — it closes 9% of what it is
+credited with correcting.
+
+Scored once on HOLDOUT, CRPS of the game total (`joint.total_marginal`,
+`scoring.crps`):
+
+    flat    (pooled sigma everywhere) CRPS = 7.5883
+    fitted  (banded multipliers)      CRPS = 7.5939
+    fitted - flat = +0.00562  se 0.00499  t = +1.127
+    bootstrap 95% CI [-0.00397, +0.01559]   P(sign flips) = 0.127
+
+**Flat and fitted are indistinguishable at n=1,279** — the CI straddles
+zero and one resample in eight reverses the winner. The decision to keep
+flat is right and was pre-registered either way, but "flat wins by 0.0056"
+understates the uncertainty: this test cannot see an effect smaller than
+roughly 0.01 CRPS, and most of the sample carries little signal to find one
+— 79% of holdout games (band counts [529, 480, 270]) draw a multiplier
+within 3% of 1.0. The simpler model is kept because nothing here earns the
+extra parameters, not because the lattice was shown to "already account for"
+the dependence — that claim is the mean-vs-dispersion conjecture above, and
+this measurement cannot support it either way.
+
+**Band edges: reused from `shape_fit.shipped_shape()`'s own (3.0, 7.0)**
+rather than a fresh choice — Task 1's review measured the lattice-induced
+corr(|M|, T) inheriting a ~15% discontinuity at exactly this edge from the
+shipped margin shape's own non-monotone sigma (band 0's 17.5675 exceeds band
+1's 14.7325). Fitting a smooth term through a quantity that is neither
+monotone nor continuous at its own mode would be fitting against noise by
+construction; reusing the shipped shape's own seam at least does not invent
+a second discontinuity the margin side has nothing to match.
+
+**Guards, mutation-tested.** All 15 guards in `analysis/nfl/joint_fit.py`
+(the holdout refusal, the backwards-window check, the empty-stadium-season
+exclusion, the null-season check, the missing-column check, the thin-band
+check, the pooled- and band-level degenerate-residual checks, and
+`BandedConditional`'s five `__post_init__` checks plus `sigma_for`'s two)
+were deleted one at a time and the full suite re-run. All 15 were initially
+found load-bearing except four that showed decorative on a first pass — not
+because the checks themselves were wrong, but because the FIXTURES used to
+exercise them happened to trip a second, still-intact guard with an
+overlapping error message first (the missing-column fixture used a column
+`backtest.require_finite` also protects downstream; the "degenerate" fixture
+made every band degenerate at once, so the band-level guard masked the
+pooled one and vice versa; `sigma_for`'s NaN path had no test at all). Fixed
+by testing `season` missing specifically (the one column with no downstream
+protection), by isolating a fixture where only ONE band is degenerate while
+the pool is not (proven impossible in the other direction: pooled variance is
+the weighted average of within-band variances plus the between-band term, so
+a degenerate pool implies every band is also degenerate — the pooled guard
+can only ever fire when a band guard would have caught it too), and by
+adding the missing NaN test. Re-run after the fixes: all 15 KILLED.
+
+**The pooled guard is redundant control flow, kept for its message alone —
+and the precedent first cited for keeping it was backwards.** Mutation
+07 (the pooled-degenerate-residual guard) dies only on its message text
+(`match="pooled total residual"`): delete the guard's code and the
+band-level guard still raises on the same fixture, so nothing gets past it
+uncaught — the pooled guard's only remaining value is naming the POOLED
+residual specifically rather than a band. It is **not** kept "the way
+`pit_histogram`'s own unreachable isfinite check is kept" — `pit_histogram`
+(`scoring.py:277-282`) documents REMOVING an isfinite check for the
+identical reason ("deleting an isfinite guard here left the full suite
+green, which is the signature of a guard that cannot fire"), so it is the
+COUNTER-precedent, not the precedent, for this one. Kept anyway, honestly:
+message specificity, not defence in depth.
+
+**MINOR 8, added same day:** `edges` was checked for ordering and
+negativity but not finiteness. `inf` is already caught by the ordering
+check when it is not the last edge (nothing compares greater than it), but
+NaN passes both: `7.0 <= nan` is False, so the ordering check never fires,
+and `nan < 0.0` is False, so the negativity check never fires either —
+leaving that band's multiplier permanently unreachable rather than raising.
+Fixed with one `math.isfinite(edge)` check in the same loop, plus one test
+(`test_banded_conditional_refuses_a_non_finite_edge`) that fails with "DID
+NOT RAISE" when the guard is deleted. 15 guards -> 16; re-run: all 16
+KILLED.
+
+### 2026-09-09 — P3b-2 Task 1: across the real game set the lattice over-explains the dependence MORE than the probe found, not less
+
+**Measured by `analysis/nfl/joint.py` Task 1, using a throwaway script (not
+committed — see the PR).** The 2026-09-09 probe measured the two mechanical
+score-lattice constraints (parity, and the floor `total >= abs(margin)`) at a
+single neutral game. This re-measures all six numbers across the real game
+set, and every one of the three that has a probe counterpart (items 1, 3 and
+4) comes back LARGER — same sign, bigger magnitude — than "extend the single
+neutral game to the real slate unchanged" would have predicted.
+
+**CORRECTED same day by quality review.** Three claims below were wrong or
+overstated and are fixed in place rather than re-run from scratch, because
+`analysis/nfl/joint.py` itself was confirmed correct (an 8-mutation sweep,
+all die). (1) 14.0459 is the total's UNCONDITIONAL sd, used below as a stand-in
+for the conditional dispersion around `total_line` — the conditional value is
+13.3470, and the margin side has the same defect. (2) The "pick'em minimises
+the floor's bite" causal story is falsified by this entry's own numbers, once
+decomposed one change at a time. (3) Item 6's +0.0334 parity drift was cited as
+evidence for "independently fitted PMFs generically disagree" when the total
+side has no fit at all — `total_distribution.py` exports only `flat_shape`.
+Every corrected figure below was independently re-derived (not copied from the
+review) using `backtest.total_games`, `shape_fit.shipped_shape()` and
+`total_distribution.flat_shape()` exactly as the Method paragraph describes;
+where my numbers disagree with the review's, both are stated.
+
+**Windows used, stated once here because every number below names which one it
+used:**
+
+| label | filter | seasons | n |
+|---|---|---|---|
+| EVAL | `backtest.total_games`, REG, weeks 2+ | 2002–2025 | **5,840** |
+| TUNE | same, excluding 2020 | 2016–2020 | **961** |
+| HOLDOUT | same | 2021–2025 | **1,279** |
+
+EVAL matches the filter the 2026-09-08 total-key-number entry used, so its
+`corr(|margin|, total) = 0.0745` is the same number, reproduced here as a
+sanity check (0.07446832737579392 both times).
+
+**Method for items 1, 3, 4 and 6 (the ones that need a joint, not just a
+count):** for each EVAL/TUNE game, the margin "mean" is that game's own
+`spread_line` and the total "mean" is its own `total_line` — pre-kickoff
+market values, not model predictions, because reproducing P2d's ratings here
+would mean re-running the state filter over 27 seasons of pbp for a
+report-only task. Item 5 explicitly authorises the market spread as a stand-in
+for "the model's `\|M\|`", and that is the same authorisation this leans on for
+the other three. The margin shape is `shape_fit.shipped_shape().shape_for
+(abs(spread_line))` — P3's FITTED, tilted shape — and the total shape is
+`total_distribution.flat_shape(sigma)` with `sigma` measured fresh on
+whichever window is in play (14.0459 on EVAL, matching the 2026-09-08 entry to
+four decimals; 14.0209 on TUNE), because no total tilt has been fitted yet —
+this is deliberately the FLAT joint the probe used. For each game the two
+independent PMFs are masked by `joint.lattice_cells` and the total side is
+renormalised PER MARGIN ROW, i.e. `P(M) * P(T\|M)`, exactly the construction
+P3b-2 builds for real. Reproducing the probe's own single game (mean margin
+0.0, `shipped_shape().shape_for(0.0)`, `flat_shape(13.7128)`, mean total
+45.1102) through this same code gives corr **0.09183** and drift **+0.60218**
+— matching the probe's 0.0918 and +0.6022, which is the check that the
+methodology here is the probe's, not a different one.
+
+**CORRECTION: 14.0459 IS THE WRONG SIGMA, AND SO IS THE SHIPPED MARGIN SHAPE
+ON THIS WINDOW — both over-dispersed, in the same direction.** 14.0459
+(re-confirmed here, ddof=1) is `sd(total)` — the UNCONDITIONAL dispersion of
+the realised total, the same quantity the 2026-08-24 entry warned about for
+margin ("σ ≈ 14.2 is the UNCONDITIONAL sd; the PMF's σ is ≈ 13.2"). Used as a
+PER-GAME conditional σ around `total_line` it is too wide: the conditional
+value, `sd(total − total_line)` on EVAL, is **13.3470** (re-measured here,
+matches the value already confirmed independently). The margin side has the
+same defect for a different reason: `shipped_shape()` (`FITTED["sigmas"]` =
+17.5675 / 14.7325 / 13.0176) was fitted on 2006–2020 and is applied here,
+unchanged, to 2002–2025. Measured per band (EVAL, |`spread_line`| bands
+(3.0, 7.0), n=1,189/2,852/1,799): the shipped PMF's own implied sd — the
+band-average of each game's PMF sd taken at THAT GAME'S OWN `spread_line`
+mean, because `kappa` indexes ABSOLUTE margin and so is not invariant to where
+the mean sits — is **14.1373 / 13.8925 / 14.0147**, against a realised
+`sd(result − spread_line)` of **13.1301 / 13.1004 / 13.3847**. Pooled: model
+mean|M| **12.2244** against a realised mean|result| of **11.6045**. Both
+sides are too wide on this window, and both push corr and drift UP, not down.
+
+**1. Lattice-implied corr(\|M\|, T), EVAL, n=5,840.** Computed per game (each
+game's own joint has a well-defined corr(\|M\|,T) over its own outcome space)
+and reported as a distribution across games: **mean 0.1169**, sd 0.0497,
+median 0.1093, range [0.0103, 0.3823]. The POOLED version (one 2-D histogram
+over every game, equal weight) gives **0.1150**. **POOLED is the statistic
+actually comparable to the realised 0.0745** — the per-game mean is a
+secondary dispersion statistic, not the same estimand — verified by
+simulation: drawing one (M, T) per game from each game's own joint and
+computing the pooled correlation the way the realised one is computed gives
+**0.1175, sd 0.0113 over 20 replications** (seed 20260909), consistent with
+the analytic pooled 0.1150.
+
+**CORRECTED confound check: `corr(\|spread_line\|, total_line) = +0.0180` is
+the WRONG quantity.** It is small, but pooled and per-game agreeing is not
+evidence of no confound — it is two inflations nearly cancelling. The
+operative quantity is **`corr(E[\|M\|]_g, E[T]_g) = 0.0930`** — five times
+larger — because the floor-induced drift is itself a function of \|spread\|:
+**`corr(\|spread_line\|, drift_g) = 0.4965`**. A wider \|spread\| pushes both
+the model's own E[\|M\|] and its drift up together, and pooled vs per-game
+only look alike here because a ~+5% numerator effect nearly cancels a ~+7%
+denominator inflation — not because there is nothing going on between games.
+
+**BOOTSTRAP of the realised 0.074468 (4,000 resamples, seed 20260909):
+sd 0.0127, 95% CI [0.0502, 0.0992]** (independently confirmed; my own
+reproduction of the same procedure gives sd 0.0124, CI [0.0505, 0.0988] —
+close but not bit-identical, most likely a different resampling-index
+implementation under the same seed, not a substantive disagreement). Against
+this, the AS-SHIPPED pooled gap is (0.1150 − 0.0745) / 0.0127 = **3.19σ**.
+
+**CORRECTION: "pick'em minimises the floor's bite" is FALSIFIED by this
+entry's own numbers.** The claim was that real games' higher mean
+\|spread_line\| (5.39 against the probe's 0.0) explains most of the gap
+between the probe (corr 0.0918) and the real game set (corr 0.1169,
+per-game mean). A one-change-at-a-time decomposition says otherwise:
+
+```
+PROBE as run    spread 0.00  meanT 45.1102  sig 13.7128   corr 0.09183  drift +0.60218
++ EVAL sigma    spread 0.00  meanT 45.1102  sig 14.0459   corr 0.09409  drift +0.65530
++ EVAL mean T   spread 0.00  meanT 43.8459  sig 14.0459   corr 0.10431  drift +0.75383
++ mean |spread| spread 5.39  meanT 43.8459  sig 14.0459   corr 0.10249  drift +0.81672
+EVAL game set   (full per-game simulation, mean)           corr 0.1169  drift +1.0371
+```
+
+(`meanT 43.8459` is `mean(total_line)` on EVAL, not the realised total's mean
+44.6127 — the joint's per-game mean is always the market value, per the
+Method paragraph.) **Moving from pick'em to the slate's mean \|spread\| LOWERS
+corr**, 0.10431 → 0.10249 (Δ = −0.00182), a small NEGATIVE contribution to a
+total change of +0.0251 (0.1169 − 0.09183). The real drivers are the window's
+lower mean `total_line` (+0.0102) and dispersion/Jensen effects across the
+slate (the remaining +0.0144 to reach the full-simulation mean). Every number
+above was independently re-derived and matches the figures already
+circulating on this defect to 4–5 decimals.
+
+**Cause: the shipped BANDED shape is non-monotone in \|spread\|** — band 0's σ
+(17.5675) exceeds band 1's (14.7325) — so a pick'em game has a WIDER margin
+PMF and MORE floor bite than a 3-point game, not less. A sweep at fixed
+`meanT = 43.8459`, `sig = 14.0459` shows a real discontinuity at the band
+edge:
+
+```
+|spread|=2.90  corr 0.10826  drift +0.77864
+|spread|=3.00  corr 0.09163  drift +0.73029   <- band 0 -> band 1, corr drops ~15%
+|spread|=5.39  corr 0.10249  drift +0.81672
+|spread|=6.90  corr 0.11215  drift +0.89855
+|spread|=7.00  corr 0.11119  drift +0.99273   <- band 1 -> band 2, drift jumps
+```
+
+**RECORDED AS AN EXPLICIT INPUT TO TASK 4** (the `|M|`-term fit): the true
+relationship between \|spread\| and this dependence is locally DECREASING
+through the slate's own mode (2.90 → 3.00) and discontinuous at both band
+edges. A term fitted as though it were monotone in \|spread\| would be fit
+against a quantity that is neither, on the window that actually matters.
+
+**CALIBRATED SENSITIVITY, re-derived here (margin bands recalibrated by
+solving, per band and holding `kappa` fixed, for the σ whose band-average
+own-mean PMF sd matches the realised band residual sd above — 16.2055 /
+13.9272 / 12.4634 against the shipped 17.5675 / 14.7325 / 13.0176):**
+
+| | pooled corr | per-game mean | drift |
+|---|---|---|---|
+| as shipped | 0.1150 | 0.1169 | +1.0371 |
+| σ_T = 13.3470 only | 0.1097 | 0.1119 | +0.8897 |
+| both calibrated, σ_T = 13.3470 | 0.0965 | 0.0973 | +0.7866 |
+| both calibrated, pooled sd(T) matched (σ_T = 13.9502) | 0.1012 | 0.1017 | +0.9060 |
+
+(The last row's σ_T is solved so the JOINT's — post-floor-masking — pooled
+Var(T) matches the realised unconditional Var(total); solving against the raw
+total marginal alone, ignoring the floor, gives a materially different
+σ_T = 13.2813 and a visibly worse match to the other three rows, which is why
+the post-floor version is the one reported.) These numbers track the review's
+figures for this table to 3–4 decimals (row 3 here reads 0.0965/0.0973/+0.7866
+against 0.0965/0.0972/+0.7863; row 4 here reads σ_T = 13.9502 against 13.9488,
+0.1012/0.1017/+0.9060 against 0.1011/0.1016/+0.9053 — differences at the
+noise floor of independent calibration solves, not a disagreement worth
+chasing further).
+
+**Finding B survives, at a smaller margin than the uncorrected numbers
+implied.** Using pooled corr and the confirmed bootstrap sd (0.0127): the
+AS-SHIPPED gap over the realised 0.0745 is 3.19σ; under "both calibrated,
+σ_T = 13.3470" it is (0.0965 − 0.0745)/0.0127 = **1.73σ**; under "both
+calibrated, pooled sd(T) matched" it is (0.1012 − 0.0745)/0.0127 = **2.10σ**.
+**The gap is ~1.7–2.1σ, not the 3.19σ the uncorrected numbers imply** — real,
+in the same direction, but a materially smaller effect than first reported.
+
+**Item 3's gate input, recomputed under the same calibration (TUNE, n=961,
+shipped margin + σ_T=14.0459 vs both calibrated + σ_T=13.3470):** the
+structural-set mass moves from **2.1089%** to **1.8415%**, and the full set
+including the two sparse-TUNE values from **2.3372%** to **2.0107%** (my
+reproduction of the as-shipped headline, 2.3372%, sits 0.004 points above the
+entry's own 2.3329% — implementation-level rounding, not a defect; the
+calibrated figure, 2.0107%, lands within 0.0005 points of the review's
+2.0112%). The plan's gate is ≥0.25%, so it still fires either way, but 2.01%
+is the honest number, not 2.33%.
+
+**4. Total marginal drift, EVAL, n=5,840.** Per-game `E[T]_joint - total_line`:
+**mean +1.0371**, sd 0.6076, range [0.0507, 5.3134]. Against the probe's
+single-game **+0.6022**, the real number is **73% larger** — the same
+mechanism as item 1: the probe's neutral game was the least-affected point in
+the space, not a representative one.
+
+**2. Team-score key numbers — this repo's first measurement of them, EVAL,
+n=11,680 team-score draws (2 x 5,840 games), mean 22.3063, sd 10.2223:**
+
+| score | 0 | 3 | 10 | 7 | 17 | 13 | 6 | 24 | 27 | 14 | 23 | 21 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| freq | 1.224% | 2.098% | 5.068% | 2.765% | 6.824% | 4.666% | 1.849% | 6.318% | 5.676% | 3.570% | 4.623% | 3.527% |
+| lift | 3.39x | 3.20x | 2.68x | 2.17x | 2.00x | 1.81x | 1.69x | 1.64x | 1.62x | 1.27x | 1.19x | 0.91x |
+
+**They are strong, as the plan expected, and 0 and 3 individually EXCEED the
+margin's own headline \|3\| lift of 2.83x** against a Normal fit to the
+team-score mean/sd (22.3063 / 10.2223), same convention as the margin's own
+figure. **The lift is baseline-sensitive, by about ±30%, and that matters for
+Task 5's gate.** Team scores have skew 0.268 against the margin's 0.077, so a
+Normal is a worse local fit here than it is for margin. Review reports
+local-window-baseline lifts of 2.33x (score 0) and 2.49x (score 3) — both
+still below the margin's 2.83x, reversing which side of the margin's figure
+the headline lift sits on. I could not independently settle on a local-window
+definition that reproduced those two numbers in the time available (my own
+neighbour-average attempt returns nonsense, because nearly every score near 0
+is itself a legitimate scoring combination, so a "non-key local window" there
+is nearly empty) — so 2.33x/2.49x are REVIEW-SOURCED here, not
+independently re-derived, and are flagged as such rather than adopted as
+measured fact. The qualitative point stands regardless of which baseline
+wins: this headline number should not be read as decisive on its own.
+
+**CORRECTED: `1` is arithmetically IMPOSSIBLE; `4` is merely UNOBSERVED, and
+Task 5 must not treat them the same way.** A single point requires a
+preceding touchdown, so no NFL sequence sums to exactly 1 — that is a
+structural zero. Four is a legal score (two safeties, 2 + 2 = 4) that simply
+did not occur in this sample: confirmed directly, `count(1)=0, count(2)=1,
+count(4)=0, count(5)=5` of 11,680 EVAL team-score draws — safeties DO occur
+(count(2)=1, count(5)=5), so 4 is reachable and only unobserved. A Task 5
+gate that clamps score 4 to zero probability because this entry once called
+it a "hard zero" would be encoding a sampling artifact as an arithmetic law.
+
+**3. Mass the FLAT joint puts on team scores unreached in TUNE, n=961 games
+(1,922 team-score draws).** Zero-occurrence scores in TUNE, `[0, 57]`: **{1, 2,
+4, 50, 56}**. 50 and 56 are a small-sample artifact of TUNE, not a structural
+zero — both occur in the wider EVAL window (3 and 9 times respectively), so
+they are reported separately rather than folded into the headline:
+
+| score | 1 | 2 | 4 | 50 | 56 |
+|---|---|---|---|---|---|
+| joint mass | 0.5622% | 0.6567% | 0.8866% | 0.1814% | 0.0460% |
+
+**Mass on the structural set {1, 2, 4}: 2.1055%. Including the two sparse-TUNE
+values: 2.3329%.** Both exceed the probe's single-game **1.9656%** on {1, 4,
+5} — a third disagreement in the same direction as items 1 and 4, for the same
+reason: TUNE's real games are not, on average, the probe's neutral one.
+
+**5. sigma(T \| \|M\| band), conditioner = `\|spread_line\|` (pre-kickoff,
+never the realised margin), by tercile:**
+
+| | T1 (low) | T2 | T3 (high) |
+|---|---|---|---|
+| EVAL, n=5,840 | n=1,946, \|spread\| in [0,3], **sd 14.1161** | n=1,947, [3,6.5], **sd 14.5301** | n=1,947, [6.5,27], **sd 13.4587** |
+| HOLDOUT, n=1,279 | n=426, [1,3], **sd 13.3251** | n=426, [3,6.5], **sd 14.6986** | n=427, [6.5,20.5], **sd 12.8767** |
+
+**THE TIE-BREAK, undocumented until now.** The EVAL bands `[0,3]` / `[3,6.5]`
+/ `[6.5,27]` overlap at 3 and 6.5, and the quoted n's (1,946/1,947/1,947) are
+only reachable by splitting `|spread_line|` ties across the boundary by rank
+— a plain `>=`/`<` value split does not land on those counts (STRICT
+value-based cuts at the same tercile quantiles give n=1,189/2,584/2,067
+instead, verified directly). Re-derived here with a stable sort on
+`|spread_line|` and a straight rank cut at 1,946/3,893: sd **14.1158 /
+14.6078 / 13.3898** — close to but not identical to this entry's own
+published 14.1161 / 14.5301 / 13.4587, because the original script's specific
+tie-break order (which row wins a tied `|spread_line|`) was never recorded and
+is not fully recoverable from a stable sort alone. **The STRICT-quantile
+variant (no tie-splitting, n=1,189/2,584/2,067) gives sd 14.2295 / 14.4202 /
+13.4547 — verified directly, and matches exactly.** The non-monotone
+conclusion (rises then falls) holds in every variant tried.
+
+**AND: "flat in the same way P3b-1 found... (+0.43, flat)" was a FALSE
+EQUIVALENCE — dropped.** Range (max − min) of this item's own published
+sds: **1.0714 on EVAL** (verified: 14.5301 − 13.4587), and **1.8219 on
+HOLDOUT** (verified: 14.6986 − 12.8767) — 2.5× and 4.2× the +0.43 spread
+in `total_line`'s σ(margin)-by-tercile finding, not the same order of
+magnitude. (The review quoted 1.73 for HOLDOUT; the entry's own published
+numbers give 1.82. A strict-quantile reconstruction of the HOLDOUT tercile
+gives range 1.7259, which is close to the review's figure — so the review's
+1.73 most likely reads a different tie-break variant than the one actually
+published here. Either number is 4×+ the +0.43 it was wrongly equated to, so
+this does not change the conclusion.) Non-monotone is the correct and
+operative finding on its own; it needed no borrowed "flatness" from a
+different item to make its case.
+
+`corr(\|spread_line\|, total) = -0.0032`, consistent with no usable
+relationship. The pre-kickoff-knowable conditioner gives nothing monotone
+here either; the same caution applies: an outcome-conditioned version would
+very likely look cleaner and would mean nothing.
+
+**6. Parity, EVAL, n=5,840.** Realised **P(M odd) = P(T odd) = 0.539384**,
+matching the 2026-09-08 entry's theorem-exact figure. The two INDEPENDENTLY
+fitted marginals do not agree: margin's shipped (tilted) PMF gives its own
+odd-mass **mean 0.5333** (sd 0.0099) averaged over games at each game's own
+conditions, while total's flat (untilted — nothing has been fitted yet) PMF
+gives **mean 0.4999** (sd 0.00008, i.e. indistinguishable from the exactly-0.5
+an untilted symmetric discretisation should give). **Drift: +0.0334** (all
+four figures re-verified directly).
+
+**CORRECTED: this is NOT evidence for "independently fitted PMFs generically
+disagree" — the total side has no fit to disagree with.**
+`total_distribution.py` exports only `flat_shape`; there is no fitted total
+`kappa` anywhere in this repo, so "the untilted total puts 0.4999 on odd
+against a realised 0.5394" is what the +0.0334 drift actually says — the
+total's parity tilt is unfitted, not that two fitted models disagree. The
+decomposition this drift was cited to support — parity equality holds by
+theorem, the floor argument is independent of it, and the joint therefore has
+to be `P(M) * P(T\|M)` rather than a coupling of two separately-fit marginals —
+is still the right architecture. This specific number is just not the
+evidence for it, and should not be quoted as though it were until a total
+tilt actually exists to disagree with something.
+
+**Net effect on the plan.** Every number here that has a probe counterpart
+(items 1, 3 and 4) came back LARGER than the probe reported, never smaller —
+the probe was optimistic about the SIZE of the effect (not, as an earlier
+version of this entry claimed, because pick'em minimises the floor's bite —
+see the correction above, which is not monotone in \|spread\| and does not
+support that story). Tasks 2–7 should size the correction the floor needs
+against the real-game-set numbers above, not the probe's, and Task 4 in
+particular should treat the band-edge discontinuity above as a hazard rather
+than fit a smooth term through it.
+
+**Reproducibility.** All six of this entry's original numbers, and every
+corrected or added figure above, come from an uncommitted scratchpad script,
+consistent with the 2026-08-15 blend-weight-fit plan's own precedent for
+report-only measurement. Task 6's `scripts/nfl_joint_fit.py` driver is where
+this gap closes: it is the first COMMITTED script over this construction, and
+running it should reproduce every number in this entry without a fresh
+scratchpad each time.
 
 ### 2026-09-07 — the drought is 25 days, the digest was never silent, and on today's slate the stake floor is not the binding gate
 
@@ -2582,7 +3501,7 @@ plan for the per-task walk (785 → 814 → 756).
 | P2d | **Rescoped** — the points scale (MAE/RMSE + fitted edge→margin), and the measurement that says HFA is a constant | [plan](docs/superpowers/plans/2026-08-21-p2d-points-scale-and-hfa.md) | **merged** 2026-08-24 (PR #31, `5b7ffcd`) — complete 2026-08-22, 1147 → 1182 tests; holdout **10.33 MAE** vs market 9.77; dynamic HFA measured and **rejected**. Verified on `staging` before merge and on the production checkout after |
 | P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **merged** 2026-08-24 (PR #33, `4015fd5`) — complete 2026-08-24, 1,182 → 1,354 tests; holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
 | P3b-1 | **Total mean + total PMF**, benchmarked against `total_line`. Split out of P3b 2026-09-08 because the joint and team totals have no market to price against until a book feed exists | [plan](docs/superpowers/plans/2026-08-28-p3b-total-distribution.md) | **complete** 2026-09-09 (1,416 → 1,468 tests: 1,461 passed + 7 deselected). `total = 42.3512 + 25.8638 * total_edge`, state-only (no QB layer, enforced). Held out n=1,279: model MAE **10.5994** vs market **10.3127** — the model LOSES by 0.29, against the margin model's 0.57, so the total is closer to the market but does not beat it. **Pace tested and REJECTED** (10.6532 with it). `total_line` settled as a CLOSING total. Installs nothing, schedules nothing |
-| P3b-2 | The joint `P(M)·P(T\|M)` + team totals and alt totals — what P8's SGP/correlation needs | not written | not started. Gated on a book feed: spec §5 marks these "derived free; needs a book feed to price against", so they can be built but not validated. The joint must be built as P(M)·P(T\|M), NOT by coupling two independently fitted marginals — total + margin = 2·home forces shared parity, so P(M odd) = P(T odd) exactly, and independently fitted PMFs generically disagree, in which case NO joint exists |
+| P3b-2 | The joint `P(M)·P(T\|M)` + team totals and alt totals — what P8's SGP/correlation needs | [plan](docs/superpowers/plans/2026-09-09-p3b2-score-joint.md) | **complete** 2026-09-10 (**1,514 → 1,645** tests). **NOTE THE BASELINE: 1,514, not the 1,468 P3b-1 left** — PRs #37, #38 and #40 landed in between, and the plan was nearly written against the stale number. Seven tasks. **The joint is calibrated**: held out n=1,279, team-score CRPS **5.4450 home / 5.2373 away** against a tuning-window constant's 5.6750 / 5.5221, paired t = +4.51 / +5.77, PIT flat. **Two fitted terms were BUILT and REJECTED** on pre-registered gates — the `\|M\|`-banded conditional (flat 7.5883 vs fitted 7.5939, P(sign flip) 0.127) and the team-score tilt (P(sign flip) 0.256 / 0.292). **There is NO market benchmark for team totals**, so a constant is the only bar available and "beats a constant" is necessary, not sufficient — P3b-1's total mean, which feeds this joint, still loses to the market by 0.29. `scripts/nfl_joint_fit.py` regenerates every figure. Installs nothing, schedules nothing, prices nothing |
 | P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
 | P6 | News triage, inactives handler, runbook | not written | not started |
