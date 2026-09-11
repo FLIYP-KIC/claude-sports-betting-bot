@@ -191,7 +191,8 @@ Move the ATS/ML/CRPS scoring core out of `nfl_distribution_fit.py` into
 
 ```python
 # analysis/nfl/market_scoring.py (fragment)
-def ats_record(frame, probabilities, line_column: str = "spread_line") -> dict:
+def ats_record(frame: pl.DataFrame, probabilities: Sequence[float],
+               line_column: str = "spread_line") -> dict:
     """ATS rate, log loss and push count against ``line_column``.
 
     THE PUSH IS EXCLUDED, NEVER FOLDED INTO A LOSS. It is reachable at every
