@@ -164,3 +164,138 @@ def test_the_promotion_did_not_move_the_drivers_numbers():
         assert scored[key] == frozen, f"{key} moved: {frozen} -> {scored[key]}"
     for got, frozen in zip(scored["pit"], _FROZEN_PIT):
         assert got == pytest.approx(frozen, abs=1e-11)
+
+
+# ── Task 2: location, dispersion, and the disagreement buckets ────────────────
+
+def test_wilson_interval_is_symmetric_at_one_half():
+    """20 of 40 must bracket 0.5 symmetrically. Hand-checkable anchor."""
+    lo, hi = market_scoring.wilson_interval(20, 40)
+    assert lo == pytest.approx(0.351995, abs=1e-6)
+    assert hi == pytest.approx(0.648005, abs=1e-6)
+    assert (lo + hi) / 2 == pytest.approx(0.5, abs=1e-12)
+
+
+def test_wilson_interval_stays_inside_zero_one_where_the_normal_approximation_does_not():
+    """At 39 of 40 the normal approximation returns an upper bound ABOVE 1.
+
+    That is the regime P3c works in — small segments near an edge — and it is
+    why this is Wilson rather than `p +/- z*sqrt(p(1-p)/n)`.
+    """
+    p, n, z = 39 / 40, 40, 1.959964
+    naive_hi = p + z * math.sqrt(p * (1 - p) / n)
+    assert naive_hi > 1.0                      # the approximation is broken here
+    lo, hi = market_scoring.wilson_interval(39, 40)
+    assert 0.0 < lo < hi < 1.0                 # Wilson is not
+
+
+def test_wilson_interval_refuses_zero_games():
+    with pytest.raises(ValueError, match="undefined"):
+        market_scoring.wilson_interval(0, 0)
+
+
+def test_wilson_interval_refuses_more_wins_than_games():
+    with pytest.raises(ValueError, match="outside"):
+        market_scoring.wilson_interval(5, 4)
+
+
+def test_mean_with_interval_is_hand_derived():
+    """[1, 2, 3, 4]: mean 2.5, sample sd sqrt(5/3), se sd/2."""
+    got = market_scoring.mean_with_interval([1.0, 2.0, 3.0, 4.0])
+    assert got["mean"] == pytest.approx(2.5, rel=1e-12)
+    assert got["sd"] == pytest.approx(math.sqrt(5.0 / 3.0), rel=1e-12)
+    assert got["se"] == pytest.approx(math.sqrt(5.0 / 3.0) / 2.0, rel=1e-12)
+    assert got["lo"] < got["mean"] < got["hi"]
+
+
+def test_mean_with_interval_refuses_a_single_value():
+    with pytest.raises(ValueError, match="no interval"):
+        market_scoring.mean_with_interval([1.0])
+
+
+def test_error_decomposition_identity_is_exact_not_approximate():
+    """mse == bias^2 + variance to the last bit, on deliberately ragged input.
+
+    Returned as `identity_residual` rather than trusted, because this is the
+    one claim in the module that arithmetic alone could silently break.
+    """
+    got = market_scoring.error_decomposition([1.0, 2.0, 3.0, 4.0],
+                                             [1.5, 1.0, 4.0, 3.0])
+    assert got["identity_residual"] == 0.0
+    assert got["mse"] == pytest.approx(got["bias_squared"] + got["variance"],
+                                       rel=1e-15)
+    assert got["bias"] == pytest.approx(0.125, rel=1e-12)
+
+
+def test_error_decomposition_separates_a_pure_bias_from_a_pure_spread():
+    """A constant offset is ALL bias and no variance; a symmetric spread is the
+    reverse. This is the distinction the whole task exists to draw: a bias is
+    correctable arithmetic, dispersion is a modelling limit.
+    """
+    pure_bias = market_scoring.error_decomposition([3.0, 3.0, 3.0], [0.0, 0.0, 0.0])
+    assert pure_bias["bias"] == pytest.approx(3.0, rel=1e-12)
+    assert pure_bias["variance"] == pytest.approx(0.0, abs=1e-15)
+
+    pure_spread = market_scoring.error_decomposition([2.0, -2.0], [0.0, 0.0])
+    assert pure_spread["bias"] == pytest.approx(0.0, abs=1e-15)
+    assert pure_spread["variance"] == pytest.approx(4.0, rel=1e-12)
+
+
+def test_error_decomposition_reports_mae_but_does_not_decompose_it():
+    """MAE is present because every prior phase quoted it, and is NOT part of
+    the identity. The plan's Task 2 asked for "MAE decomposed into bias^2 and
+    variance"; no such identity exists for an absolute loss, and this pins that
+    the module did not invent one.
+    """
+    got = market_scoring.error_decomposition([1.0, 2.0, 3.0, 4.0],
+                                             [1.5, 1.0, 4.0, 3.0])
+    assert got["mae"] == pytest.approx(0.875, rel=1e-12)
+    assert got["mae"] != pytest.approx(got["bias_squared"] + got["variance"])
+
+
+def test_error_decomposition_refuses_a_length_mismatch():
+    with pytest.raises(ValueError, match="against"):
+        market_scoring.error_decomposition([1.0, 2.0], [1.0])
+
+
+def test_disagreement_buckets_assign_each_game_to_its_own_gap():
+    """Gaps of 0.5, 2.0, 5.0 and 9.0 land one per bucket at edges (1, 3, 7)."""
+    frame = pl.DataFrame({
+        "result":      [7, -3, 10, -20],
+        "spread_line": [3.0, -2.0, 5.0, -10.0],
+        "predicted":   [3.5, -4.0, 10.0, -19.0],
+    })
+    got = market_scoring.disagreement_buckets(frame, (0.9, 0.2, 0.8, 0.1))
+    assert [b["bucket"] for b in got] == ["[0.0, 1.0)", "[1.0, 3.0)",
+                                          "[3.0, 7.0)", "[7.0, inf)"]
+    assert [b["n"] for b in got] == [1, 1, 1, 1]
+
+
+def test_disagreement_buckets_report_an_empty_bucket_rather_than_omitting_it():
+    """A missing bucket would silently renumber the others in a report."""
+    frame = pl.DataFrame({
+        "result": [7, 8], "spread_line": [3.0, 3.0], "predicted": [3.2, 3.4],
+    })
+    got = market_scoring.disagreement_buckets(frame, (0.6, 0.6))
+    assert len(got) == 4
+    assert got[0]["n"] == 2
+    assert all(b.get("empty") for b in got[1:])
+
+
+def test_disagreement_buckets_carry_an_interval_and_a_resolvability_verdict():
+    """Every rate this phase reports is accompanied by what it would take to
+    believe it. A bucket that does not clear breakeven gets `None` rather than
+    a sample size for an edge that is not there.
+    """
+    frame = pl.DataFrame({
+        "result":      [7, 8, 9, 1],
+        "spread_line": [3.0, 3.0, 3.0, 3.0],
+        "predicted":   [3.2, 3.4, 3.1, 3.3],
+    })
+    got = market_scoring.disagreement_buckets(frame, (0.9, 0.9, 0.9, 0.9))[0]
+    assert got["ci"][0] < got["rate"] < got["ci"][1]
+    assert got["resolvable_at"] is not None      # 3 of 4 clears breakeven
+
+    losing = market_scoring.disagreement_buckets(frame, (0.1, 0.1, 0.1, 0.1))[0]
+    assert losing["rate"] < market_scoring.BREAKEVEN_AT_MINUS_110
+    assert losing["resolvable_at"] is None

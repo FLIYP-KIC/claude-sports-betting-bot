@@ -1160,6 +1160,73 @@ the others.
 
 ## Measured facts
 
+### 2026-09-12 — P3c Task 2: the gap to the close is 101% DISPERSION, and the model is better CENTRED than the market
+
+**Measured by `scripts/nfl_diagnosis.py`, committed and re-runnable.** Model is
+the shipped state+QB rating through `margin.predict`; market is `spread_line`,
+a CLOSING line. TUNE 2016–2020 excl. 2020 (n=961), HOLDOUT 2021–2025 (n=1,279).
+
+| | bias | sd | MAE | MSE |
+|---|---|---|---|---|
+| **TUNE** model | −0.0000 | 13.1897 | 10.2733 | 173.9682 |
+| **TUNE** market | +0.0983 | 12.6337 | 9.7414 | 159.6204 |
+| **HOLDOUT** model | **−0.2607** | **13.2428** | 10.3339 | 175.4385 |
+| **HOLDOUT** market | **−0.5383** | **12.6045** | 9.7658 | 159.1632 |
+
+The holdout MAE pair reproduces P2d's recorded 10.33 vs 9.77 exactly, which is
+the check that this driver prices the model the repo actually ships.
+
+**DECOMPOSED, THE ANSWER IS UNAMBIGUOUS.** `mse = bias² + variance` is an
+identity, and the driver returns its residual rather than trusting it — measured
+0.00e+00 on three of the four rows and 2.84e-14 on the fourth. Splitting the
+holdout's excess MSE of **+16.2753**:
+
+| source | contribution | share |
+|---|---|---|
+| **DISPERSION** | **+16.4983** | **+101.4%** |
+| LOCATION | **−0.2218** | **−1.4%** |
+
+**The model's |bias| is SMALLER than the market's — 0.2607 against 0.5383.** We
+are better centred than the close and beaten entirely on spread. So:
+
+> **There is no location error to correct. Recentring the model would make it
+> slightly WORSE, and the 0.57-point MAE gap is not correctable arithmetic — it
+> is a modelling limit.**
+
+This closes Q1, and it removes an entire class of cheap fix from the table
+before P4 could be built around one.
+
+**`mean(predicted − close)` flips sign between windows** — −0.0984
+[−0.3444, +0.1476] on TUNE, +0.2776 [+0.0721, +0.4831] on HOLDOUT. The holdout
+interval excludes zero, but a systematic bias that reverses direction between
+adjacent windows is not systematic. `sd(predicted − close)` is 3.89 / 3.75, so
+the model disagrees with the close by nearly four points routinely while being
+worse than it.
+
+**Q3 — THE MODEL IS MOST WRONG EXACTLY WHEN IT DISAGREES LOUDEST**, and the
+pattern holds on both windows independently:
+
+| \|predicted − close\| | TUNE rate | HOLDOUT rate | holdout 95% CI |
+|---|---|---|---|
+| [0, 1) | 48.92% | 50.79% | [44.67%, 56.88%] |
+| **[1, 3)** | **54.31%** | **52.90%** | [48.44%, 57.32%] |
+| [3, 7) | 49.47% | **47.71%** | [43.06%, 52.39%] |
+| [7, ∞) | **45.76%** | 50.00% | [38.89%, 61.11%] |
+
+Breakeven at −110 is **52.3810%**, not 50%. **No bucket demonstrates an edge:
+every 95% interval straddles breakeven.** The [1, 3) bucket sits above it on
+both windows, which is the only mildly interesting cell in the table — and it
+needs **5,257 games** (TUNE) and **71,570 games** (HOLDOUT) to resolve at 80%
+power, against bucket sizes of 313 and 482. It is 1 of 4 buckets in a search,
+it has not been through the permutation null, and it is not evidence of
+anything yet. Tasks 3–4 own that question.
+
+**The loud-disagreement buckets are the phase's real signal.** [3, 7) on the
+holdout is 47.71% — the model's *confident* disagreements with the close lose
+at a rate that would cost money quickly. That is the cleanest available evidence
+that the market holds information the model does not, which is precisely the
+Tier B hypothesis, and it points at P6 rather than at more modelling.
+
 ### 2026-09-11 — the NFL capture cadence is ALREADY over-sampling its source, and a second daily pass would record duplicates
 
 **Asked because the 2026 season has started and the obvious worry was that one

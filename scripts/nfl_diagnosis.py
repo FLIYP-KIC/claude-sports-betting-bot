@@ -1,0 +1,178 @@
+"""P3c: where the model's gap to the closing line actually lives.
+
+    python scripts/nfl_diagnosis.py
+
+Report-only. It prints and writes nothing, fits nothing, and ships no
+parameter — the phase exists to measure models already shipped.
+
+BUILT AT TASK 2 RATHER THAN TASK 5, DELIBERATELY. P3b-2 measured Tasks 1, 4 and
+5 with throwaway scripts that were never committed, and left three MASTER_NOTES
+entries resting on prose descriptions of a method nobody could re-run. Task 6
+then had to rebuild the lot — and rebuilding found two defects in its own
+reconstruction, which is exactly the argument for having the driver first.
+
+WHAT IT ANSWERS, in the plan's numbering:
+
+  Q1  Is the gap LOCATION or DISPERSION? A bias is correctable arithmetic; a
+      wider spread is a modelling limit, and no recentring touches it.
+  Q3  When the model DISAGREES with the close, is it ever right? Bucketed by
+      how loudly it disagrees.
+
+Q2 and Q4 — the pre-registered segments and the permutation null — are Tasks 3
+and 4 and are not in here yet.
+
+BREAKEVEN IS 52.3810%, NOT 50%. Every rate below is printed beside it. A model
+hitting 51% is a losing bet that reads like a winning model, and this phase's
+single easiest misreport would be quoting a rate against a coin flip.
+
+THE WINDOWS ARE NOT INTERCHANGEABLE. Tuning is where hypotheses are allowed to
+come from. The holdout has already been read at least twice — P3's shape
+selection and P3b-2's two rejected terms — so a number from it confirms, never
+discovers. Both are printed side by side so the difference is visible rather
+than asserted.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import nflreadpy as nfl
+import polars as pl
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from analysis.nfl import (  # noqa: E402
+    backtest, distribution, fit, margin, market_scoring, markets, qb,
+    shape_fit, state, total,
+)
+from pipeline.nfl import nflverse  # noqa: E402
+
+HISTORY_FROM = 1999
+
+QB_COLUMNS = ("season", "week", "posteam", "play_type",
+              "passer_player_id", "qb_epa", "cpoe")
+
+TUNE_SEASONS = fit.TUNE_SEASONS
+HOLDOUT_SEASONS = fit.HOLDOUT_SEASONS
+
+
+def _rated(pbp: pl.DataFrame, qb_pbp: pl.DataFrame) -> pl.DataFrame:
+    """The shipped P2c model: state-space rating plus the QB adjustment."""
+    return qb.apply_to(
+        state.run_filter(state.weekly_observations(pbp)),
+        qb.team_adjustment(qb_pbp),
+    )
+
+
+def _priced(rated: pl.DataFrame, schedules: pl.DataFrame,
+            seasons: tuple[int, int]) -> pl.DataFrame:
+    """Games in ``seasons`` with the rating edge and P2d's conditional mean."""
+    games = backtest.evaluation_games(schedules, seasons=seasons)
+    priced = backtest.rating_edges(games, lambda s, w: rated.filter(
+        (pl.col("season") == s) & (pl.col("week") == w)
+    ))
+    return margin.predict(priced, margin.MarginParams()).with_columns(
+        pl.col("spread_line").abs().alias("abs_spread")
+    )
+
+
+def _cover_probabilities(frame: pl.DataFrame, banded) -> list[float]:
+    """P(home covers) per game, off the shipped margin PMF.
+
+    THE CONDITIONER IS THE SHIPPED ONE. `distribution.FITTED["conditioning"]`
+    records what P3 selected out of sample; hardcoding a different one here
+    would score a model this repo does not run.
+    """
+    conditioning = distribution.FITTED["conditioning"]
+    out = []
+    for game in frame.iter_rows(named=True):
+        value = 0.0 if conditioning == "none" else game[conditioning]
+        support, probs = distribution.margin_pmf(game["predicted"],
+                                                 banded.shape_for(value))
+        out.append(markets.spread_price(support, probs,
+                                        float(game["spread_line"])).cover)
+    return out
+
+
+def _report_decomposition(label: str, frame: pl.DataFrame) -> None:
+    """Q1 for one window: the model's error against reality, and the market's."""
+    observed = frame["result"].to_list()
+    model = market_scoring.error_decomposition(frame["predicted"].to_list(),
+                                               observed)
+    market = market_scoring.error_decomposition(frame["spread_line"].to_list(),
+                                                observed)
+    print(f"\n  {label}  n={model['n']}")
+    print(f"    {'':<18}{'bias':>9}{'sd':>10}{'MAE':>10}{'MSE':>11}")
+    for name, d in (("model", model), ("market (close)", market)):
+        print(f"    {name:<18}{d['bias']:>+9.4f}{d['sd']:>10.4f}"
+              f"{d['mae']:>10.4f}{d['mse']:>11.4f}")
+    print(f"    identity residual: model {model['identity_residual']:.2e}, "
+          f"market {market['identity_residual']:.2e}  (mse = bias^2 + var)")
+
+    excess_bias = abs(model["bias"]) - abs(market["bias"])
+    excess_sd = model["sd"] - market["sd"]
+    print(f"    EXCESS over the market:  |bias| {excess_bias:+.4f}   "
+          f"sd {excess_sd:+.4f}")
+    verdict = ("LOCATION" if abs(excess_bias) > abs(excess_sd) else "DISPERSION")
+    print(f"    -> the gap is mostly {verdict}")
+
+    gap = market_scoring.mean_with_interval(
+        [p - line for p, line in zip(frame["predicted"].to_list(),
+                                     frame["spread_line"].to_list())])
+    print(f"    mean(predicted - close) = {gap['mean']:+.4f} "
+          f"[{gap['lo']:+.4f}, {gap['hi']:+.4f}]  sd {gap['sd']:.4f}")
+
+
+def _report_buckets(label: str, frame: pl.DataFrame, probs: list[float]) -> None:
+    """Q3 for one window: is the model ever right when it disagrees loudly?"""
+    print(f"\n  {label}")
+    print(f"    {'gap':<14}{'n':>6}{'push':>6}{'rate':>9}{'edge':>9}"
+          f"{'95% CI':>20}{'need':>9}")
+    for b in market_scoring.disagreement_buckets(frame, probs):
+        if b.get("empty"):
+            print(f"    {b['bucket']:<14}{0:>6}{'':>6}{'(empty)':>9}")
+            continue
+        need = b["resolvable_at"]
+        need_s = f"{need:,}" if need else "--"
+        print(f"    {b['bucket']:<14}{b['graded']:>6}{b['pushes']:>6}"
+              f"{b['rate']:>8.2%}{b['edge']:>+9.2%}"
+              f"   [{b['ci'][0]:.2%}, {b['ci'][1]:.2%}]{need_s:>9}")
+
+
+def main() -> None:
+    nflverse.use_shared_cache()
+
+    last = HOLDOUT_SEASONS[1]
+    print(f"loading pbp {HISTORY_FROM}-{last} ...", flush=True)
+    raw = nfl.load_pbp(seasons=list(range(HISTORY_FROM, last + 1)))
+    pbp = backtest.narrow(raw)
+    qb_pbp = raw.select(QB_COLUMNS)
+    schedules = nfl.load_schedules()
+
+    print("running the state filter with the QB layer ...", flush=True)
+    rated = _rated(pbp, qb_pbp)
+
+    tune = _priced(rated, schedules, TUNE_SEASONS).filter(
+        ~pl.col("season").is_in(total.EMPTY_STADIUM_SEASONS))
+    hold = _priced(rated, schedules, HOLDOUT_SEASONS)
+    banded = shape_fit.shipped_shape()
+
+    print(f"\nbreakeven at -110 = {market_scoring.BREAKEVEN_AT_MINUS_110:.4%}"
+          "   (NOT 50% -- a 51% model is a losing bet)")
+
+    print("\n=== Q1. is the gap LOCATION or DISPERSION? ===")
+    _report_decomposition(f"TUNE    {TUNE_SEASONS} excl 2020", tune)
+    _report_decomposition(f"HOLDOUT {HOLDOUT_SEASONS}", hold)
+
+    print("\n=== Q3. when the model disagrees with the close, is it right? ===")
+    _report_buckets(f"TUNE    {TUNE_SEASONS} excl 2020", tune,
+                    _cover_probabilities(tune, banded))
+    _report_buckets(f"HOLDOUT {HOLDOUT_SEASONS}", hold,
+                    _cover_probabilities(hold, banded))
+    print("\n  'need' is the games required to DEMONSTRATE that bucket's rate")
+    print("  at 80% power. Compare it against the bucket's own n before")
+    print("  believing any of them.")
+
+
+if __name__ == "__main__":
+    main()

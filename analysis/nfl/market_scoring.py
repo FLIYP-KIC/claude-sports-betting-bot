@@ -156,3 +156,132 @@ def _normal_quantile(p: float) -> float:
     r = q * q
     return (((((a[0]*r + a[1])*r + a[2])*r + a[3])*r + a[4])*r + a[5])*q / \
            (((((b[0]*r + b[1])*r + b[2])*r + b[3])*r + b[4])*r + 1.0)
+
+
+def wilson_interval(wins: int, n: int, z: float = 1.959964) -> tuple[float, float]:
+    """Wilson score interval for a proportion, NOT the normal approximation.
+
+    The normal approximation `p +/- z*sqrt(p(1-p)/n)` is wrong in exactly the
+    regime this phase works in: small segments and proportions near an edge. It
+    can return a bound below 0 or above 1, and at n=40 its coverage is visibly
+    off. Wilson costs three more lines and does neither.
+
+    P3c segments the holdout into buckets of a few hundred games and then asks
+    whether any of them clears 52.3810%, so an interval that is too narrow at
+    small n would manufacture exactly the finding the phase is trying not to
+    manufacture.
+    """
+    if n <= 0:
+        raise ValueError(
+            f"n={n}. An interval over zero games is not wide, it is undefined, "
+            "and returning (0, 1) would read as a measured certainty of nothing."
+        )
+    if not 0 <= wins <= n:
+        raise ValueError(f"wins={wins} is outside 0..{n}.")
+    p = wins / n
+    d = 1.0 + z * z / n
+    centre = (p + z * z / (2 * n)) / d
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return centre - half, centre + half
+
+
+def mean_with_interval(values: Sequence[float], z: float = 1.959964) -> dict:
+    """Mean, sd, standard error and a normal CI. Every mean this phase reports.
+
+    A DIFFERENCE WITHOUT AN INTERVAL IS NOT A RESULT — recorded three times in
+    P3b-2, and each time the conclusion softened or reversed when one was
+    finally attached. The interval is returned beside the mean so a caller
+    cannot quote the first without the second.
+    """
+    n = len(values)
+    if n < 2:
+        raise ValueError(f"a mean over {n} value(s) has no interval.")
+    mean = math.fsum(values) / n
+    var = math.fsum((v - mean) ** 2 for v in values) / (n - 1)
+    se = math.sqrt(var / n)
+    return {"n": n, "mean": mean, "sd": math.sqrt(var), "se": se,
+            "lo": mean - z * se, "hi": mean + z * se}
+
+
+def error_decomposition(predicted: Sequence[float],
+                        observed: Sequence[float]) -> dict:
+    """Split prediction error into LOCATION and DISPERSION, exactly.
+
+    ``mse = bias**2 + variance`` is an identity, not an approximation, when the
+    variance is the POPULATION one — so this returns `identity_residual` and a
+    caller can assert it is zero rather than trust the arithmetic.
+
+    **MAE DOES NOT DECOMPOSE THIS WAY AND THE P3c PLAN SAID IT DID.** The plan's
+    Task 2 asked for "MAE decomposed into bias^2 and variance"; no such identity
+    exists for an absolute loss. MAE is reported here because it is the number
+    every prior phase quoted (margin 10.33 vs the market's 9.77), but the
+    decomposition is of MSE, and conflating the two would have put an arithmetic
+    error into the phase that is supposed to find them.
+
+    Why it matters which one dominates: a BIAS is correctable arithmetic — a
+    constant subtracted from every prediction fixes it. DISPERSION is a
+    modelling limit, and no amount of recentring touches it.
+    """
+    if len(predicted) != len(observed):
+        raise ValueError(
+            f"{len(predicted)} predictions against {len(observed)} outcomes."
+        )
+    n = len(predicted)
+    if n < 2:
+        raise ValueError(f"a decomposition over {n} game(s) is not meaningful.")
+    errors = [p - o for p, o in zip(predicted, observed)]
+    bias = math.fsum(errors) / n
+    pop_var = math.fsum((e - bias) ** 2 for e in errors) / n
+    mse = math.fsum(e * e for e in errors) / n
+    return {
+        "n": n,
+        "bias": bias,
+        "sd": math.sqrt(pop_var),
+        "mse": mse,
+        "mae": math.fsum(abs(e) for e in errors) / n,
+        "bias_squared": bias * bias,
+        "variance": pop_var,
+        "identity_residual": mse - (bias * bias + pop_var),
+    }
+
+
+def disagreement_buckets(frame: pl.DataFrame, probabilities: Sequence[float],
+                         mean_column: str = "predicted",
+                         line_column: str = "spread_line",
+                         edges: Sequence[float] = (1.0, 3.0, 7.0)) -> list[dict]:
+    """An `ats_record` per bucket of ``|mean_column - line_column|``.
+
+    THE QUESTION THIS ANSWERS is whether the model is ever right when it
+    disagrees LOUDLY with the close. A model that loses overall can still be
+    right on its strong disagreements — or, far more likely given the margin
+    model's ATS log loss of 0.7117 against a coin flip's 0.6931, be MOST wrong
+    exactly there, which would be the cleanest available evidence that the
+    market holds information we do not.
+
+    Each bucket carries its own Wilson interval and the sample size that would
+    be needed to resolve its rate, because a 40-game bucket at 60% is noise
+    wearing a result's clothes.
+    """
+    if len(probabilities) != frame.height:
+        raise ValueError(
+            f"{len(probabilities)} probabilities against {frame.height} games."
+        )
+    gaps = [abs(m - line) for m, line in
+            zip(frame[mean_column].to_list(), frame[line_column].to_list())]
+    bounds = [0.0, *edges, float("inf")]
+    out = []
+    for lo, hi in zip(bounds, bounds[1:]):
+        keep = [i for i, gap in enumerate(gaps) if lo <= gap < hi]
+        if not keep:
+            out.append({"bucket": f"[{lo}, {hi})", "n": 0, "empty": True})
+            continue
+        sub = frame[keep]
+        record = ats_record(sub, [probabilities[i] for i in keep], line_column)
+        record["bucket"] = f"[{lo}, {hi})"
+        record["ci"] = wilson_interval(record["wins"], record["graded"])
+        record["resolvable_at"] = (
+            games_needed(record["rate"])
+            if record["rate"] > BREAKEVEN_AT_MINUS_110 else None
+        )
+        out.append(record)
+    return out
