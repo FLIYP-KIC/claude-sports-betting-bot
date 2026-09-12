@@ -23,6 +23,7 @@ calls it.
 from __future__ import annotations
 
 import math
+import random
 from collections.abc import Sequence
 
 import polars as pl
@@ -33,6 +34,35 @@ from .scoring import log_loss
 # A NAMED CONSTANT rather than 0.5238 inline, because the whole failure mode
 # this module guards against is somebody comparing a rate to 50%.
 BREAKEVEN_AT_MINUS_110 = 11.0 / 21.0
+
+
+def ats_outcomes(frame: pl.DataFrame, probabilities: Sequence[float],
+                 line_column: str = "spread_line"):
+    """``(kept_indices, kept_probabilities, outcomes)`` with pushes removed.
+
+    EXTRACTED SO THE PUSH RULE HAS EXACTLY ONE IMPLEMENTATION. `ats_record`
+    needs the aggregate; P3c's permutation null needs the per-game outcomes to
+    shuffle. Computing the second in the driver would have put a second copy of
+    "a push is excluded, never folded into a loss" one directory away from the
+    first — which is the defect `markets.teaser_gain`, `key_index` and the
+    launchd LABELS array each record separately.
+
+    ``outcomes[i]`` is 1 when the MODEL was right about game ``kept[i]``: it
+    takes the side it prices above even money, so a win is agreement between
+    ``prob > 0.5`` and ``result > line``.
+    """
+    kept: list[int] = []
+    kept_probs: list[float] = []
+    outcomes: list[int] = []
+    results = frame["result"].to_list()
+    lines = frame[line_column].to_list()
+    for index, (prob, result, line) in enumerate(zip(probabilities, results, lines)):
+        if result == line:
+            continue
+        kept.append(index)
+        kept_probs.append(float(prob))
+        outcomes.append(1 if (float(prob) > 0.5) == (result > line) else 0)
+    return kept, kept_probs, outcomes
 
 
 def ats_record(frame: pl.DataFrame, probabilities: Sequence[float],
@@ -63,18 +93,8 @@ def ats_record(frame: pl.DataFrame, probabilities: Sequence[float],
             "game as a pick'em."
         )
 
-    kept_probs: list[float] = []
-    outcomes: list[int] = []
-    pushes = 0
-    for prob, result, line in zip(probabilities,
-                                  frame["result"].to_list(),
-                                  frame[line_column].to_list()):
-        if result == line:
-            pushes += 1
-            continue
-        kept_probs.append(float(prob))
-        outcomes.append(1 if result > line else 0)
-
+    kept, kept_probs, outcomes = ats_outcomes(frame, probabilities, line_column)
+    pushes = frame.height - len(kept)
     graded = len(outcomes)
     if graded == 0:
         raise ValueError(
@@ -85,8 +105,7 @@ def ats_record(frame: pl.DataFrame, probabilities: Sequence[float],
     # THE RATE IS THE MODEL'S SIDE, not the home side. The model bets the side
     # it prices above even money, so a rate below 50% would mean it was betting
     # the wrong side of its own number rather than that the side lost.
-    wins = sum(1 for prob, outcome in zip(kept_probs, outcomes)
-               if (prob > 0.5) == bool(outcome))
+    wins = sum(outcomes)
     rate = wins / graded
     return {
         "n": frame.height,
@@ -96,7 +115,11 @@ def ats_record(frame: pl.DataFrame, probabilities: Sequence[float],
         "rate": rate,
         "breakeven": BREAKEVEN_AT_MINUS_110,
         "edge": rate - BREAKEVEN_AT_MINUS_110,
-        "log_loss": log_loss(kept_probs, outcomes),
+        "log_loss": log_loss(
+            kept_probs,
+            [1 if frame["result"].to_list()[i] > frame[line_column].to_list()[i]
+             else 0 for i in kept],
+        ),
     }
 
 
@@ -285,3 +308,103 @@ def disagreement_buckets(frame: pl.DataFrame, probabilities: Sequence[float],
         )
         out.append(record)
     return out
+
+
+def best_segment_null(outcomes: Sequence[int], groups: Sequence[Sequence[int]],
+                      draws: int = 2000, seed: int = 20260910,
+                      two_sided: bool = True) -> dict:
+    """The distribution of the BEST segment's ATS rate under no true effect.
+
+    WHY A BARE BINOMIAL TEST IS WRONG HERE. Eight segments at two or three
+    levels is about twenty comparisons, and the maximum of twenty noisy rates
+    exceeds breakeven routinely with no edge present at all — measured on P3c's
+    own tuning window, 3.82 levels were EXPECTED above breakeven under a true
+    50% everywhere and exactly 4 were observed. Comparing the winner against
+    52.3810% therefore answers a question nobody asked. This shuffles the
+    per-game ATS outcomes, keeps the segment memberships and sizes fixed, and
+    recomputes the best-of-k — so the reference distribution is the one the
+    search itself generates.
+
+    IT TAKES OUTCOMES, NOT RATES, AND THE PLAN'S SIGNATURE WAS WRONG. P3c's plan
+    declared `best_segment_null(rates, sizes, ...)`; a permutation test cannot
+    be run from summary statistics, because there is nothing to permute. The
+    signature was corrected here and the plan synced to it rather than the
+    reverse — see the phase's own deviation note.
+
+    ``two_sided`` prices |rate − breakeven| rather than the raw rate, because a
+    segment extreme in the LOSING direction is equally a product of the search.
+    P3c Task 3 found exactly that: primetime at 45.41% was the only interval in
+    nineteen that excluded breakeven, and it excluded it on the wrong side. A
+    one-sided null would have called that unremarkable while flagging a weaker
+    winner as notable.
+    """
+    if not groups:
+        raise ValueError("no segment levels were supplied; there is no best of nothing.")
+    n = len(outcomes)
+    for members in groups:
+        if any(i < 0 or i >= n for i in members):
+            raise ValueError(
+                "a segment level indexes a game outside the outcome list, so "
+                "the permutation would score a different sample than the "
+                "observed statistic did."
+            )
+    if draws < 1:
+        raise ValueError(f"draws={draws} produces no null distribution.")
+
+    def _best(values: Sequence[int]) -> float:
+        best = None
+        for members in groups:
+            if not members:
+                continue
+            rate = sum(values[i] for i in members) / len(members)
+            statistic = abs(rate - BREAKEVEN_AT_MINUS_110) if two_sided else rate
+            if best is None or statistic > best:
+                best = statistic
+        if best is None:
+            raise ValueError("every segment level was empty.")
+        return best
+
+    observed = _best(outcomes)
+    shuffled = list(outcomes)
+    rng = random.Random(seed)
+    null = []
+    for _ in range(draws):
+        rng.shuffle(shuffled)
+        null.append(_best(shuffled))
+    null.sort()
+
+    # A PERMUTATION P-VALUE INCLUDES THE OBSERVED DRAW, hence the +1s. Without
+    # them a statistic more extreme than every one of `draws` shuffles reports
+    # p = 0, which is not a probability anyone measured.
+    at_least = sum(1 for value in null if value >= observed)
+    return {
+        "observed": observed,
+        "draws": draws,
+        "two_sided": two_sided,
+        "null_median": null[len(null) // 2],
+        "null_p95": null[int(0.95 * len(null)) - 1],
+        "p_value": (at_least + 1) / (draws + 1),
+    }
+
+
+def binomial_tail_p(wins: int, n: int,
+                    p0: float = BREAKEVEN_AT_MINUS_110) -> float:
+    """One-sided exact P(X >= ``wins``) when X ~ Binomial(n, ``p0``).
+
+    EXACT RATHER THAN NORMAL-APPROXIMATE, for the same reason `wilson_interval`
+    is Wilson: the segments this phase confirms are a few hundred games with a
+    rate near the threshold, which is where the approximation is worst and where
+    it errs toward significance.
+
+    ``p0`` defaults to breakeven, NOT to 0.5. Testing a betting rate against a
+    coin flip answers whether the model beats a monkey, not whether it beats the
+    vig — and it would call a 51% segment a winner.
+    """
+    if n <= 0:
+        raise ValueError(f"n={n}: no trials, so no tail probability.")
+    if not 0 <= wins <= n:
+        raise ValueError(f"wins={wins} is outside 0..{n}.")
+    return math.fsum(
+        math.comb(n, k) * p0 ** k * (1.0 - p0) ** (n - k)
+        for k in range(wins, n + 1)
+    )

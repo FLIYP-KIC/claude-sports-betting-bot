@@ -299,3 +299,130 @@ def test_disagreement_buckets_carry_an_interval_and_a_resolvability_verdict():
     losing = market_scoring.disagreement_buckets(frame, (0.1, 0.1, 0.1, 0.1))[0]
     assert losing["rate"] < market_scoring.BREAKEVEN_AT_MINUS_110
     assert losing["resolvable_at"] is None
+
+
+# ── Task 4: the permutation null ─────────────────────────────────────────────
+
+def _noise_outcomes(n: int, seed: int) -> list[int]:
+    rng = __import__("random").Random(seed)
+    return [rng.randint(0, 1) for _ in range(n)]
+
+
+_GROUPS = [list(range(0, 189)), list(range(189, 685)), list(range(685, 900))]
+
+
+def test_best_segment_null_does_not_flag_pure_noise():
+    """900 coin flips split three ways. The best of three must look ordinary.
+
+    If this ever goes significant the null is broken, because there is by
+    construction nothing to find.
+    """
+    got = market_scoring.best_segment_null(_noise_outcomes(900, 1), _GROUPS,
+                                           draws=400)
+    assert got["p_value"] > 0.05
+
+
+def test_best_segment_null_detects_a_PLANTED_effect():
+    """The test that matters: a null that never fires is not a test.
+
+    Group 0 is forced to 70% while the rest stay coin flips, which is far above
+    anything P3c's real segments showed, so the permutation must find it
+    extreme.
+    """
+    outcomes = _noise_outcomes(900, 2)
+    rng = __import__("random").Random(3)
+    for i in _GROUPS[0]:
+        outcomes[i] = 1 if rng.random() < 0.70 else 0
+    got = market_scoring.best_segment_null(outcomes, _GROUPS, draws=400)
+    assert got["p_value"] < 0.01
+    assert got["observed"] > got["null_p95"]
+
+
+def test_best_segment_null_is_deterministic_for_a_seed():
+    """A p-value that moves between runs is not reportable."""
+    a = market_scoring.best_segment_null(_noise_outcomes(900, 4), _GROUPS,
+                                         draws=200, seed=7)
+    b = market_scoring.best_segment_null(_noise_outcomes(900, 4), _GROUPS,
+                                         draws=200, seed=7)
+    assert a == b
+
+
+def test_two_sided_null_ranks_a_LOSING_extreme_far_higher_than_one_sided_does():
+    """P3c Task 3's primetime case, in miniature. Group 0 planted at 25%.
+
+    WRITTEN ONE WAY, MEASURED, AND CORRECTED. The first version asserted the
+    one-sided null would MISS this entirely (p > 0.05). It does not: it returns
+    p = 0.0399, because planting a losing group drags the OVERALL rate down, and
+    under permutation every group inherits that lower rate — so the untouched
+    groups look strong by comparison and the one-sided maximum is mildly
+    extreme. The one-sided statistic detects a losing extreme INDIRECTLY, via a
+    side effect, rather than being blind to it.
+
+    That is worth knowing and it does not rescue the one-sided form: the
+    detection is incidental, an order of magnitude weaker, and it attributes the
+    signal to the WRONG GROUPS — it flags the coin-flip segments, not the
+    planted one. The claim this pins is the true one: two-sided ranks a losing
+    extreme far further out.
+    """
+    outcomes = _noise_outcomes(900, 5)
+    rng = __import__("random").Random(6)
+    for i in _GROUPS[0]:
+        outcomes[i] = 1 if rng.random() < 0.25 else 0
+
+    two = market_scoring.best_segment_null(outcomes, _GROUPS, draws=400,
+                                           two_sided=True)
+    one = market_scoring.best_segment_null(outcomes, _GROUPS, draws=400,
+                                           two_sided=False)
+    assert two["p_value"] < 0.01
+    assert two["p_value"] < one["p_value"] / 10.0
+
+
+def test_permutation_p_value_is_never_zero():
+    """It includes the observed draw, so the floor is 1/(draws+1).
+
+    Reporting p = 0 would claim a probability nobody measured -- the statistic
+    was merely more extreme than every shuffle that happened to be drawn.
+    """
+    outcomes = [1] * 189 + [0] * 711
+    got = market_scoring.best_segment_null(outcomes, _GROUPS, draws=50)
+    assert got["p_value"] == pytest.approx(1.0 / 51.0, rel=1e-12)
+    assert got["p_value"] > 0.0
+
+
+def test_best_segment_null_refuses_an_out_of_range_group():
+    """A level indexing a game outside the outcome list would permute a
+    different sample than the observed statistic was computed on."""
+    with pytest.raises(ValueError, match="outside the outcome list"):
+        market_scoring.best_segment_null([1, 0, 1], [[0, 5]], draws=10)
+
+
+def test_best_segment_null_refuses_no_groups_and_no_draws():
+    with pytest.raises(ValueError, match="best of nothing"):
+        market_scoring.best_segment_null([1, 0], [], draws=10)
+    with pytest.raises(ValueError, match="no null distribution"):
+        market_scoring.best_segment_null([1, 0], [[0, 1]], draws=0)
+
+
+def test_binomial_tail_is_tested_against_BREAKEVEN_not_a_coin_flip():
+    """A 51% segment beats a coin flip and loses money. 120 of 235 is 51.06%.
+
+    Against p0=0.5 that is mildly favourable; against breakeven it is not, and
+    the default must be breakeven or the phase reports losers as winners.
+    """
+    against_coin = market_scoring.binomial_tail_p(120, 235, p0=0.5)
+    against_vig = market_scoring.binomial_tail_p(120, 235)
+    assert against_coin < 0.5
+    assert against_vig > 0.5
+
+
+def test_binomial_tail_is_exact_at_the_extremes():
+    """P(X >= 0) is exactly 1, and P(X >= n) is exactly p0^n."""
+    assert market_scoring.binomial_tail_p(0, 8, p0=0.5) == pytest.approx(1.0, rel=1e-12)
+    assert market_scoring.binomial_tail_p(8, 8, p0=0.5) == pytest.approx(0.5 ** 8, rel=1e-12)
+
+
+def test_binomial_tail_refuses_impossible_inputs():
+    with pytest.raises(ValueError, match="no trials"):
+        market_scoring.binomial_tail_p(0, 0)
+    with pytest.raises(ValueError, match="outside"):
+        market_scoring.binomial_tail_p(9, 8)

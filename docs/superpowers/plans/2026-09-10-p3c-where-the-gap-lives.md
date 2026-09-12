@@ -257,16 +257,33 @@ holdout once, and report every rate with its interval against the power table.
 
 ```python
 # analysis/nfl/market_scoring.py (fragment)
-def best_segment_null(rates, sizes, draws: int = 2000, seed: int = 20260910):
+def best_segment_null(outcomes: Sequence[int], groups: Sequence[Sequence[int]],
+                      draws: int = 2000, seed: int = 20260910,
+                      two_sided: bool = True) -> dict:
     """The distribution of the BEST segment's ATS rate under no true effect.
 
     WHY A BARE BINOMIAL TEST IS WRONG HERE. Eight segments at two or three
     levels is about twenty comparisons, and the maximum of twenty noisy rates
-    exceeds breakeven routinely with no edge present at all. Comparing the
-    winner against 52.3810% therefore answers a question nobody asked. This
-    shuffles the model-versus-market assignment WITHIN each segment, keeps the
-    segment sizes fixed, and recomputes the best-of-k — so the reference
-    distribution is the one the search itself generates.
+    exceeds breakeven routinely with no edge present at all — measured on P3c's
+    own tuning window, 3.82 levels were EXPECTED above breakeven under a true
+    50% everywhere and exactly 4 were observed. Comparing the winner against
+    52.3810% therefore answers a question nobody asked. This shuffles the
+    per-game ATS outcomes, keeps the segment memberships and sizes fixed, and
+    recomputes the best-of-k — so the reference distribution is the one the
+    search itself generates.
+
+    IT TAKES OUTCOMES, NOT RATES, AND THE PLAN'S SIGNATURE WAS WRONG. P3c's plan
+    declared `best_segment_null(rates, sizes, ...)`; a permutation test cannot
+    be run from summary statistics, because there is nothing to permute. The
+    signature was corrected here and the plan synced to it rather than the
+    reverse — see the phase's own deviation note.
+
+    ``two_sided`` prices |rate − breakeven| rather than the raw rate, because a
+    segment extreme in the LOSING direction is equally a product of the search.
+    P3c Task 3 found exactly that: primetime at 45.41% was the only interval in
+    nineteen that excluded breakeven, and it excluded it on the wrong side. A
+    one-sided null would have called that unremarkable while flagging a weaker
+    winner as notable.
     """
 ```
 

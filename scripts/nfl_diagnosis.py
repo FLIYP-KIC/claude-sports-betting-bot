@@ -179,6 +179,77 @@ def _report_segments(frame: pl.DataFrame, probs: list[float]) -> None:
             print(f"    {'':<22}{'(dropped)':<20}{dropped:>6}")
 
 
+# FROZEN 2026-09-12 FROM THE TUNING SEARCH, BEFORE THE HOLDOUT WAS TOUCHED.
+# The four levels that cleared breakeven on tuning, ranked by how close each is
+# to resolvable (games needed / games held). Written into MASTER_NOTES the same
+# day. Confirming FOUR pre-specified hypotheses is four comparisons, not the
+# nineteen the search ran, which is why these are tested at Bonferroni 0.05/4
+# while the full search below gets the permutation null instead.
+FROZEN_CANDIDATES = (
+    ("rest edge", "away rested"),
+    ("week phase", "early (2-4)"),
+    ("wind (outdoor only)", "windy (>=15)"),
+    ("favourite size", "big (>7)"),
+)
+CANDIDATE_ALPHA = 0.05 / len(FROZEN_CANDIDATES)
+
+
+def _level_groups(frame, probs):
+    """Every segment level as indices into the PUSH-FREE outcome list."""
+    kept, _kept_probs, outcomes = market_scoring.ats_outcomes(frame, probs)
+    position = {frame_index: i for i, frame_index in enumerate(kept)}
+    groups, labels = [], []
+    for segment in segments.SEGMENTS:
+        levels = segments.assign(frame, segment)
+        for level in segment.levels:
+            members = [position[i] for i, got in enumerate(levels)
+                       if got == level and i in position]
+            if members:
+                groups.append(members)
+                labels.append((segment.name, level))
+    return outcomes, groups, labels
+
+
+def _report_holdout_confirmation(frame, probs) -> None:
+    """SPENDS THE HOLDOUT. Once, on a candidate list frozen before this ran.
+
+    Two different questions, deliberately answered two different ways. The four
+    frozen candidates are four PRE-SPECIFIED hypotheses, so a Bonferroni
+    correction over four is the right price. Re-running the whole nineteen-level
+    search here would be a second search on a third window, and gets the
+    permutation null instead -- comparing its winner against 52.3810% would
+    answer a question nobody asked.
+    """
+    outcomes, groups, labels = _level_groups(frame, probs)
+    lookup = dict(zip(labels, groups))
+
+    print("\n  A. the FOUR FROZEN CANDIDATES, Bonferroni at "
+          f"{CANDIDATE_ALPHA:.4f}")
+    print(f"    {'candidate':<42}{'n':>6}{'rate':>9}{'p':>10}  verdict")
+    for key in FROZEN_CANDIDATES:
+        members = lookup.get(key)
+        if not members:
+            print(f"    {key[0] + ' / ' + key[1]:<42}{'(absent)':>6}")
+            continue
+        wins, n = sum(outcomes[i] for i in members), len(members)
+        rate = wins / n
+        p = market_scoring.binomial_tail_p(wins, n)
+        verdict = "SURVIVES" if p < CANDIDATE_ALPHA else "fails"
+        print(f"    {key[0] + ' / ' + key[1]:<42}{n:>6}{rate:>8.2%}"
+              f"{p:>10.4f}  {verdict}")
+
+    print("\n  B. the full 19-level search, priced by PERMUTATION")
+    for two_sided in (True, False):
+        null = market_scoring.best_segment_null(outcomes, groups, draws=2000,
+                                                two_sided=two_sided)
+        kind = "two-sided |rate - breakeven|" if two_sided else "one-sided rate"
+        print(f"    {kind:<30} observed {null['observed']:.4f}   "
+              f"null median {null['null_median']:.4f}   "
+              f"p95 {null['null_p95']:.4f}   p = {null['p_value']:.4f}")
+    print(f"    ({len(groups)} levels, 2,000 shuffles. The reference is the best")
+    print("     of the SAME search on shuffled outcomes, not a fixed threshold.)")
+
+
 def main() -> None:
     nflverse.use_shared_cache()
 
@@ -226,6 +297,11 @@ def main() -> None:
     print("  Q3 plus twenty here is ~24 comparisons -- the BEST of that many")
     print("  noisy rates clears breakeven routinely with no edge present, which")
     print("  is what Task 4's permutation null exists to price.")
+
+    print("\n=== Q4. THE HOLDOUT, SPENT ONCE, ON A FROZEN LIST ===")
+    hold_segmented = segments.attach(hold, schedules)
+    _report_holdout_confirmation(hold_segmented,
+                                 _cover_probabilities(hold_segmented, banded))
 
     print("\n  'need' is the games required to DEMONSTRATE that bucket's rate")
     print("  at 80% power. Compare it against the bucket's own n before")

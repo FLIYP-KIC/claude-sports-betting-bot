@@ -1160,6 +1160,71 @@ the others.
 
 ## Measured facts
 
+### 2026-09-12 — P3c Task 4: NO SUBSET BEATS THE CLOSE. The gate is answered and P4 is not built
+
+**The holdout was spent once, on a candidate list frozen the same day before it
+was touched.** HOLDOUT 2021–2025, n=1,279. Breakeven **52.3810%**.
+`scripts/nfl_diagnosis.py` regenerates all of it.
+
+**A. THE FOUR FROZEN CANDIDATES — ALL FOUR FAIL**, at Bonferroni 0.05/4 = 0.0125:
+
+| candidate | TUNE | **HOLDOUT** | n | p | verdict |
+|---|---|---|---|---|---|
+| rest edge / away rested | 58.59% | **43.54%** | 147 | 0.9871 | **fails** |
+| week phase / early (2-4) | 56.08% | 54.55% | 231 | 0.2769 | fails |
+| wind / windy (≥15) | 53.42% | 54.32% | 81 | 0.4065 | fails |
+| favourite size / big (>7) | 52.53% | 54.70% | 298 | 0.2289 | fails |
+
+**THE STRONGEST TUNING CANDIDATE REVERSED COMPLETELY.** `away rested` was the
+one closest to resolvable — 58.59% on tuning, needing 509 games against 128, the
+best ratio in the table. On the holdout it is **43.54%**, fifteen points lower,
+with p = 0.9871 against breakeven. It is not merely unconfirmed; it points the
+other way. That is the cleanest demonstration this project has produced of why a
+discovery window cannot be trusted, and it is exactly what the three-window
+discipline existed to catch.
+
+Three candidates did land above breakeven (54.55%, 54.32%, 54.70%) and **not one
+reaches significance** — p = 0.28, 0.41, 0.23.
+
+**B. THE FULL 19-LEVEL SEARCH, PRICED BY PERMUTATION** (2,000 shuffles of the
+per-game outcomes, segment memberships and sizes held fixed):
+
+| statistic | observed | null median | null p95 | **p** |
+|---|---|---|---|---|
+| two-sided \|rate − breakeven\| | 0.0884 | 0.0680 | 0.1164 | **0.2424** |
+| one-sided rate | 0.5797 | 0.5525 | 0.6014 | **0.1659** |
+
+The best of nineteen levels sits **between the null median and its 95th
+percentile** in both framings. A search on the holdout finds nothing a search on
+shuffled outcomes would not.
+
+**SO Q4 IS ANSWERED: there is no subset of games where this model beats the
+closing line, at any effect size this sample can resolve.** The plan's
+pre-registered gate — survive on tuning, survive a permutation-corrected holdout
+test, and be large enough to resolve — is failed at every limb. **P4 is not
+built.**
+
+**WHAT THIS DOES AND DOES NOT MEAN.** It does not mean no edge exists. The power
+table says this sample cannot see anything below roughly 57% in a large subset,
+so a real 54% edge would be invisible here and three candidates sit near that
+value. It means **no edge large enough for 1,279 games to demonstrate**, which
+is the only claim the arithmetic supports.
+
+**The honest summary of P3c's four questions:**
+
+| | question | answer |
+|---|---|---|
+| Q1 | location or dispersion? | **101.4% dispersion.** Our bias is *smaller* than the market's. Nothing to recentre |
+| Q2 | does the gap concentrate? | **No.** 4 of 19 levels cleared breakeven against 3.82 expected from pure noise |
+| Q3 | right when we disagree loudly? | **No — most wrong there.** [3,7) runs 47.71% on the holdout |
+| Q4 | any subset beating the close? | **No.** All four candidates fail; permutation p = 0.24 |
+
+**And the Tier B story did not survive either.** The QB-change segment — the one
+with a measured prior behind it — showed 50.69% against 50.77%, a difference of
+0.08 points. The most plausible explanation for the gap going in was information
+the market has and we do not; the segment built to detect exactly that found
+nothing.
+
 ### 2026-09-12 — P3c Task 3: the segment search found exactly what noise produces, and the Tier B proxy shows nothing
 
 **TUNING ONLY (2016–2020 excl. 2020, n=961). The holdout was not touched.** The
