@@ -17,9 +17,12 @@ WHAT IT ANSWERS, in the plan's numbering:
       wider spread is a modelling limit, and no recentring touches it.
   Q3  When the model DISAGREES with the close, is it ever right? Bucketed by
       how loudly it disagrees.
+  Q2  Does the gap CONCENTRATE in any of the eight pre-registered segments?
+      **TUNING ONLY** — see `_report_segments` for why the holdout is not
+      touched by a search.
 
-Q2 and Q4 — the pre-registered segments and the permutation null — are Tasks 3
-and 4 and are not in here yet.
+Q4's permutation null, and the single holdout confirmation it licenses, are
+Task 4 and are not in here yet.
 
 BREAKEVEN IS 52.3810%, NOT 50%. Every rate below is printed beside it. A model
 hitting 51% is a losing bet that reads like a winning model, and this phase's
@@ -43,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from analysis.nfl import (  # noqa: E402
     backtest, distribution, fit, margin, market_scoring, markets, qb,
-    shape_fit, state, total,
+    segments, shape_fit, state, total,
 )
 from pipeline.nfl import nflverse  # noqa: E402
 
@@ -139,6 +142,43 @@ def _report_buckets(label: str, frame: pl.DataFrame, probs: list[float]) -> None
               f"   [{b['ci'][0]:.2%}, {b['ci'][1]:.2%}]{need_s:>9}")
 
 
+def _report_segments(frame: pl.DataFrame, probs: list[float]) -> None:
+    """Q2 and Q4 on the TUNING window only. Discovery, never confirmation.
+
+    THIS FUNCTION IS NOT CALLED ON THE HOLDOUT AND THAT IS THE POINT. 2021-2025
+    has already been read at least twice — P3's shape selection and P3b-2's two
+    rejected terms — and a segment search is exactly the work that destroys a
+    holdout: twenty comparisons on a twice-read sample finds a winner by
+    construction. Tuning is where hypotheses are allowed to come from. Task 4
+    freezes the candidates, builds the permutation null, and spends the holdout
+    once.
+    """
+    print(f"\n    {'segment':<22}{'level':<20}{'n':>6}{'rate':>9}{'edge':>9}"
+          f"{'95% CI':>20}{'need':>10}")
+    for segment in segments.SEGMENTS:
+        levels = segments.assign(frame, segment)
+        dropped = sum(1 for level in levels if level is None)
+        for level in segment.levels:
+            keep = [i for i, got in enumerate(levels) if got == level]
+            if not keep:
+                print(f"    {segment.name:<22}{level:<20}{0:>6}{'(empty)':>9}")
+                continue
+            record = market_scoring.ats_record(frame[keep],
+                                               [probs[i] for i in keep])
+            lo, hi = market_scoring.wilson_interval(record["wins"],
+                                                    record["graded"])
+            need = (market_scoring.games_needed(record["rate"])
+                    if record["rate"] > market_scoring.BREAKEVEN_AT_MINUS_110
+                    else None)
+            need_s = f"{need:,}" if need else "--"
+            flag = " *" if record["rate"] > market_scoring.BREAKEVEN_AT_MINUS_110 else ""
+            print(f"    {segment.name:<22}{level:<20}{record['graded']:>6}"
+                  f"{record['rate']:>8.2%}{record['edge']:>+9.2%}"
+                  f"   [{lo:.2%}, {hi:.2%}]{need_s:>10}{flag}")
+        if dropped:
+            print(f"    {'':<22}{'(dropped)':<20}{dropped:>6}")
+
+
 def main() -> None:
     nflverse.use_shared_cache()
 
@@ -169,6 +209,24 @@ def main() -> None:
                     _cover_probabilities(tune, banded))
     _report_buckets(f"HOLDOUT {HOLDOUT_SEASONS}", hold,
                     _cover_probabilities(hold, banded))
+    print("\n=== Q2/Q4. the eight PRE-REGISTERED segments -- TUNING ONLY ===")
+    print("  Discovery window. The holdout is not touched here: it has already")
+    print("  been read twice, and a twenty-comparison search would find a")
+    print("  winner on it by construction. Task 4 freezes these candidates,")
+    print("  builds the permutation null, and spends the holdout once.")
+    # ATTACH FIRST, THEN PRICE. `attach` is an inner join and polars does not
+    # promise it preserves row order, so computing the cover probabilities on
+    # `tune` and then indexing them against the JOINED frame would silently
+    # pair each game with another game's price. Pricing the attached frame
+    # makes the alignment structural rather than hoped for.
+    tune_segmented = segments.attach(tune, schedules)
+    _report_segments(tune_segmented,
+                     _cover_probabilities(tune_segmented, banded))
+    print("\n  * marks a level above the 52.3810% breakeven. Four buckets in")
+    print("  Q3 plus twenty here is ~24 comparisons -- the BEST of that many")
+    print("  noisy rates clears breakeven routinely with no edge present, which")
+    print("  is what Task 4's permutation null exists to price.")
+
     print("\n  'need' is the games required to DEMONSTRATE that bucket's rate")
     print("  at 80% power. Compare it against the bucket's own n before")
     print("  believing any of them.")

@@ -1160,6 +1160,84 @@ the others.
 
 ## Measured facts
 
+### 2026-09-12 — P3c Task 3: the segment search found exactly what noise produces, and the Tier B proxy shows nothing
+
+**TUNING ONLY (2016–2020 excl. 2020, n=961). The holdout was not touched.** The
+eight segments were pre-registered in the plan before any of this was measured
+and are pinned by name in `analysis/nfl/segments.py`; `scripts/nfl_diagnosis.py`
+regenerates the table. Breakeven at −110 is **52.3810%**.
+
+| segment | level | n | rate | 95% CI | need |
+|---|---|---|---|---|---|
+| week phase | **early (2-4)** | 189 | **56.08%** | [48.96, 62.97] | 1,431 |
+| week phase | mid (5-13) | 496 | 50.20% | [45.82, 54.58] | — |
+| week phase | late (14-18) | 247 | 47.77% | [41.63, 53.99] | — |
+| divisional | divisional | 355 | 48.17% | [43.02, 53.36] | — |
+| divisional | non-divisional | 577 | 52.34% | [48.26, 56.39] | — |
+| rest edge | **away rested** | 128 | **58.59%** | [49.93, 66.75] | 509 |
+| rest edge | even | 703 | 49.64% | [45.96, 53.33] | — |
+| rest edge | home rested | 101 | 48.51% | [39.00, 58.14] | — |
+| roof | indoors | 219 | 48.40% | [41.87, 54.99] | — |
+| roof | outdoors | 713 | 51.47% | [47.81, 55.12] | — |
+| wind (outdoor) | **windy (≥15)** | 73 | **53.42%** | [42.10, 64.41] | 18,014 |
+| wind (outdoor) | calm (<15) | 624 | 50.48% | [46.57, 54.39] | — |
+| primetime | sunday afternoon | 720 | 52.22% | [48.57, 55.85] | — |
+| primetime | **primetime** | 207 | **45.41%** | [38.77, **52.22**] | — |
+| favourite size | **big (>7)** | 217 | **52.53%** | [45.90, 59.08] | 831,591 |
+| favourite size | close (<3) | 208 | 50.48% | [43.74, 57.20] | — |
+| favourite size | moderate (3-7) | 507 | 50.10% | [45.76, 54.43] | — |
+| **qb change** | **same qbs** | 715 | **50.77%** | [47.11, 54.42] | — |
+| **qb change** | **qb change** | 144 | **50.69%** | [42.62, 58.74] | — |
+
+**FOUR OF NINETEEN LEVELS CLEAR BREAKEVEN. UNDER A TRUE 50% EVERYWHERE, 3.82
+WOULD.** Summing the per-level probability that a coin flip's sample rate
+exceeds 52.3810% at that level's own n gives an expectation of **3.82**; the
+search returned **4**. The segment analysis found what pure noise produces, and
+found it to two significant figures. (Levels partition the same games so they
+are not independent — Task 4's permutation null prices this properly. The
+back-of-envelope is directional, not the verdict.)
+
+**NOT ONE CANDIDATE IS RESOLVABLE.** Every above-breakeven CI includes
+breakeven, and the sample each would need dwarfs what it has: `away rested`
+needs 509 games and has 128; `early (2-4)` needs 1,431 and has 189; `big (>7)`
+needs **831,591** and has 217.
+
+**THE TIER B PROXY SHOWS NOTHING, AND THAT WAS THE SEGMENT WITH A PRIOR.**
+Games where either team changed starting quarterback since its own previous
+appearance: **50.69%**, against **50.77%** where neither did. A difference of
+0.08 points. The QB layer measured that knowing the real starter is worth
++0.0078 held out against +0.0013 for projecting one, so the expectation was
+that the model would be visibly *worse* on games where the market knew
+something it did not. It is not.
+
+That is evidence **against** the tidy story that the gap to the close is Tier B
+information we are missing — at least for the QB channel specifically, which is
+the largest single one. It is underpowered (n=144, CI [42.62, 58.74]) so it
+cannot rule out a modest effect, but the point estimate is dead level and the
+hypothesis predicted a gap.
+
+**THE MOST STATISTICALLY DISTINGUISHABLE CELL IS A LOSS, NOT A WIN.** Primetime
+is **45.41%** with an upper bound of **52.22%** — the only interval in the table
+that excludes breakeven, and it excludes it on the wrong side. Fading the model
+there would give 54.59%, whose own interval [47.78, 61.23] straddles breakeven,
+so the inverse is not demonstrated either. It is also the single most extreme
+cell of nineteen in the losing direction, which is what a search produces.
+
+**FROZEN CANDIDATE LIST FOR TASK 4**, written here before the holdout is
+touched, ranked by how close each is to resolvable (need ÷ n):
+
+1. `rest edge / away rested` — 58.59%, n=128, need 509 (ratio 4.0)
+2. `week phase / early (2-4)` — 56.08%, n=189, need 1,431 (ratio 7.6)
+3. `wind / windy (≥15)` — 53.42%, n=73, need 18,014 (ratio 247)
+4. `favourite size / big (>7)` — 52.53%, n=217, need 831,591 (ratio 3,832)
+
+**A REFINEMENT TASK 4 OWES.** The plan's permutation null tests the best
+segment's rate one-sided. Primetime shows the symmetric question is live — a
+segment extreme in the *losing* direction is equally a product of the search,
+and a fade strategy is an edge claim needing the same evidence. Task 4 should
+price the best-of-k on |deviation from breakeven|, or state explicitly that it
+tests only the winning tail.
+
 ### 2026-09-12 — P3c Task 2: the gap to the close is 101% DISPERSION, and the model is better CENTRED than the market
 
 **Measured by `scripts/nfl_diagnosis.py`, committed and re-runnable.** Model is
