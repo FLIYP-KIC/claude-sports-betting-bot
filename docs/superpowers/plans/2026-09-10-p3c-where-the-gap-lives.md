@@ -1,6 +1,26 @@
 # P3c — Where the 0.57 lives, and whether any subset beats the close
 
-**Status:** written 2026-09-10
+**Status:** written 2026-09-10 · **COMPLETE 2026-09-12**, all five tasks
+
+**The gate failed, and P4 is not built.** Tests 1,645 → 1,703 (+58 against an
+estimated +58 — the per-task split was +14/+14/+14/+10/+6 against a planned
++8/+12/+14/+16/+4). What actually happened, recorded here rather than by
+editing the estimates below:
+
+- **Q1 is 101.4% dispersion**, and our |bias| (0.2607) is SMALLER than the
+  market's (0.5383) — there is no location error to correct.
+- **Q2 found 4 of 19 levels above breakeven against 3.82 expected from noise.**
+- **Q3 the model is most wrong when it disagrees loudest** — 47.71% at [3,7).
+- **Q4 all four frozen candidates failed the holdout**, permutation p = 0.2424,
+  and `rest edge / away rested` REVERSED from 58.59% to 43.54%.
+- **The QB-change Tier B proxy showed nothing** — 50.69% vs 50.77%.
+
+**Three corrections this plan needed, all measured rather than argued:** Task 2
+asked for "MAE decomposed into bias² and variance" and no such identity exists
+for an absolute loss (MSE decomposes); Task 4's fragment declared
+`best_segment_null(rates, sizes, ...)` and a permutation test cannot run from
+summary statistics; and the null needed to be two-sided, which Task 3's
+primetime cell exposed.
 **Branch:** `claude/p3c-where-the-gap-lives`
 **Baseline:** **1,645 tests — CONFIRMED at the real branch point** `6fb4cc5`
 (the PR #41 merge) on 2026-09-11, after the prediction was written. The earlier
