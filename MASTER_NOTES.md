@@ -20,6 +20,76 @@ Keep entries short. Link out to specs and plans rather than duplicating them.
 
 ## Decisions
 
+### 2026-09-12 — P3c: the model has no demonstrable edge anywhere, and P4 IS NOT BUILT
+
+Implements [the P3c plan](docs/superpowers/plans/2026-09-10-p3c-where-the-gap-lives.md),
+five tasks, **1,645 → 1,703 tests**. A diagnosis phase: it fitted nothing,
+shipped no parameter, and changed no model.
+
+**THE GATE, PRE-REGISTERED BEFORE ANY OF IT RAN:** *P4 is built iff a
+pre-registered subset beats the closing line on tuning, survives a
+permutation-corrected holdout test, and is large enough that the power table
+says the result is resolvable.* **It fails at every limb. P4 is not built.**
+
+| | question | answer |
+|---|---|---|
+| **Q1** | location or dispersion? | **101.4% dispersion.** Our \|bias\| is 0.2607 against the market's 0.5383 — we are better CENTRED and beaten entirely on spread |
+| **Q2** | does the gap concentrate? | **No.** 4 of 19 segment levels cleared breakeven against **3.82 expected from pure noise** |
+| **Q3** | right when we disagree loudly? | **No — most wrong there.** [3,7) points of disagreement runs 47.71% on the holdout |
+| **Q4** | any subset beating the close? | **No.** All four frozen candidates failed; permutation p = **0.2424** |
+
+**THE SINGLE MOST INSTRUCTIVE NUMBER IN THE PHASE.** `rest edge / away rested`
+was the strongest tuning candidate — 58.59%, and the closest of the four to
+resolvable. On the holdout it came back **43.54%**, fifteen points lower, p =
+0.9871 against breakeven. Had the phase skipped its own holdout step and taken
+the tuning result to P4, it would have built a staking system around a segment
+that points the other way. **That is what the three-window discipline bought,
+and it is the whole argument for it.**
+
+**THERE IS NO LOCATION ERROR TO CORRECT.** Q1 removes an entire class of cheap
+fix: the model is better centred than the closing line, so recentring makes it
+slightly worse, and the 0.57-point MAE gap is a modelling limit rather than
+arithmetic anyone can adjust.
+
+**THE TIER B STORY DID NOT SURVIVE EITHER, AND IT WAS THE FAVOURED ONE.** Going
+in, the most plausible account of the gap was information the market has and we
+do not — injuries, inactives, late news. The QB-change segment was built to
+detect exactly that and was the only segment with a measured prior behind it
+(knowing the real starter is worth +0.0078 held out against +0.0013 for
+projecting one). It returned **50.69% against 50.77%**, a difference of 0.08
+points. Underpowered at n=144, so a modest effect is not excluded — but the
+hypothesis made a prediction and the prediction failed.
+
+**WHAT THIS DOES NOT MEAN.** It does not mean no edge exists. The power table,
+computed and written into the plan **before** the phase ran, says this sample
+cannot see anything below roughly 57% in a large subset: demonstrating a 55%
+rate needs 2,861 games against a holdout of 1,279. Three candidates sit near
+54.5%, which is precisely the regime that is invisible here. **The claim is "no
+edge large enough for 1,279 games to demonstrate", and nothing stronger.**
+
+**WHAT WAS REGISTERED FOR 2026**, in `analysis/nfl/registration.py`, pinned by
+test: the three candidates that cleared breakeven on the holdout, scored forward
+against a season that had never been read. The arithmetic is stated there rather
+than softened — at their observed rates they need **59 to 275 seasons**. They
+are registered because the cost is zero and because `games_needed` scales with
+the square of the edge, so a genuinely larger effect would surface far sooner.
+`rest edge / away rested` is recorded as **deliberately NOT registered**, with
+its reversal, so a later session does not rediscover it as new.
+
+**`wind` CANNOT BE BET PROSPECTIVELY AT ALL** — of 168 outdoor 2026 games the
+field was populated for **zero**. It is registered as evaluation-only rather
+than quietly dropped, because the distinction between a hypothesis you can
+evaluate and one you can bet is exactly what a backtest hides.
+
+**WHERE THIS LEAVES THE NFL BUILD.** Four phases of modelling produced a
+well-constructed, well-tested, honestly-measured model that **loses to the
+market on every benchmark that has one** and has no demonstrable edge on any
+subset. The remaining levers are not modelling: the Tier B archive matures
+around 2027, and P6's inactives handler is the one piece with a measured prior
+still unrealised. **The defensible position is that the NFL build is waiting on
+data rather than on ideas**, and that P4 should not be built until something
+changes that.
+
 ### 2026-09-10 — P3b-2: the joint is calibrated, both fitted terms were rejected, and the phase's real lesson is about claims rather than code
 
 Implements [the P3b-2 plan](docs/superpowers/plans/2026-09-09-p3b2-score-joint.md),
@@ -1037,6 +1107,32 @@ points of spread). They are **deferred to the live path, not dropped.**
 - By roughly the 2027 season we hold our own point-in-time archive and Tier B becomes
   properly backtestable.
 
+### Gameday inactives — the one Tier B item nflverse does not carry
+**Owed by:** P6 (news triage, inactives handler) · **Measured:** 2026-09-11
+
+Official inactives drop ~90 minutes before kickoff and are absent from nflverse
+entirely. `injuries.report_status` already gives us the Friday designation, so
+what the inactive list adds is **resolution of the Questionable cases only** —
+for a player listed Out on Friday it adds nothing.
+
+Not built now, deliberately. Nothing prices NFL, so there is no forward CLV
+attribution to weight the feature with, and a scraper against a site we do not
+control fails silently — which is the failure mode this repo has recorded three
+times. **The cost of waiting is real and should be stated**: every uncaptured
+week is point-in-time history that cannot be reconstructed, the same argument
+P1a used to start Tier B capture before the model needed it. Revisit when P4
+gives it something to earn weight against.
+
+### Scheduling the DST switch and the drift check
+**Owed by:** whoever is on the machine on **2026-11-01** · **Measured:** 2026-09-11
+
+Two manual steps nothing enforces, both recorded under Measured facts the same
+day: the ET-targeted plists need their `Hour` edited at the November DST switch,
+and `scripts/check_launchd_drift.py` is manual-only. The cheap fix for the
+second is a plist; the first needs either a reminder or plists that compute the
+offset. Neither is urgent — MLB's season ends in October and nothing prices NFL
+— but both are exactly the class of silent gap that produced the 7-day outage.
+
 ### Predicted-closing-line model
 **Owed by:** P6+
 **Spec:** §10.3
@@ -1133,6 +1229,273 @@ the others.
 ---
 
 ## Measured facts
+
+### 2026-09-12 — P3c Task 4: NO SUBSET BEATS THE CLOSE. The gate is answered and P4 is not built
+
+**The holdout was spent once, on a candidate list frozen the same day before it
+was touched.** HOLDOUT 2021–2025, n=1,279. Breakeven **52.3810%**.
+`scripts/nfl_diagnosis.py` regenerates all of it.
+
+**A. THE FOUR FROZEN CANDIDATES — ALL FOUR FAIL**, at Bonferroni 0.05/4 = 0.0125:
+
+| candidate | TUNE | **HOLDOUT** | n | p | verdict |
+|---|---|---|---|---|---|
+| rest edge / away rested | 58.59% | **43.54%** | 147 | 0.9871 | **fails** |
+| week phase / early (2-4) | 56.08% | 54.55% | 231 | 0.2769 | fails |
+| wind / windy (≥15) | 53.42% | 54.32% | 81 | 0.4065 | fails |
+| favourite size / big (>7) | 52.53% | 54.70% | 298 | 0.2289 | fails |
+
+**THE STRONGEST TUNING CANDIDATE REVERSED COMPLETELY.** `away rested` was the
+one closest to resolvable — 58.59% on tuning, needing 509 games against 128, the
+best ratio in the table. On the holdout it is **43.54%**, fifteen points lower,
+with p = 0.9871 against breakeven. It is not merely unconfirmed; it points the
+other way. That is the cleanest demonstration this project has produced of why a
+discovery window cannot be trusted, and it is exactly what the three-window
+discipline existed to catch.
+
+Three candidates did land above breakeven (54.55%, 54.32%, 54.70%) and **not one
+reaches significance** — p = 0.28, 0.41, 0.23.
+
+**B. THE FULL 19-LEVEL SEARCH, PRICED BY PERMUTATION** (2,000 shuffles of the
+per-game outcomes, segment memberships and sizes held fixed):
+
+| statistic | observed | null median | null p95 | **p** |
+|---|---|---|---|---|
+| two-sided \|rate − breakeven\| | 0.0884 | 0.0680 | 0.1164 | **0.2424** |
+| one-sided rate | 0.5797 | 0.5525 | 0.6014 | **0.1659** |
+
+The best of nineteen levels sits **between the null median and its 95th
+percentile** in both framings. A search on the holdout finds nothing a search on
+shuffled outcomes would not.
+
+**SO Q4 IS ANSWERED: there is no subset of games where this model beats the
+closing line, at any effect size this sample can resolve.** The plan's
+pre-registered gate — survive on tuning, survive a permutation-corrected holdout
+test, and be large enough to resolve — is failed at every limb. **P4 is not
+built.**
+
+**WHAT THIS DOES AND DOES NOT MEAN.** It does not mean no edge exists. The power
+table says this sample cannot see anything below roughly 57% in a large subset,
+so a real 54% edge would be invisible here and three candidates sit near that
+value. It means **no edge large enough for 1,279 games to demonstrate**, which
+is the only claim the arithmetic supports.
+
+**The honest summary of P3c's four questions:**
+
+| | question | answer |
+|---|---|---|
+| Q1 | location or dispersion? | **101.4% dispersion.** Our bias is *smaller* than the market's. Nothing to recentre |
+| Q2 | does the gap concentrate? | **No.** 4 of 19 levels cleared breakeven against 3.82 expected from pure noise |
+| Q3 | right when we disagree loudly? | **No — most wrong there.** [3,7) runs 47.71% on the holdout |
+| Q4 | any subset beating the close? | **No.** All four candidates fail; permutation p = 0.24 |
+
+**And the Tier B story did not survive either.** The QB-change segment — the one
+with a measured prior behind it — showed 50.69% against 50.77%, a difference of
+0.08 points. The most plausible explanation for the gap going in was information
+the market has and we do not; the segment built to detect exactly that found
+nothing.
+
+### 2026-09-12 — P3c Task 3: the segment search found exactly what noise produces, and the Tier B proxy shows nothing
+
+**TUNING ONLY (2016–2020 excl. 2020, n=961). The holdout was not touched.** The
+eight segments were pre-registered in the plan before any of this was measured
+and are pinned by name in `analysis/nfl/segments.py`; `scripts/nfl_diagnosis.py`
+regenerates the table. Breakeven at −110 is **52.3810%**.
+
+| segment | level | n | rate | 95% CI | need |
+|---|---|---|---|---|---|
+| week phase | **early (2-4)** | 189 | **56.08%** | [48.96, 62.97] | 1,431 |
+| week phase | mid (5-13) | 496 | 50.20% | [45.82, 54.58] | — |
+| week phase | late (14-18) | 247 | 47.77% | [41.63, 53.99] | — |
+| divisional | divisional | 355 | 48.17% | [43.02, 53.36] | — |
+| divisional | non-divisional | 577 | 52.34% | [48.26, 56.39] | — |
+| rest edge | **away rested** | 128 | **58.59%** | [49.93, 66.75] | 509 |
+| rest edge | even | 703 | 49.64% | [45.96, 53.33] | — |
+| rest edge | home rested | 101 | 48.51% | [39.00, 58.14] | — |
+| roof | indoors | 219 | 48.40% | [41.87, 54.99] | — |
+| roof | outdoors | 713 | 51.47% | [47.81, 55.12] | — |
+| wind (outdoor) | **windy (≥15)** | 73 | **53.42%** | [42.10, 64.41] | 18,014 |
+| wind (outdoor) | calm (<15) | 624 | 50.48% | [46.57, 54.39] | — |
+| primetime | sunday afternoon | 720 | 52.22% | [48.57, 55.85] | — |
+| primetime | **primetime** | 207 | **45.41%** | [38.77, **52.22**] | — |
+| favourite size | **big (>7)** | 217 | **52.53%** | [45.90, 59.08] | 831,591 |
+| favourite size | close (<3) | 208 | 50.48% | [43.74, 57.20] | — |
+| favourite size | moderate (3-7) | 507 | 50.10% | [45.76, 54.43] | — |
+| **qb change** | **same qbs** | 715 | **50.77%** | [47.11, 54.42] | — |
+| **qb change** | **qb change** | 144 | **50.69%** | [42.62, 58.74] | — |
+
+**FOUR OF NINETEEN LEVELS CLEAR BREAKEVEN. UNDER A TRUE 50% EVERYWHERE, 3.82
+WOULD.** Summing the per-level probability that a coin flip's sample rate
+exceeds 52.3810% at that level's own n gives an expectation of **3.82**; the
+search returned **4**. The segment analysis found what pure noise produces, and
+found it to two significant figures. (Levels partition the same games so they
+are not independent — Task 4's permutation null prices this properly. The
+back-of-envelope is directional, not the verdict.)
+
+**NOT ONE CANDIDATE IS RESOLVABLE.** Every above-breakeven CI includes
+breakeven, and the sample each would need dwarfs what it has: `away rested`
+needs 509 games and has 128; `early (2-4)` needs 1,431 and has 189; `big (>7)`
+needs **831,591** and has 217.
+
+**THE TIER B PROXY SHOWS NOTHING, AND THAT WAS THE SEGMENT WITH A PRIOR.**
+Games where either team changed starting quarterback since its own previous
+appearance: **50.69%**, against **50.77%** where neither did. A difference of
+0.08 points. The QB layer measured that knowing the real starter is worth
++0.0078 held out against +0.0013 for projecting one, so the expectation was
+that the model would be visibly *worse* on games where the market knew
+something it did not. It is not.
+
+That is evidence **against** the tidy story that the gap to the close is Tier B
+information we are missing — at least for the QB channel specifically, which is
+the largest single one. It is underpowered (n=144, CI [42.62, 58.74]) so it
+cannot rule out a modest effect, but the point estimate is dead level and the
+hypothesis predicted a gap.
+
+**THE MOST STATISTICALLY DISTINGUISHABLE CELL IS A LOSS, NOT A WIN.** Primetime
+is **45.41%** with an upper bound of **52.22%** — the only interval in the table
+that excludes breakeven, and it excludes it on the wrong side. Fading the model
+there would give 54.59%, whose own interval [47.78, 61.23] straddles breakeven,
+so the inverse is not demonstrated either. It is also the single most extreme
+cell of nineteen in the losing direction, which is what a search produces.
+
+**FROZEN CANDIDATE LIST FOR TASK 4**, written here before the holdout is
+touched, ranked by how close each is to resolvable (need ÷ n):
+
+1. `rest edge / away rested` — 58.59%, n=128, need 509 (ratio 4.0)
+2. `week phase / early (2-4)` — 56.08%, n=189, need 1,431 (ratio 7.6)
+3. `wind / windy (≥15)` — 53.42%, n=73, need 18,014 (ratio 247)
+4. `favourite size / big (>7)` — 52.53%, n=217, need 831,591 (ratio 3,832)
+
+**A REFINEMENT TASK 4 OWES.** The plan's permutation null tests the best
+segment's rate one-sided. Primetime shows the symmetric question is live — a
+segment extreme in the *losing* direction is equally a product of the search,
+and a fade strategy is an edge claim needing the same evidence. Task 4 should
+price the best-of-k on |deviation from breakeven|, or state explicitly that it
+tests only the winning tail.
+
+### 2026-09-12 — P3c Task 2: the gap to the close is 101% DISPERSION, and the model is better CENTRED than the market
+
+**Measured by `scripts/nfl_diagnosis.py`, committed and re-runnable.** Model is
+the shipped state+QB rating through `margin.predict`; market is `spread_line`,
+a CLOSING line. TUNE 2016–2020 excl. 2020 (n=961), HOLDOUT 2021–2025 (n=1,279).
+
+| | bias | sd | MAE | MSE |
+|---|---|---|---|---|
+| **TUNE** model | −0.0000 | 13.1897 | 10.2733 | 173.9682 |
+| **TUNE** market | +0.0983 | 12.6337 | 9.7414 | 159.6204 |
+| **HOLDOUT** model | **−0.2607** | **13.2428** | 10.3339 | 175.4385 |
+| **HOLDOUT** market | **−0.5383** | **12.6045** | 9.7658 | 159.1632 |
+
+The holdout MAE pair reproduces P2d's recorded 10.33 vs 9.77 exactly, which is
+the check that this driver prices the model the repo actually ships.
+
+**DECOMPOSED, THE ANSWER IS UNAMBIGUOUS.** `mse = bias² + variance` is an
+identity, and the driver returns its residual rather than trusting it — measured
+0.00e+00 on three of the four rows and 2.84e-14 on the fourth. Splitting the
+holdout's excess MSE of **+16.2753**:
+
+| source | contribution | share |
+|---|---|---|
+| **DISPERSION** | **+16.4983** | **+101.4%** |
+| LOCATION | **−0.2218** | **−1.4%** |
+
+**The model's |bias| is SMALLER than the market's — 0.2607 against 0.5383.** We
+are better centred than the close and beaten entirely on spread. So:
+
+> **There is no location error to correct. Recentring the model would make it
+> slightly WORSE, and the 0.57-point MAE gap is not correctable arithmetic — it
+> is a modelling limit.**
+
+This closes Q1, and it removes an entire class of cheap fix from the table
+before P4 could be built around one.
+
+**`mean(predicted − close)` flips sign between windows** — −0.0984
+[−0.3444, +0.1476] on TUNE, +0.2776 [+0.0721, +0.4831] on HOLDOUT. The holdout
+interval excludes zero, but a systematic bias that reverses direction between
+adjacent windows is not systematic. `sd(predicted − close)` is 3.89 / 3.75, so
+the model disagrees with the close by nearly four points routinely while being
+worse than it.
+
+**Q3 — THE MODEL IS MOST WRONG EXACTLY WHEN IT DISAGREES LOUDEST**, and the
+pattern holds on both windows independently:
+
+| \|predicted − close\| | TUNE rate | HOLDOUT rate | holdout 95% CI |
+|---|---|---|---|
+| [0, 1) | 48.92% | 50.79% | [44.67%, 56.88%] |
+| **[1, 3)** | **54.31%** | **52.90%** | [48.44%, 57.32%] |
+| [3, 7) | 49.47% | **47.71%** | [43.06%, 52.39%] |
+| [7, ∞) | **45.76%** | 50.00% | [38.89%, 61.11%] |
+
+Breakeven at −110 is **52.3810%**, not 50%. **No bucket demonstrates an edge:
+every 95% interval straddles breakeven.** The [1, 3) bucket sits above it on
+both windows, which is the only mildly interesting cell in the table — and it
+needs **5,257 games** (TUNE) and **71,570 games** (HOLDOUT) to resolve at 80%
+power, against bucket sizes of 313 and 482. It is 1 of 4 buckets in a search,
+it has not been through the permutation null, and it is not evidence of
+anything yet. Tasks 3–4 own that question.
+
+**The loud-disagreement buckets are the phase's real signal.** [3, 7) on the
+holdout is 47.71% — the model's *confident* disagreements with the close lose
+at a rate that would cost money quickly. That is the cleanest available evidence
+that the market holds information the model does not, which is precisely the
+Tier B hypothesis, and it points at P6 rather than at more modelling.
+
+### 2026-09-11 — the NFL capture cadence is ALREADY over-sampling its source, and a second daily pass would record duplicates
+
+**Asked because the 2026 season has started and the obvious worry was that one
+daily capture is too thin for a Thursday/Sunday/Monday game week. Measured, the
+worry is backwards.**
+
+**nflverse does not change intra-day.** At 18:05 UTC on 2026-09-11 — three hours
+after that day's 08:00 capture — `load_injuries(2026)` and
+`load_depth_charts(2026)` were **bit-identical** to the stored snapshots, row
+counts and all (167 and 511,958). A second same-day pass would have written a
+duplicate.
+
+**It does not even change every day.** Day-over-day diffs across the 2026
+snapshots held in `data/nfl/raw/`:
+
+| table | snapshots | day-transitions that CHANGED |
+|---|---|---|
+| `depth_charts` | 16 | **9 of 15**, alternating (Sat, Mon, Wed, Fri, Sun, Mon, Wed, Fri) |
+| `players` | 16 | **9 of 15**, same alternating pattern |
+| `injuries` | 2 | 1 of 1 — the table only wakes up once the season starts (139 → 167 rows on Fri 09-11, the Week 1 report populating) |
+| `snap_counts` | 1 | first game only just played |
+
+The Sept 1–6 hole in that series is the recorded 7-day outage, not stable data.
+
+**So the daily 08:00 pass samples roughly twice as often as the source
+refreshes, which is the correct side to err on.** No additional nflverse capture
+is justified, and adding one would add rows without adding information.
+
+**THE 2026 SEASON'S ACTUAL SHAPE**, from `load_schedules()`: 272 REG games,
+2026-09-09 → 2027-01-10, opening on a **Wednesday** (NE @ SEA, 20:20 ET).
+Sunday carries **228 of 272** games (kickoffs 09:30 London / 13:00 / 16:05 /
+16:25 / 20:20 ET); Thursday 19; Monday 17 (all 20:15); Friday 4; Saturday 2;
+Wednesday 2. As of 2026-09-11 exactly **one** game had been played, which the
+93 `snap_counts` rows confirm — one game is two teams of ~46.
+
+**WHAT IS GENUINELY NOT COVERED, and it is narrower than it sounds.** Official
+gameday inactives, declared ~90 minutes before kickoff, are **not in nflverse at
+all**. But `injuries.report_status` already carries the Friday designation
+(Out / Doubtful / Questionable) and we capture it, so the inactive list adds
+information only by **resolving the Questionable cases** — for a player already
+listed Out on Friday it adds nothing. Worth capturing eventually, from a source
+outside nflverse; not worth a fragile scraper while nothing prices NFL and no
+CLV attribution exists to weight it. See Deferred / Owed.
+
+**TWO LATENT SCHEDULING RISKS, both real, neither firing today.**
+
+1. **The ET↔local offset SHIFTS on 2026-11-01 and the fix is manual.** This Mac
+   is MST year-round; ET is EDT (+3) until early November and EST (+2) after. The
+   plists document this in their own headers ("set Hour to 9 at the Nov DST
+   switch") but **nothing enforces or reminds**. Every ET-targeted job —
+   `close-capture-early`, `close-capture`, `picks-morning` — drifts an hour on
+   that date unless a human edits them.
+2. **`scripts/check_launchd_drift.py` is not scheduled.** It exists precisely
+   because a retimed job once ran at the old time for as long as nobody looked,
+   and it is still manual-only. Run 2026-09-11: **production matches the repo
+   exactly, all nine jobs.**
 
 ### 2026-09-09 — P3b-2 Task 5: the team-score tilt is BUILT (the gate fired 9x over) and REJECTED on held-out CRPS (the improvement is not distinguishable from noise)
 
@@ -3502,7 +3865,8 @@ plan for the per-task walk (785 → 814 → 756).
 | P3 | **Rescoped to margin only** 2026-08-24 (totals → P3b) — margin PMF, CRPS/log-loss/PIT metric, and ML / spread / alt lines / teasers derived from it. Inherits P2d's fitted conditional mean (`margin.MarginParams`), which is NOT refitted | [plan](docs/superpowers/plans/2026-08-24-p3-margin-distribution.md) | **merged** 2026-08-24 (PR #33, `4015fd5`) — complete 2026-08-24, 1,182 → 1,354 tests; holdout CRPS **7.3327** vs market 7.0388, honest no-tilt 7.4314. **Gate: \|3\| passes** at 14.42% vs 15.01%; **\|7\| misses** at 9.23% vs 7.82%, inside the 95% CI so not yet a demonstrated break. The gate is a **second-read** number — the holdout was read twice, see Decisions. ML/spread consistency holds by construction |
 | P3b-1 | **Total mean + total PMF**, benchmarked against `total_line`. Split out of P3b 2026-09-08 because the joint and team totals have no market to price against until a book feed exists | [plan](docs/superpowers/plans/2026-08-28-p3b-total-distribution.md) | **complete** 2026-09-09 (1,416 → 1,468 tests: 1,461 passed + 7 deselected). `total = 42.3512 + 25.8638 * total_edge`, state-only (no QB layer, enforced). Held out n=1,279: model MAE **10.5994** vs market **10.3127** — the model LOSES by 0.29, against the margin model's 0.57, so the total is closer to the market but does not beat it. **Pace tested and REJECTED** (10.6532 with it). `total_line` settled as a CLOSING total. Installs nothing, schedules nothing |
 | P3b-2 | The joint `P(M)·P(T\|M)` + team totals and alt totals — what P8's SGP/correlation needs | [plan](docs/superpowers/plans/2026-09-09-p3b2-score-joint.md) | **complete** 2026-09-10 (**1,514 → 1,645** tests). **NOTE THE BASELINE: 1,514, not the 1,468 P3b-1 left** — PRs #37, #38 and #40 landed in between, and the plan was nearly written against the stale number. Seven tasks. **The joint is calibrated**: held out n=1,279, team-score CRPS **5.4450 home / 5.2373 away** against a tuning-window constant's 5.6750 / 5.5221, paired t = +4.51 / +5.77, PIT flat. **Two fitted terms were BUILT and REJECTED** on pre-registered gates — the `\|M\|`-banded conditional (flat 7.5883 vs fitted 7.5939, P(sign flip) 0.127) and the team-score tilt (P(sign flip) 0.256 / 0.292). **There is NO market benchmark for team totals**, so a constant is the only bar available and "beats a constant" is necessary, not sufficient — P3b-1's total mean, which feeds this joint, still loses to the market by 0.29. `scripts/nfl_joint_fit.py` regenerates every figure. Installs nothing, schedules nothing, prices nothing |
-| P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | not started |
+| P3c | **Diagnosis, not a build.** Where the 0.57-point gap to the close lives, and whether ANY subset beats it | [plan](docs/superpowers/plans/2026-09-10-p3c-where-the-gap-lives.md) | **complete** 2026-09-12 (1,645 → 1,703 tests). Fits nothing, ships no parameter. **Q1 the gap is 101.4% DISPERSION** — our \|bias\| 0.2607 beats the market's 0.5383, so there is nothing to recentre. **Q2 no concentration** — 4 of 19 levels cleared breakeven against **3.82 expected from noise**. **Q3 most wrong when disagreeing loudest** — 47.71% at [3,7). **Q4 NO SUBSET BEATS THE CLOSE** — all four frozen candidates failed, permutation p = **0.2424**, and the strongest tuning candidate REVERSED 58.59% → 43.54%. The QB-change Tier B proxy showed 50.69% vs 50.77%. Three candidates registered for 2026 forward scoring in `analysis/nfl/registration.py`; at observed rates they need 59–275 seasons |
+| P4 | Devig ×4, sharp consensus, edge, staking, ledger, dashboard | not written | **NOT BUILT — gated by P3c and the gate failed.** No demonstrable edge on any subset. Revisit only if the 2026 registration fires, or if the Tier B archive changes the inputs |
 | P5 | Live at 3% unit + continuous CLV grading | not written | not started |
 | P6 | News triage, inactives handler, runbook | not written | not started |
 | P7 | Props model, one market family at a time | not written | not started |

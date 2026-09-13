@@ -41,7 +41,8 @@ import polars as pl
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from analysis.nfl import (  # noqa: E402
-    backtest, distribution, fit, margin, markets, qb, scoring, shape_fit, state,
+    backtest, distribution, fit, margin, market_scoring, markets, qb, scoring,
+    shape_fit, state,
 )
 from pipeline.nfl import nflverse  # noqa: E402
 
@@ -152,7 +153,7 @@ def _score(frame: pl.DataFrame, banded, conditioning: str,
            mean_column: str = "predicted") -> dict:
     """Every distributional number, for one frame and one fitted form."""
     total_crps = 0.0
-    cover_probs, cover_outcomes, pushes = [], [], 0
+    cover_probs = []
     home_probs, home_outcomes, ties = [], [], 0
     pit_below, pit_at = [], []
     spike = {3: 0.0, 7: 0.0}
@@ -164,12 +165,11 @@ def _score(frame: pl.DataFrame, banded, conditioning: str,
         observed = int(game["result"])
         total_crps += scoring.crps(support, probs, float(observed))
 
+        # EVERY game's cover price, pushes included. `ats_record` owns the
+        # push rule now -- see analysis/nfl/market_scoring.py for why one copy
+        # of it rather than two.
         price = markets.spread_price(support, probs, float(game["spread_line"]))
-        if observed == game["spread_line"]:
-            pushes += 1
-        else:
-            cover_probs.append(price.cover)
-            cover_outcomes.append(1 if observed > game["spread_line"] else 0)
+        cover_probs.append(price.cover)
 
         home, _away, tie = markets.moneyline(support, probs)
         if observed == 0:
@@ -186,11 +186,12 @@ def _score(frame: pl.DataFrame, banded, conditioning: str,
                                 + probs[support.index(-distance)])
 
     n = frame.height
+    ats = market_scoring.ats_record(frame, cover_probs)
     return {
         "n": n,
         "crps": total_crps / n,
-        "ats_logloss": scoring.log_loss(cover_probs, cover_outcomes),
-        "ats_pushes": pushes,
+        "ats_logloss": ats["log_loss"],
+        "ats_pushes": ats["pushes"],
         "ml_logloss": scoring.log_loss(home_probs, home_outcomes),
         "ml_ties": ties,
         "pit": scoring.pit_histogram(pit_below, pit_at, bins=10),

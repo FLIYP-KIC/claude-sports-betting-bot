@@ -1,13 +1,34 @@
 # P3c — Where the 0.57 lives, and whether any subset beats the close
 
-**Status:** written 2026-09-10
+**Status:** written 2026-09-10 · **COMPLETE 2026-09-12**, all five tasks
+
+**The gate failed, and P4 is not built.** Tests 1,645 → 1,703 (+58 against an
+estimated +58 — the per-task split was +14/+14/+14/+10/+6 against a planned
++8/+12/+14/+16/+4). What actually happened, recorded here rather than by
+editing the estimates below:
+
+- **Q1 is 101.4% dispersion**, and our |bias| (0.2607) is SMALLER than the
+  market's (0.5383) — there is no location error to correct.
+- **Q2 found 4 of 19 levels above breakeven against 3.82 expected from noise.**
+- **Q3 the model is most wrong when it disagrees loudest** — 47.71% at [3,7).
+- **Q4 all four frozen candidates failed the holdout**, permutation p = 0.2424,
+  and `rest edge / away rested` REVERSED from 58.59% to 43.54%.
+- **The QB-change Tier B proxy showed nothing** — 50.69% vs 50.77%.
+
+**Three corrections this plan needed, all measured rather than argued:** Task 2
+asked for "MAE decomposed into bias² and variance" and no such identity exists
+for an absolute loss (MSE decomposes); Task 4's fragment declared
+`best_segment_null(rates, sizes, ...)` and a permutation test cannot run from
+summary statistics; and the null needed to be two-sided, which Task 3's
+primetime cell exposed.
 **Branch:** `claude/p3c-where-the-gap-lives`
-**Baseline:** **1,645 tests** measured on `claude/p3b-2-score-joint` at `f2c6bdb`
-on 2026-09-10. **That is NOT a branch point** — PR #41 was open, not merged.
-**Re-measure at the actual branch point before starting.** This repo has been
-bitten twice: the P3b-1 plan was written against 1,354 when main held 1,416, and
-the P3b-2 plan was nearly written against 1,468 when main held 1,514. A stale
-baseline STOPS the phase.
+**Baseline:** **1,645 tests — CONFIRMED at the real branch point** `6fb4cc5`
+(the PR #41 merge) on 2026-09-11, after the prediction was written. The earlier
+figure was measured on the unmerged branch and flagged as not-a-branch-point;
+re-measuring after the merge gave the same number, so nothing moved in between.
+This repo has been bitten twice — the P3b-1 plan was written against 1,354 when
+main held 1,416, and the P3b-2 plan was nearly written against 1,468 when main
+held 1,514 — so the check is run even when it is expected to pass.
 **Spec:** [§4.3, §5.3, §5.4, §10.3](../specs/2026-08-15-nfl-bot-design.md)
 **Inherits, and refits NOTHING:** every shipped model — `state`, `qb`, `margin`,
 `total`, `distribution`, `shape_fit`, `total_distribution`, `joint`, `markets`
@@ -190,7 +211,8 @@ Move the ATS/ML/CRPS scoring core out of `nfl_distribution_fit.py` into
 
 ```python
 # analysis/nfl/market_scoring.py (fragment)
-def ats_record(frame, probabilities, line_column: str = "spread_line") -> dict:
+def ats_record(frame: pl.DataFrame, probabilities: Sequence[float],
+               line_column: str = "spread_line") -> dict:
     """ATS rate, log loss and push count against ``line_column``.
 
     THE PUSH IS EXCLUDED, NEVER FOLDED INTO A LOSS. It is reachable at every
@@ -206,7 +228,23 @@ def ats_record(frame, probabilities, line_column: str = "spread_line") -> dict:
     """
 ```
 
-**Expected: +8, and `nfl_distribution_fit.py`'s output BIT-IDENTICAL.**
+**THE ORDER OF OPERATIONS IS THE WHOLE SAFEGUARD, settled 2026-09-11.** A test
+that re-runs the driver and compares it against the driver is the tautology
+class this project shipped three separate times in P3b-2 — it compares code
+against itself and cannot fail. So:
+
+1. **FIRST**, before touching anything, run `nfl_distribution_fit.py` and freeze
+   its reported `ats_logloss`, `ml_logloss`, `crps` and `n` as **literal
+   constants in the test file**, with the commit they were produced at.
+2. **THEN** refactor.
+3. The test compares the refactored driver against **those frozen literals**,
+   never against a fresh call to the thing under test.
+
+Mutation-check it: change one digit of the promoted scorer and confirm the test
+goes red. If it does not, the pin is decorative and the refactor is unguarded.
+
+**Expected: +8, and `nfl_distribution_fit.py`'s output BIT-IDENTICAL against
+frozen literals.**
 
 ---
 
@@ -239,16 +277,33 @@ holdout once, and report every rate with its interval against the power table.
 
 ```python
 # analysis/nfl/market_scoring.py (fragment)
-def best_segment_null(rates, sizes, draws: int = 2000, seed: int = 20260910):
+def best_segment_null(outcomes: Sequence[int], groups: Sequence[Sequence[int]],
+                      draws: int = 2000, seed: int = 20260910,
+                      two_sided: bool = True) -> dict:
     """The distribution of the BEST segment's ATS rate under no true effect.
 
     WHY A BARE BINOMIAL TEST IS WRONG HERE. Eight segments at two or three
     levels is about twenty comparisons, and the maximum of twenty noisy rates
-    exceeds breakeven routinely with no edge present at all. Comparing the
-    winner against 52.3810% therefore answers a question nobody asked. This
-    shuffles the model-versus-market assignment WITHIN each segment, keeps the
-    segment sizes fixed, and recomputes the best-of-k — so the reference
-    distribution is the one the search itself generates.
+    exceeds breakeven routinely with no edge present at all — measured on P3c's
+    own tuning window, 3.82 levels were EXPECTED above breakeven under a true
+    50% everywhere and exactly 4 were observed. Comparing the winner against
+    52.3810% therefore answers a question nobody asked. This shuffles the
+    per-game ATS outcomes, keeps the segment memberships and sizes fixed, and
+    recomputes the best-of-k — so the reference distribution is the one the
+    search itself generates.
+
+    IT TAKES OUTCOMES, NOT RATES, AND THE PLAN'S SIGNATURE WAS WRONG. P3c's plan
+    declared `best_segment_null(rates, sizes, ...)`; a permutation test cannot
+    be run from summary statistics, because there is nothing to permute. The
+    signature was corrected here and the plan synced to it rather than the
+    reverse — see the phase's own deviation note.
+
+    ``two_sided`` prices |rate − breakeven| rather than the raw rate, because a
+    segment extreme in the LOSING direction is equally a product of the search.
+    P3c Task 3 found exactly that: primetime at 45.41% was the only interval in
+    nineteen that excluded breakeven, and it excluded it on the wrong side. A
+    one-sided null would have called that unremarkable while flagging a weaker
+    winner as notable.
     """
 ```
 
