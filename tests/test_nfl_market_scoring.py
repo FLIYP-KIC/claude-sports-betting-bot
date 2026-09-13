@@ -160,8 +160,23 @@ def test_the_promotion_did_not_move_the_drivers_numbers():
 
     scored = driver._score(_FROZEN_FRAME, shape_fit.shipped_shape(), "none")
 
-    for key, frozen in _FROZEN_SCORE.items():
-        assert scored[key] == frozen, f"{key} moved: {frozen} -> {scored[key]}"
+    # COUNTS ARE EXACT; FLOATS GET A TOLERANCE, AND THE REASON IS MEASURED.
+    # The first version of this pin compared floats with `==` and passed on
+    # arm64 while failing in CI on x86_64 with
+    # `crps moved: 3.3712159651446076 -> 3.3712159651446068` — a difference in
+    # the last two bits, 2.4e-16 relative, from summation order in libm rather
+    # than from any change in behaviour. An exact float pin does not test the
+    # promotion, it tests the hardware.
+    #
+    # 1e-12 is four thousand times looser than that platform noise and still
+    # catches everything real: folding pushes into losses, the defect this pin
+    # exists for, moves `ats_logloss` by ~1e-1.
+    for key in ("n", "ats_pushes", "ml_ties"):
+        assert scored[key] == _FROZEN_SCORE[key], (
+            f"{key} moved: {_FROZEN_SCORE[key]} -> {scored[key]}")
+    for key in ("crps", "ats_logloss", "ml_logloss"):
+        assert scored[key] == pytest.approx(_FROZEN_SCORE[key], rel=1e-12), (
+            f"{key} moved: {_FROZEN_SCORE[key]} -> {scored[key]}")
     for got, frozen in zip(scored["pit"], _FROZEN_PIT):
         assert got == pytest.approx(frozen, abs=1e-11)
 
